@@ -12,7 +12,7 @@ import { FloorTable } from "@/types/tableFloorPlan";
 import { FeatureLock } from "@/components/Auth/FeatureLock";
 
 export const DigitalTwin: React.FC = () => {
-  const [activeTab, setActiveTab] = useState("live-floor");
+  const [activeTab, setActiveTab] = useState("simulation");
   const [actionTable, setActionTable] = useState<FloorTable | null>(null);
   const [isActionModalOpen, setIsActionModalOpen] = useState(false);
   const [isSplitBillOpen, setIsSplitBillOpen] = useState(false);
@@ -81,19 +81,19 @@ export const DigitalTwin: React.FC = () => {
           <div className="bg-white/80 dark:bg-gray-800/80 backdrop-blur-xl p-2 rounded-2xl border border-gray-200/50 dark:border-gray-700/50 shadow-md">
             <TabsList className="grid grid-cols-2 gap-2 bg-transparent h-auto p-0">
               <TabsTrigger
-                value="live-floor"
-                className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white font-bold text-xs shadow-sm transition-all"
-              >
-                <Layers className="h-4 w-4" />
-                <span>Live 2D Floor Plan</span>
-              </TabsTrigger>
-
-              <TabsTrigger
                 value="simulation"
                 className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white font-bold text-xs shadow-sm transition-all"
               >
                 <Sparkles className="h-4 w-4" />
-                <span>AI Traffic & Revenue Simulation</span>
+                <span>Live Restaurant Game</span>
+              </TabsTrigger>
+
+              <TabsTrigger
+                value="live-floor"
+                className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white font-bold text-xs shadow-sm transition-all"
+              >
+                <Layers className="h-4 w-4" />
+                <span>2D Floor Blueprint</span>
               </TabsTrigger>
             </TabsList>
           </div>
@@ -119,7 +119,12 @@ export const DigitalTwin: React.FC = () => {
           </TabsContent>
 
           <TabsContent value="simulation">
-            <RestaurantSimulation />
+            <RestaurantSimulation
+              onSelectTable={(tableId) => {
+                const found = allTables.find((t) => t.id === tableId);
+                if (found) handleTableClick(found);
+              }}
+            />
           </TabsContent>
         </Tabs>
 
