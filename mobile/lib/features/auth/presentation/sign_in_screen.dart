@@ -153,6 +153,7 @@ class _SignInScreenState extends State<SignInScreen> {
       'demo-user',
       'demo-restaurant',
       hasFullAccess: true,
+      isSuperAdmin: true,
     );
     if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(

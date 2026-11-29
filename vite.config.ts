@@ -78,6 +78,15 @@ export default defineConfig(({ mode }) => {
     mcpPlugin(),
     mode === 'development' &&
     componentTagger(),
+    mode === 'production' && {
+      name: 'strip-unsafe-inline-csp',
+      transformIndexHtml(html: string) {
+        return html.replace(
+          /(script-src\s+[^"]*?)'unsafe-inline'\s*/i,
+          '$1',
+        );
+      },
+    },
     mode === 'production' &&
     process.env.SENTRY_AUTH_TOKEN &&
     sentryVitePlugin({
@@ -97,7 +106,7 @@ export default defineConfig(({ mode }) => {
     },
   },
   build: {
-    sourcemap: mode === 'production' ? 'hidden' : false,
+    sourcemap: mode === 'production' && Boolean(process.env.SENTRY_AUTH_TOKEN) ? 'hidden' : false,
     chunkSizeWarningLimit: 1500, // Suppress warnings for expected large vendor chunks like pdf/excel utils
     rollupOptions: {
       output: {

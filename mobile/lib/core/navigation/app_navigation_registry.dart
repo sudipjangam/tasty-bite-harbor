@@ -433,8 +433,13 @@ class AppNavigationRegistry {
   /// Mirrors web `hasPermissionForItem` using [AccessController].
   static List<AppNavItem> accessibleItems(AccessController access) {
     return allItems.where((item) {
-      if (access.isAdmin) return true;
+      if (access.isSuperAdmin) return true;
       if (item.adminOnly) return false;
+
+      if (item.requiredPermission != null &&
+          !access.hasPermission(item.requiredPermission!)) {
+        return false;
+      }
 
       if (item.subscriptionComponent != null &&
           !_systemComponents.contains(item.subscriptionComponent)) {
@@ -443,10 +448,24 @@ class AppNavigationRegistry {
         }
       }
 
-      if (item.requiredPermission != null) {
-        return access.hasPermission(item.requiredPermission!);
-      }
       return true;
+    }).toList();
+  }
+
+  /// Items allowed by user's role but locked by the restaurant's subscription plan.
+  static List<AppNavItem> lockedSubscriptionItems(AccessController access) {
+    if (access.isSuperAdmin) return const [];
+    return allItems.where((item) {
+      if (item.adminOnly) return false;
+      if (item.requiredPermission != null &&
+          !access.hasPermission(item.requiredPermission!)) {
+        return false;
+      }
+      if (item.subscriptionComponent == null ||
+          _systemComponents.contains(item.subscriptionComponent)) {
+        return false;
+      }
+      return !access.hasSubscriptionAccess(item.subscriptionComponent!);
     }).toList();
   }
 

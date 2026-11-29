@@ -2,6 +2,8 @@ import { createRoot } from 'react-dom/client'
 import App from './App.tsx'
 import './index.css'
 import { initSentry, captureException } from '@/lib/sentry'
+import { Capacitor } from '@capacitor/core'
+import { registerServiceWorker } from '@/utils/serviceWorkerUtils'
 
 initSentry();
 
@@ -28,9 +30,19 @@ if (typeof window !== 'undefined') {
 // Prevent unhandled promise rejections from crashing the native WebView
 window.addEventListener('unhandledrejection', (event) => {
   console.warn('Unhandled promise rejection captured:', event.reason);
+  captureException(
+    event.reason instanceof Error
+      ? event.reason
+      : new Error(typeof event.reason === 'string' ? event.reason : 'Unhandled promise rejection'),
+    { source: 'window.unhandledrejection' },
+  );
   // Prevent default handling if necessary to prevent native webview crash
   event.preventDefault?.();
 });
+
+if (!Capacitor.isNativePlatform()) {
+  registerServiceWorker();
+}
 
 window.addEventListener('error', (event) => {
   console.error('Global error captured:', event.error || event.message);

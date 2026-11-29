@@ -152,15 +152,13 @@ const InvoicePage = () => {
     FORBID_TAGS: ['script', 'iframe', 'form', 'input', 'button', 'link', 'meta', 'object', 'embed'],
     FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'href'],
   });
-  // Strip everything from styles — only allow plain CSS text, no expressions
+  // Strip dangerous CSS constructs (@import, url(), expression(), javascript:)
   const styles = rawStyles
-    .replace(/<[^>]*>/g, '')           // remove any tags injected into style block
-    .replace(/expression\s*\(/gi, '')  // block CSS expression() (IE attack)
-    .replace(/javascript:/gi, '')      // block javascript: URIs in CSS
-    .replace(/url\s*\([^)]*\)/gi, (m) =>
-      m.replace(/javascript:/gi, '').replace(/data:text\/html/gi, ''));
-    // Note: styles are rendered inside a <style> tag. CSS itself can't execute JS
-    // in modern browsers, but we sanitize above to remove legacy attack vectors.
+    .replace(/<[^>]*>/g, '')
+    .replace(/@import\b[^;]*;?/gi, '')
+    .replace(/expression\s*\(/gi, '')
+    .replace(/javascript:/gi, '')
+    .replace(/url\s*\([^)]*\)/gi, 'none');
 
   return (
     <div className="min-h-screen bg-gray-100 py-6 px-4">

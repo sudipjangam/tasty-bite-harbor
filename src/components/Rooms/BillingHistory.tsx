@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
 import { formatIndianCurrency } from "@/utils/formatters";
+import DOMPurify from "dompurify";
 import {
   Tooltip,
   TooltipContent,
@@ -246,11 +247,18 @@ const BillingHistory: React.FC<BillingHistoryProps> = ({ restaurantId }) => {
     if (billRef.current) {
       const printWindow = window.open("", "_blank");
       if (printWindow) {
+        printWindow.opener = null;
+        const safeName = String(selectedBilling?.customer_name || "Guest")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+        const sanitizedBody = DOMPurify.sanitize(billRef.current.innerHTML);
         printWindow.document.write(`
           <!DOCTYPE html>
           <html>
             <head>
-              <title>Bill - ${selectedBilling?.customer_name}</title>
+              <title>Bill - ${safeName}</title>
               <style>
                 body { margin: 0; padding: 0; }
                 @media print {
@@ -259,7 +267,7 @@ const BillingHistory: React.FC<BillingHistoryProps> = ({ restaurantId }) => {
               </style>
             </head>
             <body>
-              ${billRef.current.innerHTML}
+              ${sanitizedBody}
             </body>
           </html>
         `);

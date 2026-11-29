@@ -8,6 +8,7 @@ class AccessController extends ChangeNotifier {
 
   bool _initialized = false;
   bool _isAdmin = false;
+  bool _isSuperAdmin = false;
   String? _restaurantId;
   String? _userId;
   String? _restaurantName;
@@ -22,6 +23,7 @@ class AccessController extends ChangeNotifier {
 
   bool get isInitialized => _initialized;
   bool get isAdmin => _isAdmin;
+  bool get isSuperAdmin => _isSuperAdmin;
   String? get restaurantId => _restaurantId;
   String? get userId => _userId;
   String? get restaurantName => _restaurantName;
@@ -41,7 +43,12 @@ class AccessController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> loadUserAccess(String userId, String? restaurantId, {bool hasFullAccess = false}) async {
+  Future<void> loadUserAccess(
+    String userId,
+    String? restaurantId, {
+    bool hasFullAccess = false,
+    bool isSuperAdmin = false,
+  }) async {
     _initialized = false;
     _permissions.clear();
     _subscriptionComponents.clear();
@@ -54,6 +61,7 @@ class AccessController extends ChangeNotifier {
     _userId = userId;
     _restaurantId = restaurantId;
     _isAdmin = hasFullAccess;
+    _isSuperAdmin = isSuperAdmin;
 
     try {
       // 1. Fetch User Profile to verify role and real restaurant
@@ -71,6 +79,10 @@ class AccessController extends ChangeNotifier {
           }
 
           final roleName = (profile['role_name_text'] ?? profile['role'] ?? profile['roles']?['name'] ?? '').toString().toLowerCase();
+          if (roleName == 'superadmin') {
+            _isSuperAdmin = true;
+            _isAdmin = true;
+          }
           final fullAcc = profile['roles']?['has_full_access'] == true ||
               roleName == 'owner' ||
               roleName == 'admin' ||
@@ -119,41 +131,36 @@ class AccessController extends ChangeNotifier {
         debugPrint('[AccessController] Restaurant query note: $e');
       }
 
-      if (_isAdmin) {
-        _initialized = true;
-        notifyListeners();
-        return;
-      }
-
-      // 3. Fetch User Role Permissions from get_user_permissions RPC
-      try {
-        final permResponse = await SupabaseConfig.client.rpc(
-          'get_user_permissions',
-          params: {'p_user_id': userId},
-        );
-        if (permResponse is List) {
-          for (final row in permResponse) {
-            final p = (row['permission'] ?? '').toString().toLowerCase().trim();
-            if (p.isNotEmpty) _permissions.add(p);
+      // 3 & 4. Fetch User Role Permissions & Components for non-admin staff
+      if (!_isAdmin) {
+        try {
+          final permResponse = await SupabaseConfig.client.rpc(
+            'get_user_permissions',
+            params: {'p_user_id': userId},
+          );
+          if (permResponse is List) {
+            for (final row in permResponse) {
+              final p = (row['permission'] ?? '').toString().toLowerCase().trim();
+              if (p.isNotEmpty) _permissions.add(p);
+            }
           }
+        } catch (e) {
+          debugPrint('[AccessController] get_user_permissions note: $e');
         }
-      } catch (e) {
-        debugPrint('[AccessController] get_user_permissions note: $e');
-      }
 
-      // 4. Fetch User Components from get_user_components RPC
-      try {
-        final compResponse = await SupabaseConfig.client.rpc(
-          'get_user_components',
-          params: {'user_id': userId},
-        );
-        if (compResponse is List) {
-          for (final row in compResponse) {
-            final c = (row['component_name'] ?? '').toString().toLowerCase().trim();
-            if (c.isNotEmpty) _permissions.add(c);
+        try {
+          final compResponse = await SupabaseConfig.client.rpc(
+            'get_user_components',
+            params: {'user_id': userId},
+          );
+          if (compResponse is List) {
+            for (final row in compResponse) {
+              final c = (row['component_name'] ?? '').toString().toLowerCase().trim();
+              if (c.isNotEmpty) _permissions.add(c);
+            }
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
 
       // 5. Fetch Restaurant Subscription Components if restaurantId exists
       if (_restaurantId != null && _restaurantId!.isNotEmpty) {
@@ -176,6 +183,7 @@ class AccessController extends ChangeNotifier {
 
             _subscriptionComponents.addAll(planComps);
             _subscriptionComponents.addAll(customComps);
+            _normalizeLegacySubscriptionKeys();
           }
         } catch (e) {
           debugPrint('[AccessController] Subscription query note: $e');
@@ -189,101 +197,65 @@ class AccessController extends ChangeNotifier {
     }
   }
 
-  /// Layer 1: Subscription Gate
-  bool hasSubscriptionAccess(String component) {
-    if (_isAdmin) return true;
-    final c = component.toLowerCase().trim();
-
-    // QSR POS / QuickServe / POS equivalence
-    if (c == 'pos' || c == 'qsr-pos' || c == 'quickserve' || c == 'qsr_pos') {
-      if (_subscriptionComponents.any((k) =>
-          k.startsWith('qsr-pos') ||
-          k.startsWith('quickserve') ||
-          k.startsWith('pos'))) {
-        return true;
-      }
-      // Logged in terminal for active restaurant defaults core POS on
-      if (_restaurantId != null && _restaurantId!.isNotEmpty) {
-        return true;
+  /// Normalizes legacy plan keys (`quickserve-pos`, bare `pos`, `quickserve.qsr_pos`)
+  /// by replacing/mapping them to canonical keys so `quickserve.qsr_pos` grants
+  /// `qsr-pos` without satisfying the parent `quickserve` check.
+  void _normalizeLegacySubscriptionKeys() {
+    final toRemove = <String>{};
+    final toAdd = <String>{};
+    for (final k in _subscriptionComponents) {
+      if (k == 'quickserve-pos') {
+        toRemove.add(k);
+        toAdd.add('quickserve');
+      } else if (k.startsWith('quickserve-pos.')) {
+        toRemove.add(k);
+        toAdd.add('quickserve.${k.substring('quickserve-pos.'.length)}');
+      } else if (k == 'pos') {
+        toAdd.add('qsr-pos');
+      } else if (k == 'quickserve.qsr_pos') {
+        toRemove.add(k);
+        toAdd.add('qsr-pos');
       }
     }
+    _subscriptionComponents.removeAll(toRemove);
+    _subscriptionComponents.addAll(toAdd);
+  }
 
-    if (_subscriptionComponents.isEmpty) {
-      // If subscription couldn't be loaded or no row, allow standard operational features
-      return true;
+  /// Layer 1: Subscription Gate (fail-closed; matches web `useSubscriptionAccess`)
+  bool hasSubscriptionAccess(String component) {
+    if (_isSuperAdmin) return true;
+    if (_subscriptionComponents.isEmpty) return false;
+    final c = component.toLowerCase().trim();
+    if (c.isEmpty) return false;
+
+    if (_subscriptionComponents.contains(c)) return true;
+
+    // Walk up wildcard hierarchy (e.g. 'reports.*' grants 'reports.analytics')
+    final segments = c.split('.');
+    for (int i = segments.length - 1; i >= 1; i--) {
+      final wildcard = '${segments.sublist(0, i).join('.')}.*';
+      if (_subscriptionComponents.contains(wildcard)) return true;
     }
 
     return _subscriptionComponents.any((k) =>
         k == c || k.startsWith('$c.') || c.startsWith('$k.'));
   }
 
-  /// Layer 2: Permission Guard
+  /// Layer 2: Permission Guard (strict RBAC; fail-closed)
   bool hasPermission(String permission) {
-    if (_isAdmin) return true;
+    if (_isAdmin || _isSuperAdmin) return true;
     final p = permission.toLowerCase().trim();
-
-    // QSR POS / QuickServe / POS equivalence
-    if (p == 'pos.view' ||
-        p == 'pos' ||
-        p == 'qsr-pos' ||
-        p == 'quickserve' ||
-        p == 'qsr-pos.basic' ||
-        p == 'quickserve.basic') {
-      const aliases = [
-        'pos.view',
-        'pos',
-        'pos.basic',
-        'qsr-pos',
-        'qsr-pos.basic',
-        'qsr-pos.mobile_ui_v2',
-        'qsr-pos.custom_widgets',
-        'quickserve',
-        'quickserve.basic',
-        'quickserve.view',
-        'qsr',
-        'qsr_pos'
-      ];
-      for (final a in aliases) {
-        if (_permissions.contains(a) || _subscriptionComponents.contains(a)) {
-          return true;
-        }
-      }
-      if (_subscriptionComponents.any((c) =>
-          c.startsWith('qsr-pos') ||
-          c.startsWith('quickserve') ||
-          c.startsWith('pos'))) {
-        return true;
-      }
-      if (_permissions.any((c) =>
-          c.startsWith('qsr-pos') ||
-          c.startsWith('quickserve') ||
-          c.startsWith('pos'))) {
-        return true;
-      }
-      // POS terminal is always available to authenticated staff of active restaurant
-      if (_restaurantId != null && _restaurantId!.isNotEmpty) {
-        return true;
-      }
-    }
+    if (p.isEmpty) return false;
 
     if (_permissions.contains(p)) return true;
-    if (_subscriptionComponents.contains(p)) return true;
-    if (_subscriptionComponents.any((c) => c == p || c.startsWith('$p.') || p.startsWith('$c.'))) return true;
-    if (_permissions.any((c) => c == p || c.startsWith('$p.') || p.startsWith('$c.'))) return true;
-
-    // Default to true for core restaurant staff operations if permissions table is unconfigured
-    if (_permissions.isEmpty && _restaurantId != null) {
-      return true;
-    }
-
-    return false;
+    return _permissions.any(
+        (c) => c == p || c.startsWith('$p.') || p.startsWith('$c.'));
   }
 
   /// Layer 3: Feature Lock
   bool hasFeature(String featureKey) {
-    if (_isAdmin) return true;
-    final component = featureKey.split('.').first;
-    return hasSubscriptionAccess(component);
+    if (_isSuperAdmin) return true;
+    return hasSubscriptionAccess(featureKey);
   }
 
   /// Switches active franchise / outlet context for multi-store owners & managers.
@@ -303,6 +275,7 @@ class AccessController extends ChangeNotifier {
         _userId!,
         targetRestaurantId,
         hasFullAccess: _isAdmin,
+        isSuperAdmin: _isSuperAdmin,
       );
       _restaurantId = targetRestaurantId;
       notifyListeners();
@@ -312,6 +285,7 @@ class AccessController extends ChangeNotifier {
   void clear() {
     _initialized = false;
     _isAdmin = false;
+    _isSuperAdmin = false;
     _restaurantId = null;
     _userId = null;
     _restaurantName = null;

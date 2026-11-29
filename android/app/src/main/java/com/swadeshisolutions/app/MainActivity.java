@@ -27,11 +27,10 @@ public class MainActivity extends BridgeActivity {
     public void onTrimMemory(int level) {
         try {
             super.onTrimMemory(level);
-            if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            if (level >= TRIM_MEMORY_COMPLETE) {
                 if (getBridge() != null && getBridge().getWebView() != null) {
-                    getBridge().getWebView().clearCache(true);
+                    getBridge().getWebView().clearCache(false);
                 }
-                System.gc();
             }
         } catch (Exception ignored) {
         }

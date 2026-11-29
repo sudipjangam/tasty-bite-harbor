@@ -18,7 +18,7 @@
     <!-- Security: Content Security Policy -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://checkout.razorpay.com https://accounts.google.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.ingest.de.sentry.io https://*.ingest.us.sentry.io https://*.ingest.sentry.io https://control.msg91.com https://generativelanguage.googleapis.com https://api.razorpay.com https://lumberjack.razorpay.com https://api.open-meteo.com https://geocoding-api.open-meteo.com https://ipapi.co https://api.ipify.org https://api.qrserver.com https://accounts.google.com https://cloudflareinsights.com; media-src 'self' blob: https://assets.mixkit.co; frame-src https://api.razorpay.com https://checkout.razorpay.com https://accounts.google.com; base-uri 'self'; form-action 'self';"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://checkout.razorpay.com https://accounts.google.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.ingest.de.sentry.io https://*.ingest.us.sentry.io https://*.ingest.sentry.io https://control.msg91.com https://generativelanguage.googleapis.com https://api.razorpay.com https://lumberjack.razorpay.com https://api.open-meteo.com https://geocoding-api.open-meteo.com https://ipapi.co https://api.ipify.org https://api.qrserver.com https://accounts.google.com https://cloudflareinsights.com; media-src 'self' blob: https://assets.mixkit.co; frame-src https://api.razorpay.com https://checkout.razorpay.com https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self';"
     />
     <script src="https://accounts.google.com/gsi/client" async defer></script>
 
@@ -32,24 +32,11 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="dns-prefetch" href="https://fonts.googleapis.com" />
 
-    <!-- Load fonts with non-blocking async swap for instant mobile first-paint -->
-    <link
-      rel="preload"
-      as="style"
-      href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&family=Inter:wght@300;400;500;600;700;800&family=Playfair+Display:wght@400;700&display=swap"
-    />
+    <!-- Load Google Fonts stylesheet without inline onload handler -->
     <link
       href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&family=Inter:wght@300;400;500;600;700;800&family=Playfair+Display:wght@400;700&display=swap"
       rel="stylesheet"
-      media="print"
-      onload="this.media='all'"
     />
-    <noscript>
-      <link
-        href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&family=Inter:wght@300;400;500;600;700;800&family=Playfair+Display:wght@400;700&display=swap"
-        rel="stylesheet"
-      />
-    </noscript>
 
     <title>Swadeshi Solutions — Restaurant POS &amp; Billing Software (India)</title>
     <meta
@@ -80,18 +67,5 @@
     <div id="root"></div>
     <!-- Removed: gptengineer.js (untrusted third-party script — XSS vector) -->
     <script type="module" src="/src/main.tsx"></script>
-
-    <!-- Service Worker Registration -->
-    <script>
-      if ("serviceWorker" in navigator) {
-        window.addEventListener("load", () => {
-          navigator.serviceWorker
-            .register("/sw.js")
-            .catch((error) => {
-              console.error("SW registration failed:", error);
-            });
-        });
-      }
-    </script>
   </body>
 </html>

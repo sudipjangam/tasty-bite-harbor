@@ -4,13 +4,70 @@ import { PushNotifications, Token, ActionPerformed, PushNotificationSchema } fro
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/hooks/useAuth';
 
+let _activePushUserId: string | null = null;
+let _activePushToken: string | null = null;
+let _cleanupInFlight: Promise<void> | null = null;
+
+/**
+ * Deletes the registered FCM token for the current device user and unregisters
+ * native push notifications. Deduplicated so concurrent sign-out callers can
+ * await completion before navigating/reloading.
+ */
+export const cleanupPushNotificationToken = async (): Promise<void> => {
+  if (!Capacitor.isNativePlatform()) return;
+  if (_cleanupInFlight) return _cleanupInFlight;
+
+  const userId = _activePushUserId;
+  const fcmToken = _activePushToken;
+  _activePushUserId = null;
+  _activePushToken = null;
+
+  _cleanupInFlight = (async () => {
+    try {
+      if (userId && fcmToken) {
+        await supabase
+          .from('user_push_tokens')
+          .delete()
+          .eq('user_id', userId)
+          .eq('token', fcmToken);
+      }
+    } catch (err) {
+      console.warn('Error deleting push token on sign-out:', err);
+    }
+    try {
+      await PushNotifications.unregister();
+    } catch {
+      // Ignore if unregister not supported on platform version
+    }
+  })().finally(() => {
+    _cleanupInFlight = null;
+  });
+
+  return _cleanupInFlight;
+};
+
 export const usePushNotifications = () => {
   const { user } = useAuth();
   const [token, setToken] = useState<string | null>(null);
 
   useEffect(() => {
-    // We only register push notifications on native devices and when a user is logged in
-    if (!Capacitor.isNativePlatform() || !user) return;
+    if (!Capacitor.isNativePlatform()) return;
+
+    const { data: authSub } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT') {
+        setToken(null);
+        void cleanupPushNotificationToken();
+      }
+    });
+
+    // Register push notifications only when a user is logged in
+    if (!user) {
+      return () => {
+        authSub.subscription.unsubscribe();
+      };
+    }
+
+    _activePushUserId = user.id;
 
     // On success, we should be able to receive notifications
     const addListeners = async () => {
@@ -19,6 +76,7 @@ export const usePushNotifications = () => {
 
       await PushNotifications.addListener('registration', async (t: Token) => {
         setToken(t.value);
+        _activePushToken = t.value;
 
         // Save the token to our Supabase database so our Edge Function can target it
         if (user) {
@@ -40,7 +98,6 @@ export const usePushNotifications = () => {
 
           if (error) {
             console.error("Error saving push token to DB:", error);
-          } else {
           }
         }
       });
@@ -105,6 +162,7 @@ export const usePushNotifications = () => {
     init();
 
     return () => {
+      authSub.subscription.unsubscribe();
       PushNotifications.removeAllListeners();
     };
 

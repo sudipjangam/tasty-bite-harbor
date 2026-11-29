@@ -1,5 +1,5 @@
 import React from "react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
 import { useSubscriptionAccess } from "@/hooks/useSubscriptionAccess";
 import { Permission, UserRole } from "@/types/auth";
@@ -13,7 +13,6 @@ import { Lock, ShieldAlert } from "lucide-react";
 // ============================================================================
 const routeToComponentMap: Record<string, string> = {
   "/": "dashboard",
-  "/pos": "pos",
   "/qsr-pos": "qsr-pos",
   "/quickserve-pos": "quickserve",
   "/orders": "orders",
@@ -127,12 +126,12 @@ export const PermissionGuard: React.FC<PermissionGuardProps> = ({
               This feature is not included in your current subscription plan.
               Please upgrade your plan to access this feature.
             </p>
-            <a
-              href="/settings"
+            <Link
+              to="/settings"
               className="inline-flex items-center gap-2 px-6 py-3 bg-gradient-to-r from-purple-600 to-indigo-600 text-white rounded-xl font-medium hover:from-purple-700 hover:to-indigo-700 transition-all shadow-lg shadow-purple-500/25"
             >
               View Plans
-            </a>
+            </Link>
           </div>
         </div>
       );

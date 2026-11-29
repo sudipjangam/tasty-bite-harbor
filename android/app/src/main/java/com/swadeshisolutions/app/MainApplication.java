@@ -17,19 +17,12 @@ public class MainApplication extends Application {
             Log.e(TAG, "Caught uncaught exception on thread [" + thread.getName() + "]: " + throwable.getMessage(), throwable);
 
             String stack = Log.getStackTraceString(throwable);
-            // Intercept known non-fatal exceptions from background plugins, bluetooth, webview, or notification lifecycle
+            // Only intercept known non-fatal exceptions from legacy Bluetooth serial or MIUI OEM quirks;
+            // never swallow WebView/Chromium/ViewGroup crashes which leave the UI frozen.
             if (stack.contains("megster") ||
-                stack.contains("bluetooth") ||
                 stack.contains("BluetoothSerial") ||
-                stack.contains("pushnotifications") ||
-                stack.contains("localnotifications") ||
-                stack.contains("NotificationChannel") ||
-                stack.contains("NotificationManager") ||
-                stack.contains("android.webkit") ||
-                stack.contains("org.chromium") ||
-                stack.contains("Miui") ||
-                stack.contains("android.view.ViewGroup")) {
-                Log.w(TAG, "Safely suppressed plugin/system exception to prevent app crash loop: " + throwable.getClass().getName());
+                stack.contains("Miui")) {
+                Log.w(TAG, "Safely suppressed known OEM/BT plugin exception: " + throwable.getClass().getName());
                 return;
             }
 

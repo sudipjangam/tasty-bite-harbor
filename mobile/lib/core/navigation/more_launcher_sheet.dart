@@ -40,6 +40,7 @@ class MoreLauncherSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final access = AccessController();
     final items = AppNavigationRegistry.accessibleItems(access);
+    final lockedItems = AppNavigationRegistry.lockedSubscriptionItems(access);
     final user = SupabaseConfig.currentUserOrNull;
     final brandName = access.restaurantName ?? 'Swadeshi Solutions RMS';
     final displayName = access.serverName ??
@@ -179,28 +180,90 @@ class MoreLauncherSheet extends StatelessWidget {
                               ],
                       ),
                     ),
-                    child: GridView.builder(
-                      shrinkWrap: true,
+                    child: SingleChildScrollView(
                       padding: const EdgeInsets.all(16),
-                      itemCount: items.length,
-                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: cols,
-                        crossAxisSpacing: 10,
-                        mainAxisSpacing: 10,
-                        childAspectRatio: 0.84,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (items.isNotEmpty)
+                            GridView.builder(
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              itemCount: items.length,
+                              gridDelegate:
+                                  SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: cols,
+                                crossAxisSpacing: 10,
+                                mainAxisSpacing: 10,
+                                childAspectRatio: 0.84,
+                              ),
+                              itemBuilder: (ctx, index) {
+                                final item = items[index];
+                                final isSelected = item.shellTab == activeTab;
+                                return _LauncherTile(
+                                  item: item,
+                                  isSelected: isSelected,
+                                  onTap: () {
+                                    Navigator.pop(context);
+                                    onItemSelected(item);
+                                  },
+                                );
+                              },
+                            ),
+                          if (lockedItems.isNotEmpty) ...[
+                            const SizedBox(height: 18),
+                            Divider(height: 1, color: context.borderColor),
+                            const SizedBox(height: 12),
+                            Row(
+                              children: [
+                                Icon(
+                                  LucideIcons.lock,
+                                  size: 13,
+                                  color: Colors.amber.shade700,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  'CONTACT SALES TO UNLOCK',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 0.6,
+                                    color: context.mutedTextColor,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            GridView.builder(
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              itemCount: lockedItems.length,
+                              gridDelegate:
+                                  SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: cols,
+                                crossAxisSpacing: 10,
+                                mainAxisSpacing: 10,
+                                childAspectRatio: 0.84,
+                              ),
+                              itemBuilder: (ctx, index) {
+                                final item = lockedItems[index];
+                                return _LockedLauncherTile(
+                                  item: item,
+                                  onTap: () {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          '${item.label} is locked. Contact sales to unlock this feature.',
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                );
+                              },
+                            ),
+                          ],
+                        ],
                       ),
-                      itemBuilder: (ctx, index) {
-                        final item = items[index];
-                        final isSelected = item.shellTab == activeTab;
-                        return _LauncherTile(
-                          item: item,
-                          isSelected: isSelected,
-                          onTap: () {
-                            Navigator.pop(context);
-                            onItemSelected(item);
-                          },
-                        );
-                      },
                     ),
                   ),
                 ),
@@ -328,6 +391,97 @@ class MoreLauncherSheet extends StatelessWidget {
                         ],
                       ),
                     ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LockedLauncherTile extends StatelessWidget {
+  final AppNavItem item;
+  final VoidCallback onTap;
+
+  const _LockedLauncherTile({
+    required this.item,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = context.isDark;
+    return Opacity(
+      opacity: 0.65,
+      child: Material(
+        color: isDark
+            ? AppColors.cardDark.withValues(alpha: 0.5)
+            : Colors.grey.shade100,
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(16),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: context.borderColor.withValues(alpha: 0.8),
+              ),
+            ),
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(11),
+                        decoration: BoxDecoration(
+                          color: isDark
+                              ? Colors.grey.shade800
+                              : Colors.grey.shade200,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Icon(
+                          item.icon,
+                          size: 20,
+                          color: Colors.grey.shade500,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        item.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: GoogleFonts.inter(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: context.mutedTextColor,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Positioned(
+                  top: -2,
+                  right: -2,
+                  child: Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.shade100,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      LucideIcons.lock,
+                      size: 10,
+                      color: Colors.amber.shade800,
+                    ),
                   ),
                 ),
               ],

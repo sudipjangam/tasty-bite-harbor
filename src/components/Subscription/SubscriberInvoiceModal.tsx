@@ -1,4 +1,5 @@
 import React, { useRef, useState, useEffect } from 'react';
+import DOMPurify from 'dompurify';
 import {
   Dialog,
   DialogContent,
@@ -673,7 +674,12 @@ ${DEFAULT_COMPANY_CONFIG.name}`;
               <div className="w-full max-w-[820px] shadow-lg rounded-2xl overflow-hidden bg-white">
                 <div
                   ref={invoicePrintRef}
-                  dangerouslySetInnerHTML={{ __html: invoiceHtml }}
+                  dangerouslySetInnerHTML={{
+                    __html: DOMPurify.sanitize(invoiceHtml, {
+                      FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form'],
+                      FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover'],
+                    }),
+                  }}
                 />
               </div>
             ) : (

@@ -8,7 +8,8 @@ firebase-service-account.json
 android/local.properties
 
 # Scripts
-scripts/
+scripts/*
+!scripts/patch-bt-serial.js
 
 # Dependencies
 node_modules

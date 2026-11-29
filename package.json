@@ -11,12 +11,14 @@
     "test": "vitest",
     "preview": "vite preview",
     "version:release": "npm version patch --no-git-tag-version && node scripts/sync-version.js",
-    "cap:sync": "node scripts/sync-version.js && npx cap sync",
+    "cap:sync": "node scripts/sync-version.js && npx cap sync && node scripts/patch-bt-serial.js",
     "cap:open": "npx cap open android",
     "build:apk": "npm run build && npm run cap:sync && cd android && .\\gradlew assembleDebug",
-    "build:apk:release": "npm run version:release && npm run build && npx cap sync && cd android && .\\gradlew assembleRelease",
+    "build:apk:release": "npm run version:release && npm run build && npx cap sync && node scripts/patch-bt-serial.js && cd android && .\\gradlew assembleRelease",
     "build:aab": "npm run build && npm run cap:sync && cd android && .\\gradlew bundleDebug",
-    "build:aab:release": "npm run version:release && npm run build && npx cap sync && cd android && .\\gradlew bundleRelease",
+    "build:aab:release": "npm run version:release && npm run build && npx cap sync && node scripts/patch-bt-serial.js && cd android && .\\gradlew bundleRelease",
+    "build:release:all": "npm run version:release && npm run build && npx cap sync android && node scripts/patch-bt-serial.js && node -e \"require('child_process').execSync(process.platform === 'win32' ? 'gradlew.bat assembleRelease bundleRelease' : './gradlew assembleRelease bundleRelease', { cwd: 'android', stdio: 'inherit' })\"",
+    "postinstall": "node scripts/patch-bt-serial.js",
     "publish:apk": "npm run build:apk:release && node scripts/publish-apk.js"
   },
   "dependencies": {
