@@ -6,6 +6,9 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/access/guards.dart';
 import '../../../core/access/access_controller.dart';
 import '../../../core/network/supabase_config.dart';
+import '../../../core/offline/connectivity_service.dart';
+import '../../../core/offline/offline_sync_manager.dart';
+import '../../../core/responsive/responsive_layout.dart';
 import '../models/inventory_item_model.dart';
 import 'barcode_scanner_dialog.dart';
 
@@ -41,19 +44,36 @@ class _InventoryScreenState extends State<InventoryScreen> {
   Future<void> _loadInventory() async {
     final restaurantId = AccessController().restaurantId;
     if (restaurantId != null && restaurantId.isNotEmpty) {
-      try {
-        final res = await SupabaseConfig.client
-            .from('inventory_items')
-            .select()
-            .eq('restaurant_id', restaurantId);
-        if (res.isNotEmpty && mounted) {
-          setState(() {
-            _items = (res as List).map((r) => InventoryItem.fromJson(r)).toList();
-          });
-          return;
+      List<Map<String, dynamic>> rows = [];
+      if (ConnectivityService().isOnline.value) {
+        try {
+          final res = await SupabaseConfig.client
+              .from('inventory_items')
+              .select()
+              .eq('restaurant_id', restaurantId);
+          rows = List<Map<String, dynamic>>.from(res);
+          await OfflineSyncManager().saveSnapshot(
+            'inventory_items',
+            restaurantId,
+            rows,
+          );
+          ConnectivityService().reportNetworkSuccess();
+        } catch (e) {
+          debugPrint('[InventoryScreen] Supabase load error: $e');
+          ConnectivityService().reportNetworkFailure();
         }
-      } catch (e) {
-        debugPrint('[InventoryScreen] Supabase load error: $e');
+      }
+      if (rows.isEmpty) {
+        rows = await OfflineSyncManager().loadSnapshot(
+          'inventory_items',
+          restaurantId,
+        );
+      }
+      if ((rows.isNotEmpty || !kDebugMode) && mounted) {
+        setState(() {
+          _items = rows.map((r) => InventoryItem.fromJson(r)).toList();
+        });
+        return;
       }
     }
     if (mounted) {
@@ -293,7 +313,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
                   Container(
                     padding: const EdgeInsets.all(4),
                     decoration: BoxDecoration(
-                      color: AppColors.bgLight,
+                      color: ctx.surfaceMutedColor,
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Row(
@@ -616,38 +636,90 @@ class _InventoryScreenState extends State<InventoryScreen> {
   Future<void> _persistNewItem(InventoryItem item) async {
     final restaurantId = AccessController().restaurantId;
     if (restaurantId != null && restaurantId.isNotEmpty) {
-      try {
-        await SupabaseConfig.client
-            .from('inventory_items')
-            .upsert(item.toJson());
-      } catch (e) {
-        debugPrint('[InventoryScreen] Failed to persist new item: $e');
+      var savedOnline = false;
+      if (ConnectivityService().isOnline.value) {
+        try {
+          await SupabaseConfig.client
+              .from('inventory_items')
+              .upsert(item.toJson());
+          ConnectivityService().reportNetworkSuccess();
+          savedOnline = true;
+        } catch (e) {
+          debugPrint('[InventoryScreen] Failed to persist new item: $e');
+          ConnectivityService().reportNetworkFailure();
+        }
       }
+      if (!savedOnline) {
+        await OfflineSyncManager().enqueueWrite(
+          type: 'inventory_item',
+          operation: 'upsert',
+          payload: item.toJson(),
+        );
+      }
+      await OfflineSyncManager().saveSnapshot(
+        'inventory_items',
+        restaurantId,
+        _items.map((i) => i.toJson()).toList(),
+      );
     }
   }
 
   Future<void> _persistStockAdjustment(InventoryItem item, double newQuantity, String type) async {
     final restaurantId = AccessController().restaurantId;
     if (restaurantId != null && restaurantId.isNotEmpty) {
-      try {
-        await SupabaseConfig.client
-            .from('inventory_items')
-            .update({
-              'quantity': newQuantity,
-              'last_restocked': DateTime.now().toIso8601String(),
-            })
-            .eq('id', item.id);
+      final nowIso = DateTime.now().toIso8601String();
+      var savedOnline = false;
+      if (ConnectivityService().isOnline.value) {
+        try {
+          await SupabaseConfig.client
+              .from('inventory_items')
+              .update({
+                'quantity': newQuantity,
+                'last_restocked': nowIso,
+              })
+              .eq('id', item.id);
 
-        await SupabaseConfig.client.from('inventory_transactions').insert({
-          'restaurant_id': restaurantId,
-          'item_id': item.id,
-          'type': type,
-          'quantity_change': newQuantity - item.quantity,
-          'created_at': DateTime.now().toIso8601String(),
-        });
-      } catch (e) {
-        debugPrint('[InventoryScreen] Failed to persist stock adjustment: $e');
+          await SupabaseConfig.client.from('inventory_transactions').insert({
+            'restaurant_id': restaurantId,
+            'item_id': item.id,
+            'type': type,
+            'quantity_change': newQuantity - item.quantity,
+            'created_at': nowIso,
+          });
+          ConnectivityService().reportNetworkSuccess();
+          savedOnline = true;
+        } catch (e) {
+          debugPrint('[InventoryScreen] Failed to persist stock adjustment: $e');
+          ConnectivityService().reportNetworkFailure();
+        }
       }
+      if (!savedOnline) {
+        await OfflineSyncManager().enqueueWrite(
+          type: 'inventory_item',
+          operation: 'update',
+          payload: {
+            'id': item.id,
+            'quantity': newQuantity,
+            'last_restocked': nowIso,
+          },
+        );
+        await OfflineSyncManager().enqueueWrite(
+          type: 'inventory_transaction',
+          operation: 'insert',
+          payload: {
+            'restaurant_id': restaurantId,
+            'item_id': item.id,
+            'type': type,
+            'quantity_change': newQuantity - item.quantity,
+            'created_at': nowIso,
+          },
+        );
+      }
+      await OfflineSyncManager().saveSnapshot(
+        'inventory_items',
+        restaurantId,
+        _items.map((i) => i.toJson()).toList(),
+      );
     }
   }
 
@@ -805,18 +877,19 @@ class _InventoryScreenState extends State<InventoryScreen> {
                             ],
                           ),
                         )
-                      : ListView.separated(
+                      : ResponsiveMasonryList<InventoryItem>(
+                          items: _filteredItems,
                           padding: const EdgeInsets.all(16),
-                          itemCount: _filteredItems.length,
-                          separatorBuilder: (context, index) => const SizedBox(height: 12),
-                          itemBuilder: (context, index) {
-                            final item = _filteredItems[index];
-                            return _InventoryItemCard(
+                          minTileWidth: 380,
+                          maxColumns: 3,
+                          itemBuilder: (_, item) => Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: _InventoryItemCard(
                               item: item,
                               canWrite: _canWriteInventory,
                               onAdjust: () => _showStockAdjustDialog(item),
-                            );
-                          },
+                            ),
+                          ),
                         ),
                 ),
               ],
@@ -848,7 +921,7 @@ class _KpiCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: Theme.of(context).cardColor,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.borderLight),
+        border: Border.all(color: context.borderColor),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

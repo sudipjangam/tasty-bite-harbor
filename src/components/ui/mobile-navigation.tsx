@@ -32,6 +32,7 @@ import {
   Network,
   Globe,
   Clock,
+  Lock,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/hooks/useAuth";
@@ -436,37 +437,36 @@ export const MobileNavigation: React.FC<MobileNavigationProps> = ({
     "platform-admin",
   ];
 
-  // Filter items based on BOTH role permissions AND subscription access
-  // Logic matches ImprovedSidebarNavigation.hasPermissionForItem
-  const hasPermissionForItem = (item: MobileNavItem): boolean => {
-    if (!user) return false;
+  type ItemAccessState = "accessible" | "locked_subscription" | "hidden";
+
+  // Classify each item: accessible, locked by subscription plan, or hidden by role/scope
+  const getItemAccessState = (item: MobileNavItem): ItemAccessState => {
+    if (!user) return "hidden";
 
     // Franchise Portal: strictly for franchise/chain organizations (single restaurants NEVER have access)
     if (item.id === "franchise-portal" || item.path === "/franchise") {
-      if (!canAccessFranchisePortal) return false;
+      if (!canAccessFranchisePortal) return "hidden";
       const currentRole = (
         user.role_name_text ||
         user.role ||
         ""
       ).toLowerCase();
-      return currentRole === "owner" || currentRole === "admin";
+      return currentRole === "owner" || currentRole === "admin"
+        ? "accessible"
+        : "hidden";
     }
 
     // Admin-only items: check role directly
     if (item.adminOnly) {
       const currentRole = user.role_name_text || user.role;
-      return currentRole?.toLowerCase() === "admin";
+      return currentRole?.toLowerCase() === "admin" ? "accessible" : "hidden";
     }
 
-    // QuickServe POS: allow either modern "quickserve" or legacy "pos" subscription key
-    if (item.id === "quickserve-pos") {
-      const hasAccess =
-        hasSubscriptionAccess("quickserve") || hasSubscriptionAccess("pos");
-      if (!hasAccess) return false;
-      if (item.requiredPermissions && item.requiredPermissions.length > 0) {
-        return hasAnyPermission(item.requiredPermissions);
+    // Role-based permission check first — hide items the user's role cannot access
+    if (item.requiredPermissions && item.requiredPermissions.length > 0) {
+      if (!hasAnyPermission(item.requiredPermissions)) {
+        return "hidden";
       }
-      return true;
     }
 
     const componentKey = itemToComponentMap[item.id];
@@ -475,24 +475,24 @@ export const MobileNavigation: React.FC<MobileNavigationProps> = ({
     const isSystemComponent =
       componentKey && systemComponents.includes(componentKey);
 
-    // Check subscription-based access for non-system components
+    // Check subscription-based access for non-system components (matches PermissionGuard)
     if (
       componentKey &&
       !isSystemComponent &&
       !hasSubscriptionAccess(componentKey)
     ) {
-      return false; // Component not in subscription plan
+      return "locked_subscription";
     }
 
-    // Check role-based permission
-    if (item.requiredPermissions && item.requiredPermissions.length > 0) {
-      return hasAnyPermission(item.requiredPermissions);
-    }
-
-    return true;
+    return "accessible";
   };
 
-  const accessibleItems = mobileNavItems.filter(hasPermissionForItem);
+  const accessibleItems = mobileNavItems.filter(
+    (item) => getItemAccessState(item) === "accessible",
+  );
+  const lockedSubscriptionItems = mobileNavItems.filter(
+    (item) => getItemAccessState(item) === "locked_subscription",
+  );
 
   // Get bottom bar items
   // Build bottom bar from accessible items, preferring priority order
@@ -700,7 +700,8 @@ export const MobileNavigation: React.FC<MobileNavigationProps> = ({
                 })}
               </div>
 
-              {accessibleItems.length === 0 && (
+              {accessibleItems.length === 0 &&
+                lockedSubscriptionItems.length === 0 && (
                 <div className="text-center py-12">
                   <div className="p-4 bg-gradient-to-br from-gray-400 to-slate-500 rounded-2xl inline-block mb-4 shadow-xl shadow-gray-400/30">
                     <Settings className="h-8 w-8 text-white" />
@@ -711,6 +712,47 @@ export const MobileNavigation: React.FC<MobileNavigationProps> = ({
                   <p className="text-sm text-gray-400">
                     Contact admin for access
                   </p>
+                </div>
+              )}
+
+              {lockedSubscriptionItems.length > 0 && (
+                <div className="mt-5 pt-4 border-t border-gray-200/80 dark:border-gray-700/80">
+                  <div className="flex items-center gap-1.5 mb-3 px-1">
+                    <Lock className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                      Contact sales to unlock
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-3">
+                    {lockedSubscriptionItems.map((item) => {
+                      const Icon = item.icon;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          aria-disabled="true"
+                          onClick={() =>
+                            toast({
+                              title: `${item.label} is locked`,
+                              description:
+                                "Contact sales to unlock this feature for your restaurant.",
+                            })
+                          }
+                          className="relative flex flex-col items-center gap-2 p-3 rounded-2xl bg-gray-100/80 dark:bg-gray-800/50 border border-dashed border-gray-300 dark:border-gray-700 opacity-65 cursor-not-allowed"
+                        >
+                          <span className="absolute top-1.5 right-1.5 p-1 rounded-full bg-amber-100 dark:bg-amber-900/50">
+                            <Lock className="h-2.5 w-2.5 text-amber-600 dark:text-amber-400" />
+                          </span>
+                          <div className="p-3 rounded-2xl bg-gray-200 dark:bg-gray-700">
+                            <Icon className="h-5 w-5 text-gray-400 dark:text-gray-500" />
+                          </div>
+                          <span className="font-semibold text-[10px] text-center leading-tight text-gray-500 dark:text-gray-400">
+                            {item.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>

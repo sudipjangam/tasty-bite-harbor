@@ -2,10 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:lucide_icons/lucide_icons.dart';
+import 'package:uuid/uuid.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/access/access_controller.dart';
 import '../../../core/hardware/thermal_printer_service.dart';
 import '../../../core/network/supabase_config.dart';
+import '../../../core/offline/connectivity_service.dart';
+import '../../../core/offline/offline_sync_manager.dart';
+import '../../../core/offline/order_payload_helper.dart';
 import '../bloc/cart_bloc.dart';
 import '../models/pos_models.dart';
 import 'payment_dialog.dart';
@@ -732,59 +736,201 @@ class CartDrawer extends StatelessWidget {
                           final access = AccessController();
                           final rid = access.restaurantId;
                           if (rid != null && rid.isNotEmpty) {
-                            final orderItems = state.items.map((i) => {
-                              'id': i.menuItemId,
-                              'name': i.name,
-                              'quantity': i.quantity,
-                              'unit_price': i.unitPrice,
-                              'total_price': i.totalPrice,
-                              'notes': i.notes,
-                            }).toList();
+                            const uuid = Uuid();
+                            final orderId = uuid.v4();
+                            final txnId = uuid.v4();
+                            final nowIso = DateTime.now().toUtc().toIso8601String();
+                            final cleanTable =
+                                state.customerOrTable.trim().toUpperCase();
+                            final isDirect = cleanTable == 'TAKEAWAY' ||
+                                cleanTable == 'DELIVERY' ||
+                                cleanTable == 'NC';
+                            final isNc = cleanTable == 'NC';
+                            final tableNum =
+                                OrderPayloadHelper.extractTableNumber(
+                                    state.customerOrTable);
+                            final parsedOrderNum =
+                                int.tryParse(details['billNumber']?.toString() ?? '') ??
+                                    await OfflineSyncManager()
+                                        .nextOfflineOrderNumber(rid);
 
-                            final orderNum = details['billNumber']?.toString() ??
-                                (DateTime.now().millisecondsSinceEpoch % 1000000).toString().padLeft(6, '0');
-
-                            final cleanTable = state.customerOrTable.trim().toUpperCase();
-                            final isDirect = cleanTable == 'TAKEAWAY' || cleanTable == 'DELIVERY' || cleanTable == 'NC';
-
-                            // 1. Orders insert: exceptions propagate to PaymentDialog failure handling
-                            await SupabaseConfig.client.from('orders').insert({
+                            final kitchenItems =
+                                OrderPayloadHelper.buildKitchenItemsJson(
+                                    state.items);
+                            final orderPayload = <String, dynamic>{
+                              'id': orderId,
                               'restaurant_id': rid,
-                              'order_number': orderNum,
-                              'table_name': state.customerOrTable,
+                              'order_number': parsedOrderNum,
+                              'customer_name': state.customerOrTable.isNotEmpty
+                                  ? state.customerOrTable
+                                  : (isDirect ? cleanTable : 'Walk-in Guest'),
+                              if ((details['customerMobile']
+                                          ?.toString()
+                                          .trim()
+                                          .isNotEmpty ??
+                                      false))
+                                'customer_phone':
+                                    details['customerMobile'].toString().trim(),
                               'order_type': cleanTable == 'TAKEAWAY'
                                   ? 'takeaway'
-                                  : (cleanTable == 'DELIVERY' ? 'delivery' : 'dine_in'),
-                              'status': 'completed',
-                              'payment_status': 'paid',
-                              'payment_method': method.name,
-                              'subtotal': state.subtotal,
+                                  : (cleanTable == 'DELIVERY'
+                                      ? 'delivery'
+                                      : (isNc ? 'non-chargeable' : 'dine_in')),
+                              'source': 'pos',
+                              'status': isNc ? 'nc' : 'completed',
+                              'payment_status': isNc ? 'nc' : 'paid',
+                              'payment_method': isNc ? 'nc' : method.name,
+                              if (details['splitDetails'] != null)
+                                'split_payments': details['splitDetails'],
                               'discount_amount': state.discountAmount,
-                              'tax_amount': state.gstAmount,
-                              'total_amount': state.grandTotal,
-                              'items': orderItems,
-                              'created_at': DateTime.now().toUtc().toIso8601String(),
-                              'updated_at': DateTime.now().toUtc().toIso8601String(),
-                            });
+                              'total': isNc ? 0.0 : state.grandTotal,
+                              'items': OrderPayloadHelper.formatOrderItemStrings(
+                                  state.items),
+                              'kitchen_items': kitchenItems,
+                              if (state.tableId != null &&
+                                  state.tableId!.isNotEmpty)
+                                'table_id': state.tableId,
+                              'server_name': access.serverName ?? 'Staff',
+                              'attendant': access.serverName ?? 'Staff',
+                              'created_at': nowIso,
+                              'updated_at': nowIso,
+                              'completed_at': nowIso,
+                            };
 
-                            // 2. Best-effort completion of kitchen orders
-                            try {
-                              if (lastCreatedKitchenOrderId != null && lastCreatedKitchenOrderId!.isNotEmpty) {
-                                await SupabaseConfig.client.from('kitchen_orders').update({
-                                  'status': 'completed',
-                                  'bumped_at': DateTime.now().toUtc().toIso8601String(),
-                                }).eq('id', lastCreatedKitchenOrderId!);
-                                lastCreatedKitchenOrderId = null;
-                              } else if (!isDirect) {
-                                await SupabaseConfig.client.from('kitchen_orders').update({
-                                  'status': 'completed',
-                                  'bumped_at': DateTime.now().toUtc().toIso8601String(),
-                                }).eq('restaurant_id', rid)
-                                  .eq('table_name', state.customerOrTable)
-                                  .neq('status', 'completed');
+                            final txnPayload = <String, dynamic>{
+                              'id': txnId,
+                              'restaurant_id': rid,
+                              'order_id': orderId,
+                              if (lastCreatedKitchenOrderId != null &&
+                                  lastCreatedKitchenOrderId!.isNotEmpty)
+                                'kitchen_order_id': lastCreatedKitchenOrderId,
+                              'amount': state.grandTotal,
+                              'payment_method': method.name,
+                              'status': 'completed',
+                              'customer_name': orderPayload['customer_name'],
+                              if ((details['customerMobile']
+                                          ?.toString()
+                                          .trim()
+                                          .isNotEmpty ??
+                                      false))
+                                'customer_phone':
+                                    details['customerMobile'].toString().trim(),
+                              'discount_amount': state.discountAmount,
+                              if (access.userId != null &&
+                                  access.userId!.isNotEmpty)
+                                'staff_id': access.userId,
+                              if (details['splitDetails'] != null)
+                                'split_payments': details['splitDetails'],
+                              'created_at': nowIso,
+                            };
+
+                            var savedOnline = false;
+                            if (ConnectivityService().isOnline.value) {
+                              try {
+                                await SupabaseConfig.client
+                                    .from('orders')
+                                    .insert(orderPayload);
+                                if (!isNc) {
+                                  await SupabaseConfig.client
+                                      .from('pos_transactions')
+                                      .insert(txnPayload);
+                                }
+                                if (lastCreatedKitchenOrderId != null &&
+                                    lastCreatedKitchenOrderId!.isNotEmpty) {
+                                  await SupabaseConfig.client
+                                      .from('kitchen_orders')
+                                      .update({
+                                        'order_id': orderId,
+                                        'status': 'completed',
+                                        'bumped_at': nowIso,
+                                      })
+                                      .eq('id', lastCreatedKitchenOrderId!);
+                                  lastCreatedKitchenOrderId = null;
+                                } else if (!isDirect && tableNum != null) {
+                                  await SupabaseConfig.client
+                                      .from('kitchen_orders')
+                                      .update({
+                                        'order_id': orderId,
+                                        'status': 'completed',
+                                        'bumped_at': nowIso,
+                                      })
+                                      .eq('restaurant_id', rid)
+                                      .eq('table_number', tableNum)
+                                      .neq('status', 'completed');
+                                }
+                                if (state.tableId != null &&
+                                    state.tableId!.isNotEmpty) {
+                                  await SupabaseConfig.client
+                                      .from('restaurant_tables')
+                                      .update({
+                                        'status': 'available',
+                                        'updated_at': nowIso,
+                                      })
+                                      .eq('id', state.tableId!);
+                                }
+                                ConnectivityService().reportNetworkSuccess();
+                                savedOnline = true;
+                              } catch (e) {
+                                debugPrint(
+                                    '[CartDrawer] Online checkout fallback to offline queue: $e');
+                                ConnectivityService().reportNetworkFailure();
                               }
-                            } catch (e) {
-                              debugPrint('[CartDrawer] kitchen_orders completion note: $e');
+                            }
+
+                            if (!savedOnline) {
+                              details['offlineQueued'] = true;
+                              await OfflineSyncManager().enqueueWrite(
+                                type: 'order',
+                                operation: 'insert',
+                                payload: orderPayload,
+                              );
+                              if (!isNc) {
+                                await OfflineSyncManager().enqueueWrite(
+                                  type: 'pos_transaction',
+                                  operation: 'insert',
+                                  payload: txnPayload,
+                                );
+                              }
+                              if (lastCreatedKitchenOrderId != null &&
+                                  lastCreatedKitchenOrderId!.isNotEmpty) {
+                                await OfflineSyncManager().enqueueWrite(
+                                  type: 'kitchen_order',
+                                  operation: 'update',
+                                  payload: {
+                                    'id': lastCreatedKitchenOrderId!,
+                                    'order_id': orderId,
+                                    'status': 'completed',
+                                    'bumped_at': nowIso,
+                                  },
+                                );
+                                lastCreatedKitchenOrderId = null;
+                              } else if (!isDirect && tableNum != null) {
+                                await OfflineSyncManager().enqueueWrite(
+                                  type: 'kitchen_order',
+                                  operation: 'update',
+                                  payload: {
+                                    '_completeByTable': tableNum,
+                                    'restaurant_id': rid,
+                                  },
+                                );
+                              }
+                              if (state.tableId != null &&
+                                  state.tableId!.isNotEmpty) {
+                                await OfflineSyncManager().enqueueWrite(
+                                  type: 'restaurant_table',
+                                  operation: 'update',
+                                  payload: {
+                                    'id': state.tableId!,
+                                    'status': 'available',
+                                    'updated_at': nowIso,
+                                  },
+                                );
+                              }
+                              await OfflineSyncManager().upsertLocalMirror(
+                                'orders',
+                                rid,
+                                {...orderPayload, '_offline': true},
+                              );
                             }
                           }
                           bloc.clearCart();
@@ -835,148 +981,173 @@ class CartDrawer extends StatelessWidget {
       bool isAddition = false;
       List<Map<String, dynamic>> itemsToPrint = [];
       bool dbSuccess = false;
+      bool queuedOffline = false;
       bool printSuccess = false;
 
       final cleanTable = tableName.trim().toUpperCase();
       final isDirect = cleanTable == 'TAKEAWAY' || cleanTable == 'DELIVERY' || cleanTable == 'NC';
+      final tableNum = OrderPayloadHelper.extractTableNumber(tableName);
+      final orderType = cleanTable == 'TAKEAWAY'
+          ? 'takeaway'
+          : (cleanTable == 'DELIVERY'
+              ? 'delivery'
+              : (cleanTable == 'NC' ? 'non-chargeable' : 'dine_in'));
+      final sourceLabel = isDirect ? 'QSR-$tableName' : 'QSR-${tableNum ?? tableName}';
+      final nowIso = DateTime.now().toUtc().toIso8601String();
+      final kotItems = OrderPayloadHelper.buildKitchenItemsJson(state.items);
 
-      // 1. Sync kitchen order to Supabase & check existing round
+      // 1. Sync kitchen order to Supabase (or queue offline)
       if (rid != null && rid.isNotEmpty) {
-        try {
-          if (!isDirect) {
-            final existing = await SupabaseConfig.client
-                .from('kitchen_orders')
-                .select('*')
-                .eq('restaurant_id', rid)
-                .eq('table_name', tableName)
-                .neq('status', 'completed')
-                .order('created_at', ascending: false)
-                .limit(1);
+        if (ConnectivityService().isOnline.value) {
+          try {
+            if (!isDirect && tableNum != null) {
+              final existing = await SupabaseConfig.client
+                  .from('kitchen_orders')
+                  .select('*')
+                  .eq('restaurant_id', rid)
+                  .eq('table_number', tableNum)
+                  .neq('status', 'completed')
+                  .order('created_at', ascending: false)
+                  .limit(1);
 
-            if (existing.isNotEmpty) {
-              final prevOrder = existing.first;
-              final prevRound = (prevOrder['round_number'] is int) ? (prevOrder['round_number'] as int) : 1;
-              roundNumber = prevRound + 1;
-              isAddition = true;
+              if (existing.isNotEmpty) {
+                final prevOrder = existing.first;
+                final prevRound =
+                    (prevOrder['round_number'] is int) ? (prevOrder['round_number'] as int) : 1;
+                roundNumber = prevRound + 1;
+                isAddition = true;
 
-              final prevRawItems = (prevOrder['items'] is List) ? (prevOrder['items'] as List) : [];
-              final Map<String, int> printedMap = {};
-              for (final pi in prevRawItems) {
-                if (pi is Map) {
-                  final n = pi['name']?.toString() ?? '';
-                  final q = int.tryParse(pi['quantity']?.toString() ?? '0') ?? 0;
-                  printedMap[n] = (printedMap[n] ?? 0) + q;
+                final prevRawItems =
+                    (prevOrder['items'] is List) ? (prevOrder['items'] as List) : [];
+                final Map<String, int> printedMap = {};
+                for (final pi in prevRawItems) {
+                  if (pi is Map) {
+                    final n = pi['name']?.toString() ?? '';
+                    final q = int.tryParse(pi['quantity']?.toString() ?? '0') ?? 0;
+                    printedMap[n] = (printedMap[n] ?? 0) + q;
+                  }
                 }
-              }
 
-              // Calculate delta
-              for (final i in state.items) {
-                final alreadyPrinted = printedMap[i.name] ?? 0;
-                final delta = i.quantity - alreadyPrinted;
-                if (delta > 0) {
-                  itemsToPrint.add({
-                    'name': i.name,
-                    'quantity': delta,
-                    'price': i.unitPrice,
-                    'notes': i.notes,
-                  });
+                for (final i in state.items) {
+                  final alreadyPrinted = printedMap[i.name] ?? 0;
+                  final delta = i.quantity - alreadyPrinted;
+                  if (delta > 0) {
+                    itemsToPrint.add({
+                      'name': i.name,
+                      'quantity': delta,
+                      'price': i.unitPrice,
+                      'notes': i.notes,
+                    });
+                  }
                 }
+
+                if (itemsToPrint.isEmpty) {
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Nothing new to send to kitchen'),
+                      backgroundColor: AppColors.occupied,
+                    ),
+                  );
+                  return;
+                }
+
+                await SupabaseConfig.client.from('kitchen_orders').update({
+                  'items': kotItems,
+                  'status': 'new',
+                  'round_number': roundNumber,
+                  'updated_at': nowIso,
+                }).eq('id', prevOrder['id']);
+                lastCreatedKitchenOrderId = prevOrder['id']?.toString();
+                dbSuccess = true;
               }
+            }
 
-              if (itemsToPrint.isEmpty) {
-                if (!context.mounted) return;
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Nothing new to send to kitchen'),
-                    backgroundColor: AppColors.occupied,
-                  ),
-                );
-                return;
-              }
-
-              final kotItems = state.items.map((i) => {
-                'id': i.menuItemId,
-                'name': i.name,
-                'quantity': i.quantity,
-                'price': i.unitPrice,
-                'notes': i.notes,
-                'printed_qty': i.quantity,
-              }).toList();
-
-              await SupabaseConfig.client.from('kitchen_orders').update({
-                'items': kotItems,
-                'status': 'pending',
-                'round_number': roundNumber,
-                'updated_at': DateTime.now().toUtc().toIso8601String(),
-              }).eq('id', prevOrder['id']);
-              lastCreatedKitchenOrderId = prevOrder['id']?.toString();
-              dbSuccess = true;
-            } else {
-              final kotItems = state.items.map((i) => {
-                'id': i.menuItemId,
-                'name': i.name,
-                'quantity': i.quantity,
-                'price': i.unitPrice,
-                'notes': i.notes,
-                'printed_qty': i.quantity,
-              }).toList();
-
-              final inserted = await SupabaseConfig.client.from('kitchen_orders').insert({
+            if (!dbSuccess) {
+              final koId = const Uuid().v4();
+              final koPayload = <String, dynamic>{
+                'id': koId,
                 'restaurant_id': rid,
-                'table_name': tableName,
+                'source': sourceLabel,
+                'table_number': ?tableNum,
+                'customer_name': tableName,
+                'order_type': orderType,
                 'items': kotItems,
-                'status': 'pending',
+                'status': 'new',
                 'server_name': serverName,
                 'round_number': 1,
-                'created_at': DateTime.now().toUtc().toIso8601String(),
-              }).select('id').maybeSingle();
-              if (inserted != null && inserted['id'] != null) {
-                lastCreatedKitchenOrderId = inserted['id'].toString();
-              }
+                'priority': 'normal',
+                'created_at': nowIso,
+                'updated_at': nowIso,
+              };
+              await SupabaseConfig.client.from('kitchen_orders').insert(koPayload);
+              lastCreatedKitchenOrderId = koId;
               itemsToPrint = kotItems;
               dbSuccess = true;
             }
-          } else {
-            // Direct order (Takeaway / Delivery / NC) - always insert new row
-            final kotItems = state.items.map((i) => {
-              'id': i.menuItemId,
-              'name': i.name,
-              'quantity': i.quantity,
-              'price': i.unitPrice,
-              'notes': i.notes,
-              'printed_qty': i.quantity,
-            }).toList();
 
-            final inserted = await SupabaseConfig.client.from('kitchen_orders').insert({
-              'restaurant_id': rid,
-              'table_name': tableName,
-              'items': kotItems,
-              'status': 'pending',
-              'server_name': serverName,
-              'round_number': 1,
-              'created_at': DateTime.now().toUtc().toIso8601String(),
-            }).select('id').maybeSingle();
-            if (inserted != null && inserted['id'] != null) {
-              lastCreatedKitchenOrderId = inserted['id'].toString();
+            if (state.tableId != null && state.tableId!.isNotEmpty) {
+              await SupabaseConfig.client
+                  .from('restaurant_tables')
+                  .update({'status': 'occupied', 'updated_at': nowIso})
+                  .eq('id', state.tableId!);
             }
-            itemsToPrint = kotItems;
-            dbSuccess = true;
+            ConnectivityService().reportNetworkSuccess();
+          } catch (e) {
+            debugPrint('[CartDrawer] Supabase kitchen order fallback to offline: $e');
+            ConnectivityService().reportNetworkFailure();
           }
-        } catch (e) {
-          debugPrint('[CartDrawer] Supabase kitchen order note: $e');
+        }
+
+        if (!dbSuccess) {
+          final koId = const Uuid().v4();
+          final koPayload = <String, dynamic>{
+            'id': koId,
+            'restaurant_id': rid,
+            'source': sourceLabel,
+            'table_number': ?tableNum,
+            'customer_name': tableName,
+            'order_type': orderType,
+            'items': kotItems,
+            'status': 'new',
+            'server_name': serverName,
+            'round_number': roundNumber,
+            'priority': 'normal',
+            'created_at': nowIso,
+            'updated_at': nowIso,
+          };
+          await OfflineSyncManager().enqueueWrite(
+            type: 'kitchen_order',
+            operation: 'insert',
+            payload: koPayload,
+          );
+          await OfflineSyncManager().upsertLocalMirror(
+            'kitchen_orders',
+            rid,
+            {...koPayload, '_offline': true},
+          );
+          if (state.tableId != null && state.tableId!.isNotEmpty) {
+            await OfflineSyncManager().enqueueWrite(
+              type: 'restaurant_table',
+              operation: 'update',
+              payload: {
+                'id': state.tableId!,
+                'status': 'occupied',
+                'updated_at': nowIso,
+              },
+            );
+          }
+          lastCreatedKitchenOrderId = koId;
+          itemsToPrint = kotItems;
+          queuedOffline = true;
         }
       }
 
       if (itemsToPrint.isEmpty) {
-        itemsToPrint = state.items.map((i) => {
-          'name': i.name,
-          'quantity': i.quantity,
-          'price': i.unitPrice,
-          'notes': i.notes,
-        }).toList();
+        itemsToPrint = kotItems;
       }
 
-      // 2. Punch KOT to Thermal Printer
+      // 2. Punch KOT to Thermal Printer (works offline via Bluetooth / LAN)
       try {
         final service = ThermalPrinterService();
         final kotBytes = service.buildKOTBytes(
@@ -993,7 +1164,19 @@ class CartDrawer extends StatelessWidget {
       }
 
       if (!context.mounted) return;
-      if (dbSuccess && printSuccess) {
+      if (queuedOffline) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              printSuccess
+                  ? 'KOT printed & queued offline (will sync automatically) ✓'
+                  : 'Order queued offline (will sync when online) ✓',
+            ),
+            backgroundColor: const Color(0xFFD97706),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      } else if (dbSuccess && printSuccess) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(isAddition ? 'Addition sent to Kitchen! (Round #$roundNumber) ✓' : 'Order sent to Kitchen! KOT printed ✓'),
@@ -1012,7 +1195,7 @@ class CartDrawer extends StatelessWidget {
       } else if (printSuccess) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('KOT printed, but order was not synced to kitchen'),
+            content: Text('KOT printed locally'),
             backgroundColor: Color(0xFFEAB308),
             duration: Duration(seconds: 2),
           ),

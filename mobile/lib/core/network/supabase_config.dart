@@ -7,6 +7,14 @@ class SupabaseConfig {
 
   static SupabaseClient get client => Supabase.instance.client;
 
+  static User? get currentUserOrNull {
+    try {
+      return Supabase.instance.client.auth.currentUser;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<void> initialize() async {
     await Supabase.initialize(
       url: url,

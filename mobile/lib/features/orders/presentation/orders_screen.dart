@@ -8,6 +8,10 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/network/supabase_config.dart';
 import '../../../core/access/access_controller.dart';
 import '../../../core/hardware/thermal_printer_service.dart';
+import '../../../core/offline/connectivity_service.dart';
+import '../../../core/offline/offline_sync_manager.dart';
+import '../../../core/offline/order_payload_helper.dart';
+import '../../../core/responsive/responsive_layout.dart';
 import '../../pos/models/pos_models.dart';
 import '../../pos/presentation/payment_dialog.dart';
 
@@ -76,70 +80,82 @@ class _OrdersScreenState extends State<OrdersScreen> {
     if (!silent) setState(() => _isLoading = true);
     final restaurantId = AccessController().restaurantId;
     if (restaurantId != null && restaurantId.isNotEmpty) {
-      try {
-        var query = SupabaseConfig.client
-            .from('orders')
-            .select('*, order_items(*)')
-            .eq('restaurant_id', restaurantId);
+      List<Map<String, dynamic>> serverOrders = [];
 
-        // Date filter
-        final now = DateTime.now();
-        final startOfTodayUtc = DateTime(now.year, now.month, now.day).toUtc().toIso8601String();
-        if (_dateFilter == 'today') {
-          query = query.gte('created_at', startOfTodayUtc);
-        } else if (_dateFilter == 'yesterday') {
-          final yday = now.subtract(const Duration(days: 1));
-          final startYdayUtc = DateTime(yday.year, yday.month, yday.day).toUtc().toIso8601String();
-          query = query.gte('created_at', startYdayUtc).lt('created_at', startOfTodayUtc);
-        } else if (_dateFilter == '7days') {
-          final sevenDaysAgoUtc = now.subtract(const Duration(days: 7)).toUtc().toIso8601String();
-          query = query.gte('created_at', sevenDaysAgoUtc);
-        }
+      if (ConnectivityService().isOnline.value) {
+        try {
+          var query = SupabaseConfig.client
+              .from('orders')
+              .select('*')
+              .eq('restaurant_id', restaurantId);
 
-        if (_sourceFilter != 'all') {
-          query = query.eq('source', _sourceFilter);
-        }
+          final now = DateTime.now();
+          final startOfTodayUtc =
+              DateTime(now.year, now.month, now.day).toUtc().toIso8601String();
+          if (_dateFilter == 'today') {
+            query = query.gte('created_at', startOfTodayUtc);
+          } else if (_dateFilter == 'yesterday') {
+            final yday = now.subtract(const Duration(days: 1));
+            final startYdayUtc =
+                DateTime(yday.year, yday.month, yday.day).toUtc().toIso8601String();
+            query = query
+                .gte('created_at', startYdayUtc)
+                .lt('created_at', startOfTodayUtc);
+          } else if (_dateFilter == '7days') {
+            final sevenDaysAgoUtc =
+                now.subtract(const Duration(days: 7)).toUtc().toIso8601String();
+            query = query.gte('created_at', sevenDaysAgoUtc);
+          }
 
-        var revenueQuery = SupabaseConfig.client
-            .from('orders')
-            .select('status, order_type, total')
-            .eq('restaurant_id', restaurantId);
-        if (_dateFilter == 'today') {
-          revenueQuery = revenueQuery.gte('created_at', startOfTodayUtc);
-        } else if (_dateFilter == 'yesterday') {
-          final yday = now.subtract(const Duration(days: 1));
-          final startYdayUtc = DateTime(yday.year, yday.month, yday.day).toUtc().toIso8601String();
-          revenueQuery = revenueQuery.gte('created_at', startYdayUtc).lt('created_at', startOfTodayUtc);
-        } else if (_dateFilter == '7days') {
-          final sevenDaysAgoUtc = now.subtract(const Duration(days: 7)).toUtc().toIso8601String();
-          revenueQuery = revenueQuery.gte('created_at', sevenDaysAgoUtc);
-        }
-        if (_sourceFilter != 'all') {
-          revenueQuery = revenueQuery.eq('source', _sourceFilter);
-        }
+          if (_sourceFilter != 'all') {
+            query = query.eq('source', _sourceFilter);
+          }
 
-        final results = await Future.wait([
-          query.order('created_at', ascending: false).limit(100),
-          revenueQuery,
-        ]);
-        final res = results[0];
-        final revRows = List<Map<String, dynamic>>.from(results[1]);
-        final rangeRevenue = revRows.where((o) {
-          final s = (o['status'] ?? '').toString().toLowerCase();
-          final type = (o['order_type'] ?? '').toString().toLowerCase();
-          return s == 'completed' && type != 'nc' && type != 'non-chargeable';
-        }).fold(0.0, (sum, o) => sum + ((o['total'] is num) ? (o['total'] as num).toDouble() : 0.0));
+          final res = await query.order('created_at', ascending: false).limit(150);
+          serverOrders = List<Map<String, dynamic>>.from(res);
 
-        if (mounted) {
-          setState(() {
-            _orders = List<Map<String, dynamic>>.from(res);
-            _totalRevenueRange = rangeRevenue;
-            _isLoading = false;
-          });
-          return;
+          if (_dateFilter == 'today') {
+            await OfflineSyncManager().saveSnapshot(
+              'orders',
+              restaurantId,
+              serverOrders,
+            );
+          }
+          ConnectivityService().reportNetworkSuccess();
+        } catch (e) {
+          debugPrint('[OrdersScreen] Load orders error: $e');
+          ConnectivityService().reportNetworkFailure();
         }
-      } catch (e) {
-        debugPrint('[OrdersScreen] Load orders error: $e');
+      }
+
+      if (serverOrders.isEmpty) {
+        serverOrders =
+            await OfflineSyncManager().loadSnapshot('orders', restaurantId);
+      }
+
+      final merged = await OfflineSyncManager().mergeWithMirrors(
+        'orders',
+        restaurantId,
+        serverOrders,
+      );
+
+      final rangeRevenue = merged.where((o) {
+        final s = (o['status'] ?? '').toString().toLowerCase();
+        final type = (o['order_type'] ?? '').toString().toLowerCase();
+        return s == 'completed' && type != 'nc' && type != 'non-chargeable';
+      }).fold(
+        0.0,
+        (sum, o) =>
+            sum + ((o['total'] is num) ? (o['total'] as num).toDouble() : 0.0),
+      );
+
+      if (mounted) {
+        setState(() {
+          _orders = merged;
+          _totalRevenueRange = rangeRevenue;
+          _isLoading = false;
+        });
+        return;
       }
     }
 
@@ -211,36 +227,73 @@ class _OrdersScreenState extends State<OrdersScreen> {
   // ─── Order Actions ─────────────────────────────────────────────────────────
 
   Future<void> _updateOrderStatus(String orderId, String newStatus) async {
-    try {
-      await SupabaseConfig.client
-          .from('orders')
-          .update({'status': newStatus, 'updated_at': DateTime.now().toUtc().toIso8601String()})
-          .eq('id', orderId);
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final rid = AccessController().restaurantId;
+    var updatedOnline = false;
 
-      // Sync linked kitchen orders
-      final updateData = <String, dynamic>{'status': newStatus};
-      if (newStatus == 'completed' || newStatus == 'cancelled') {
-        updateData['bumped_at'] = DateTime.now().toUtc().toIso8601String();
-      } else if (newStatus == 'pending') {
-        updateData['bumped_at'] = null;
+    if (ConnectivityService().isOnline.value) {
+      try {
+        await SupabaseConfig.client
+            .from('orders')
+            .update({'status': newStatus, 'updated_at': nowIso})
+            .eq('id', orderId);
+
+        final updateData = <String, dynamic>{'status': newStatus};
+        if (newStatus == 'completed' || newStatus == 'cancelled') {
+          updateData['bumped_at'] = nowIso;
+        } else if (newStatus == 'pending' || newStatus == 'new') {
+          updateData['bumped_at'] = null;
+        }
+        await SupabaseConfig.client
+            .from('kitchen_orders')
+            .update(updateData)
+            .eq('order_id', orderId);
+        ConnectivityService().reportNetworkSuccess();
+        updatedOnline = true;
+      } catch (e) {
+        debugPrint('[OrdersScreen] Online status update fallback: $e');
+        ConnectivityService().reportNetworkFailure();
       }
-      await SupabaseConfig.client.from('kitchen_orders').update(updateData).eq('order_id', orderId);
-
-      _loadOrders(silent: true);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Order status updated to ${newStatus.toUpperCase()}'),
-          backgroundColor: AppColors.available,
-          duration: const Duration(seconds: 1),
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to update status: $e'), backgroundColor: AppColors.destructive),
-      );
     }
+
+    if (!updatedOnline) {
+      await OfflineSyncManager().enqueueWrite(
+        type: 'order',
+        operation: 'update',
+        payload: {'id': orderId, 'status': newStatus, 'updated_at': nowIso},
+      );
+      await OfflineSyncManager().enqueueWrite(
+        type: 'kitchen_order',
+        operation: 'update',
+        payload: {
+          '_updateByOrderId': orderId,
+          'status': newStatus,
+          if (newStatus == 'completed' || newStatus == 'cancelled')
+            'bumped_at': nowIso,
+        },
+      );
+      if (rid != null && rid.isNotEmpty) {
+        await OfflineSyncManager().upsertLocalMirror(
+          'orders',
+          rid,
+          {'id': orderId, 'status': newStatus, 'updated_at': nowIso},
+        );
+      }
+    }
+
+    _loadOrders(silent: true);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          updatedOnline
+              ? 'Order status updated to ${newStatus.toUpperCase()}'
+              : 'Status ${newStatus.toUpperCase()} queued offline',
+        ),
+        backgroundColor: AppColors.available,
+        duration: const Duration(seconds: 1),
+      ),
+    );
   }
 
   Future<void> _updateOrderPriority(String orderId, String newPriority) async {
@@ -271,7 +324,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
   Future<void> _printReceipt(Map<String, dynamic> order) async {
     try {
       final service = ThermalPrinterService();
-      final items = (order['order_items'] is List) ? (order['order_items'] as List) : [];
+      final items = OrderPayloadHelper.parseOrderItems(order);
       final total = (order['total'] is num) ? (order['total'] as num).toDouble() : 0.0;
       final subtotal = (order['subtotal'] is num) ? (order['subtotal'] as num).toDouble() : total;
       final rawId = order['id']?.toString() ?? '';
@@ -286,7 +339,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
         restaurantPhone: access.restaurantPhone,
         restaurantGstin: access.restaurantGstin,
         orderNumber: shortId,
-        tableName: order['table_name']?.toString() ?? order['customer_name']?.toString() ?? 'POS',
+        tableName: OrderPayloadHelper.resolveOrderLocation(order),
         customerName: order['customer_name']?.toString(),
         serverName: access.serverName ?? 'Staff',
         orderDate: DateTime.tryParse(order['created_at']?.toString() ?? ''),
@@ -334,20 +387,26 @@ class _OrdersScreenState extends State<OrdersScreen> {
   @override
   Widget build(BuildContext context) {
     final filtered = _filteredOrders;
+    final screenW = MediaQuery.sizeOf(context).width;
+    final isWide = !ResponsiveBreakpoints.isMobile(context) && screenW >= 720;
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: context.bgColor,
       appBar: AppBar(
         title: Text(
           'Orders Hub',
-          style: GoogleFonts.poppins(fontWeight: FontWeight.w800, fontSize: 19, color: const Color(0xFF1E293B)),
+          style: GoogleFonts.poppins(
+            fontWeight: FontWeight.w800,
+            fontSize: 19,
+            color: context.textColor,
+          ),
         ),
-        backgroundColor: Colors.white,
+        backgroundColor: context.cardColor,
         elevation: 0,
         actions: [
           // Sort Dropdown
           PopupMenuButton<String>(
-            icon: const Icon(LucideIcons.arrowUpDown, size: 18, color: Color(0xFF475569)),
+            icon: Icon(LucideIcons.arrowUpDown, size: 18, color: context.mutedTextColor),
             tooltip: 'Sort Orders',
             onSelected: (val) => setState(() => _sortBy = val),
             itemBuilder: (ctx) => [
@@ -358,16 +417,16 @@ class _OrdersScreenState extends State<OrdersScreen> {
           ),
           // Refresh Button
           IconButton(
-            icon: const Icon(LucideIcons.refreshCw, size: 18, color: Color(0xFF475569)),
+            icon: Icon(LucideIcons.refreshCw, size: 18, color: context.mutedTextColor),
             onPressed: () => _loadOrders(),
           ),
         ],
       ),
       body: Column(
         children: [
-          // ── 1. KPI Micro-Stats Header (1:1 with Web) ───────────────────────
+          // ── 1. KPI Micro-Stats Header ───────────────────────────────────────
           Container(
-            color: Colors.white,
+            color: context.cardColor,
             padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
             child: Row(
               children: [
@@ -375,7 +434,6 @@ class _OrdersScreenState extends State<OrdersScreen> {
                 const SizedBox(width: 8),
                 _buildKpiCard('Done', '$_completedCount', const Color(0xFF16A34A), const Color(0xFF22C55E)),
                 const SizedBox(width: 8),
-                // Revenue is only visible to admin / owner / manager — not plain staff
                 if (AccessController().isAdmin)
                   _buildKpiCard('Revenue', currencyFormatter.format(_totalRevenue), const Color(0xFF8B5CF6), const Color(0xFFA855F7))
                 else
@@ -386,7 +444,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
 
           // ── 2. Search & Date Bar ───────────────────────────────────────────
           Container(
-            color: Colors.white,
+            color: context.cardColor,
             padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
             child: Row(
               children: [
@@ -398,9 +456,9 @@ class _OrdersScreenState extends State<OrdersScreen> {
                       hintText: 'Search order #, table, customer...',
                       prefixIcon: const Icon(LucideIcons.search, size: 16),
                       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFFE2E8F0))),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: context.borderColor)),
                       filled: true,
-                      fillColor: const Color(0xFFF1F5F9),
+                      fillColor: context.surfaceMutedColor,
                     ),
                   ),
                 ),
@@ -410,14 +468,15 @@ class _OrdersScreenState extends State<OrdersScreen> {
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFF1F5F9),
+                      color: context.surfaceMutedColor,
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                      border: Border.all(color: context.borderColor),
                     ),
                     child: DropdownButton<String>(
                       value: _dateFilter,
-                      icon: const Icon(LucideIcons.calendar, size: 14, color: Color(0xFF64748B)),
-                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF334155)),
+                      dropdownColor: context.cardColor,
+                      icon: Icon(LucideIcons.calendar, size: 14, color: context.mutedTextColor),
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: context.textColor),
                       items: const [
                         DropdownMenuItem(value: 'today', child: Text('Today')),
                         DropdownMenuItem(value: 'yesterday', child: Text('Yesterday')),
@@ -439,7 +498,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
 
           // ── 3. Status Tabs (8 Web Tabs) ────────────────────────────────────
           Container(
-            color: Colors.white,
+            color: context.cardColor,
             padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
@@ -457,9 +516,9 @@ class _OrdersScreenState extends State<OrdersScreen> {
               ),
             ),
           ),
-          const Divider(height: 1),
+          Divider(height: 1, color: context.borderColor),
 
-          // ── 4. Orders List ─────────────────────────────────────────────────
+          // ── 4. Orders List / Responsive Grid ───────────────────────────────
           Expanded(
             child: _isLoading
                 ? const Center(child: CircularProgressIndicator())
@@ -468,21 +527,35 @@ class _OrdersScreenState extends State<OrdersScreen> {
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Icon(LucideIcons.receipt, size: 48, color: Colors.grey.shade400),
+                            Icon(LucideIcons.receipt, size: 48, color: context.mutedTextColor),
                             const SizedBox(height: 12),
-                            Text('No orders found', style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.w600, color: Colors.grey.shade600)),
+                            Text('No orders found', style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.w600, color: context.mutedTextColor)),
                           ],
                         ),
                       )
                     : RefreshIndicator(
                         onRefresh: () => _loadOrders(),
-                        child: ListView.builder(
-                          padding: const EdgeInsets.all(14),
-                          itemCount: filtered.length,
-                          itemBuilder: (context, index) {
-                            return _buildOrderCard(filtered[index]);
-                          },
-                        ),
+                        child: isWide
+                            ? GridView.builder(
+                                padding: const EdgeInsets.all(14),
+                                itemCount: filtered.length,
+                                gridDelegate:
+                                    const SliverGridDelegateWithMaxCrossAxisExtent(
+                                  maxCrossAxisExtent: 460,
+                                  crossAxisSpacing: 12,
+                                  mainAxisSpacing: 12,
+                                  mainAxisExtent: 205,
+                                ),
+                                itemBuilder: (context, index) =>
+                                    _buildOrderCard(filtered[index], inGrid: true),
+                              )
+                            : ListView.builder(
+                                padding: const EdgeInsets.all(14),
+                                itemCount: filtered.length,
+                                itemBuilder: (context, index) {
+                                  return _buildOrderCard(filtered[index]);
+                                },
+                              ),
                       ),
           ),
         ],
@@ -526,9 +599,9 @@ class _OrdersScreenState extends State<OrdersScreen> {
         label: Text('$label ($count)'),
         selected: isSel,
         selectedColor: const Color(0xFF1E3A8A),
-        backgroundColor: const Color(0xFFF1F5F9),
+        backgroundColor: context.surfaceMutedColor,
         labelStyle: TextStyle(
-          color: isSel ? Colors.white : const Color(0xFF475569),
+          color: isSel ? Colors.white : context.textColor,
           fontWeight: isSel ? FontWeight.bold : FontWeight.w600,
           fontSize: 11.5,
         ),
@@ -539,7 +612,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
     );
   }
 
-  Widget _buildOrderCard(Map<String, dynamic> order) {
+  Widget _buildOrderCard(Map<String, dynamic> order, {bool inGrid = false}) {
     final rawId = order['id']?.toString() ?? '';
     final shortId = (order['order_number'] != null && order['order_number'].toString().isNotEmpty)
         ? '#${order['order_number']}'
@@ -548,11 +621,11 @@ class _OrdersScreenState extends State<OrdersScreen> {
     final status = (order['status'] ?? 'pending').toString().toLowerCase();
     final priority = (order['priority'] ?? 'normal').toString().toLowerCase();
     final orderType = (order['order_type'] ?? 'dine_in').toString().replaceAll('_', ' ').toUpperCase();
-    final tableName = order['table_name']?.toString() ?? 'Table';
+    final tableName = OrderPayloadHelper.resolveOrderLocation(order);
     final customer = order['customer_name']?.toString() ?? 'Guest';
     final total = (order['total'] is num) ? (order['total'] as num).toDouble() : double.tryParse(order['total']?.toString() ?? '0') ?? 0.0;
     final createdAt = DateTime.tryParse(order['created_at']?.toString() ?? '');
-    final items = (order['order_items'] is List) ? (order['order_items'] as List) : [];
+    final items = OrderPayloadHelper.parseOrderItems(order);
     final paymentMethod = (order['payment_method'] ?? '').toString().toUpperCase();
 
     Color statusColor;
@@ -579,12 +652,12 @@ class _OrdersScreenState extends State<OrdersScreen> {
     return GestureDetector(
       onTap: () => _showOrderDetails(order),
       child: Container(
-        margin: const EdgeInsets.only(bottom: 12),
+        margin: EdgeInsets.only(bottom: inGrid ? 0 : 12),
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: Colors.white,
+          color: context.cardColor,
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: const Color(0xFFE2E8F0)),
+          border: Border.all(color: context.borderColor),
           boxShadow: [
             BoxShadow(color: Colors.black.withOpacity(0.02), blurRadius: 6, offset: const Offset(0, 2)),
           ],
@@ -597,7 +670,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
               children: [
                 Text(
                   shortId,
-                  style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.w800, color: const Color(0xFF1E293B)),
+                  style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.w800, color: context.textColor),
                 ),
                 const SizedBox(width: 6),
                 // Priority Tag
@@ -648,16 +721,30 @@ class _OrdersScreenState extends State<OrdersScreen> {
             // Row 2: Customer, Table, Time
             Row(
               children: [
-                Icon(LucideIcons.user, size: 13, color: Colors.grey.shade500),
+                Icon(LucideIcons.user, size: 13, color: context.mutedTextColor),
                 const SizedBox(width: 4),
-                Text(customer, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFF334155))),
+                Flexible(
+                  child: Text(
+                    customer,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: context.textColor),
+                  ),
+                ),
                 const SizedBox(width: 10),
-                Icon(LucideIcons.grid, size: 13, color: Colors.grey.shade500),
+                Icon(LucideIcons.grid, size: 13, color: context.mutedTextColor),
                 const SizedBox(width: 4),
-                Text(tableName, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFF334155))),
+                Flexible(
+                  child: Text(
+                    tableName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: context.textColor),
+                  ),
+                ),
                 const Spacer(),
                 if (createdAt != null)
-                  Text(timeFormatter.format(createdAt.toLocal()), style: TextStyle(fontSize: 11.5, color: Colors.grey.shade500)),
+                  Text(timeFormatter.format(createdAt.toLocal()), style: TextStyle(fontSize: 11.5, color: context.mutedTextColor)),
               ],
             ),
 
@@ -666,7 +753,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
               Text(
                 items.map((it) => '${it['quantity']}x ${it['name'] ?? it['item_name']}').take(3).join(', ') +
                     (items.length > 3 ? ' +${items.length - 3} more' : ''),
-                style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                style: TextStyle(fontSize: 12, color: context.mutedTextColor),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -683,7 +770,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
                   children: [
                     Text(
                       currencyFormatter.format(total),
-                      style: GoogleFonts.poppins(fontSize: 17, fontWeight: FontWeight.w800, color: const Color(0xFF0F172A)),
+                      style: GoogleFonts.poppins(fontSize: 17, fontWeight: FontWeight.w800, color: context.textColor),
                     ),
                     if (paymentMethod.isNotEmpty)
                       Text(paymentMethod, style: const TextStyle(fontSize: 10, color: Colors.grey, fontWeight: FontWeight.bold)),
@@ -775,7 +862,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
         : (rawId.length > 8 ? '#${rawId.substring(0, 8)}' : '#$rawId');
 
     final status = (order['status'] ?? 'pending').toString().toLowerCase();
-    final items = (order['order_items'] is List) ? (order['order_items'] as List) : [];
+    final items = OrderPayloadHelper.parseOrderItems(order);
     final total = (order['total'] is num) ? (order['total'] as num).toDouble() : 0.0;
     final subtotal = (order['subtotal'] is num) ? (order['subtotal'] as num).toDouble() : total;
     final discount = (order['discount_amount'] is num) ? (order['discount_amount'] as num).toDouble() : 0.0;
@@ -799,7 +886,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text('Order $shortId', style: GoogleFonts.poppins(fontSize: 20, fontWeight: FontWeight.bold)),
-                    Text('${order['table_name'] ?? "Table"} • ${order['customer_name'] ?? "Guest"}',
+                    Text('${OrderPayloadHelper.resolveOrderLocation(order)} • ${order['customer_name'] ?? "Guest"}',
                         style: const TextStyle(color: Colors.grey, fontSize: 13)),
                   ],
                 ),
@@ -1008,33 +1095,71 @@ class _OrdersScreenState extends State<OrdersScreen> {
       final reason = reasonController.text.trim();
       if (reason.isEmpty) return;
 
-      try {
-        final noteText = (existingNotes != null && existingNotes.isNotEmpty)
-            ? '$existingNotes | Cancelled: $reason'
-            : 'Cancelled: $reason';
+      final nowIso = DateTime.now().toUtc().toIso8601String();
+      final rid = AccessController().restaurantId;
+      var cancelledOnline = false;
 
-        await SupabaseConfig.client.from('orders').update({
-          'status': 'cancelled',
-          'notes': noteText,
-          'updated_at': DateTime.now().toUtc().toIso8601String(),
-        }).eq('id', orderId);
+      if (ConnectivityService().isOnline.value) {
+        try {
+          await SupabaseConfig.client.from('orders').update({
+            'status': 'cancelled',
+            'nc_reason': reason,
+            'updated_at': nowIso,
+          }).eq('id', orderId);
 
-        await SupabaseConfig.client.from('kitchen_orders').update({
-          'status': 'cancelled',
-          'bumped_at': DateTime.now().toUtc().toIso8601String(),
-        }).eq('order_id', orderId);
-
-        _loadOrders(silent: true);
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Order has been cancelled / voided'), backgroundColor: AppColors.destructive),
-        );
-      } catch (e) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to cancel order: $e'), backgroundColor: AppColors.destructive),
-        );
+          await SupabaseConfig.client.from('kitchen_orders').update({
+            'status': 'cancelled',
+            'bumped_at': nowIso,
+          }).eq('order_id', orderId);
+          ConnectivityService().reportNetworkSuccess();
+          cancelledOnline = true;
+        } catch (e) {
+          debugPrint('[OrdersScreen] Cancel offline fallback: $e');
+          ConnectivityService().reportNetworkFailure();
+        }
       }
+
+      if (!cancelledOnline) {
+        await OfflineSyncManager().enqueueWrite(
+          type: 'order',
+          operation: 'update',
+          payload: {
+            'id': orderId,
+            'status': 'cancelled',
+            'nc_reason': reason,
+            'updated_at': nowIso,
+          },
+        );
+        await OfflineSyncManager().enqueueWrite(
+          type: 'kitchen_order',
+          operation: 'update',
+          payload: {
+            '_updateByOrderId': orderId,
+            'status': 'cancelled',
+            'bumped_at': nowIso,
+          },
+        );
+        if (rid != null && rid.isNotEmpty) {
+          await OfflineSyncManager().upsertLocalMirror(
+            'orders',
+            rid,
+            {'id': orderId, 'status': 'cancelled', 'updated_at': nowIso},
+          );
+        }
+      }
+
+      _loadOrders(silent: true);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            cancelledOnline
+                ? 'Order has been cancelled / voided'
+                : 'Cancellation queued offline',
+          ),
+          backgroundColor: AppColors.destructive,
+        ),
+      );
     }
   }
 }

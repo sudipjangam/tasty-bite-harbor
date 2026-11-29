@@ -1,32 +1,73 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:lucide_icons/lucide_icons.dart';
-import 'core/theme/app_theme.dart';
-import 'core/network/supabase_config.dart';
 import 'core/access/access_controller.dart';
+import 'core/access/biometric_lock_overlay.dart';
+import 'core/hardware/thermal_printer_service.dart';
+import 'core/navigation/adaptive_sidebar.dart';
+import 'core/navigation/app_navigation_registry.dart';
 import 'core/navigation/mobile_navigation_bar.dart';
+import 'core/navigation/more_launcher_sheet.dart';
+import 'core/network/supabase_config.dart';
+import 'core/offline/connectivity_service.dart';
+import 'core/offline/offline_status_banner.dart';
+import 'core/offline/offline_sync_manager.dart';
+import 'core/responsive/responsive_layout.dart';
+import 'core/theme/app_theme.dart';
+import 'core/theme/theme_controller.dart';
+import 'features/aggregators/presentation/aggregators_screen.dart';
+import 'features/ai/presentation/ai_assistant_screen.dart';
 import 'features/auth/presentation/sign_in_screen.dart';
-import 'features/settings/presentation/settings_screen.dart';
+import 'features/customers/presentation/customers_screen.dart';
 import 'features/dashboard/presentation/dashboard_screen.dart';
+import 'features/expenses/presentation/expenses_screen.dart';
+import 'features/financial/presentation/financial_screen.dart';
+import 'features/franchise/presentation/franchise_screen.dart';
+import 'features/housekeeping/presentation/housekeeping_screen.dart';
+import 'features/inventory/presentation/inventory_screen.dart';
+import 'features/kitchen/presentation/kds_screen.dart';
+import 'features/marketing/presentation/marketing_screen.dart';
+import 'features/menu/presentation/menu_management_screen.dart';
+import 'features/nc_orders/presentation/nc_orders_screen.dart';
+import 'features/orders/presentation/orders_screen.dart';
 import 'features/pos/bloc/cart_bloc.dart';
 import 'features/pos/presentation/quickserve_pos_screen.dart';
-import 'features/orders/presentation/orders_screen.dart';
-import 'features/kitchen/presentation/kds_screen.dart';
-import 'features/tables/presentation/tables_screen.dart';
-import 'features/menu/presentation/menu_management_screen.dart';
+import 'features/quickserve/presentation/quickserve_counter_screen.dart';
 import 'features/recipes/presentation/recipe_management_screen.dart';
-import 'features/inventory/presentation/inventory_screen.dart';
-import 'core/hardware/thermal_printer_service.dart';
+import 'features/reports/presentation/reports_screen.dart';
+import 'features/reservations/presentation/reservations_screen.dart';
+import 'features/rooms/presentation/rooms_screen.dart';
+import 'features/security/presentation/security_screen.dart';
+import 'features/settings/presentation/settings_screen.dart';
+import 'features/staff/presentation/staff_screen.dart';
+import 'features/suppliers/presentation/suppliers_screen.dart';
+import 'features/tables/presentation/tables_screen.dart';
+import 'features/users/presentation/users_roles_screen.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Initialize theme preference (defaults to Light Mode)
+  await ThemeController().init();
+
+  // Initialize offline queue & connectivity listener
+  await OfflineSyncManager().init();
+  await ConnectivityService().init(
+    onReconnectCallback: () => OfflineSyncManager().flushQueue(),
+  );
 
   // Initialize Supabase PKCE Client
   try {
     await SupabaseConfig.initialize();
   } catch (e) {
     debugPrint('[Main] Supabase init warning: $e');
+  }
+
+  // Trigger initial background flush if online & session active
+  if (SupabaseConfig.currentUserOrNull != null &&
+      ConnectivityService().isOnline.value) {
+    OfflineSyncManager().flushQueue();
   }
 
   // Derive access state from authenticated Supabase session
@@ -60,24 +101,47 @@ class SwadeshiPosApp extends StatelessWidget {
 
     return MultiBlocProvider(
       providers: [
-        BlocProvider<CartBloc>(
-          create: (context) => CartBloc(),
-        ),
+        BlocProvider<CartBloc>(create: (context) => CartBloc()),
       ],
-      child: MaterialApp(
-        title: 'Swadeshi Solutions POS',
-        debugShowCheckedModeBanner: false,
-        theme: AppTheme.lightTheme,
-        darkTheme: AppTheme.lightTheme,
-        themeMode: ThemeMode.light,
-        home: hasSession ? const MainNavigationShell() : const SignInScreen(),
-        routes: {
-          '/signin': (context) => const SignInScreen(),
-          '/settings': (context) => const SettingsScreen(),
-          '/tables': (context) => const TablesScreen(),
-          '/menu': (context) => const MenuManagementScreen(),
-          '/recipes': (context) => const RecipeManagementScreen(),
-          '/inventory': (context) => const InventoryScreen(),
+      child: ListenableBuilder(
+        listenable: ThemeController(),
+        builder: (context, _) {
+          return MaterialApp(
+            title: 'Swadeshi Solutions POS',
+            debugShowCheckedModeBanner: false,
+            theme: AppTheme.lightTheme,
+            darkTheme: AppTheme.darkTheme,
+            themeMode: ThemeController().themeMode,
+            home: hasSession ? const MainNavigationShell() : const SignInScreen(),
+            routes: {
+              '/signin': (context) => const SignInScreen(),
+              '/settings': (context) => const SettingsScreen(),
+              '/tables': (context) => const TablesScreen(),
+              '/menu': (context) => const MenuManagementScreen(),
+              '/recipes': (context) => const RecipeManagementScreen(),
+              '/inventory': (context) => const InventoryScreen(),
+              '/quickserve': (context) => const QuickServeCounterScreen(),
+              '/customers': (context) => const CustomersScreen(),
+              '/staff': (context) => const StaffScreen(initialTab: 0),
+              '/shifts': (context) => const StaffScreen(initialTab: 2),
+              '/reports': (context) => const ReportsScreen(initialTab: 0),
+              '/analytics': (context) => const ReportsScreen(initialTab: 0),
+              '/reservations': (context) => const ReservationsScreen(),
+              '/aggregators': (context) => const AggregatorsScreen(),
+              '/nc-orders': (context) => const NCOrdersScreen(),
+              '/kitchen-tv': (context) => const KDSScreen(initialTvMode: true),
+              '/rooms': (context) => const RoomsScreen(),
+              '/housekeeping': (context) => const HousekeepingScreen(),
+              '/expenses': (context) => const ExpensesScreen(),
+              '/financial': (context) => const FinancialScreen(),
+              '/suppliers': (context) => const SuppliersScreen(),
+              '/marketing': (context) => const MarketingScreen(),
+              '/users': (context) => const UsersRolesScreen(),
+              '/security': (context) => const SecurityScreen(),
+              '/ai': (context) => const AiAssistantScreen(),
+              '/franchise': (context) => const FranchiseScreen(),
+            },
+          );
         },
       ),
     );
@@ -91,17 +155,35 @@ class MainNavigationShell extends StatefulWidget {
   State<MainNavigationShell> createState() => _MainNavigationShellState();
 }
 
-class _MainNavigationShellState extends State<MainNavigationShell> with WidgetsBindingObserver {
-  MobileTab _currentTab = MobileTab.dashboard;
+class _MainNavigationShellState extends State<MainNavigationShell>
+    with WidgetsBindingObserver {
+  static const _storage = FlutterSecureStorage();
+  ShellTab _currentTab = ShellTab.dashboard;
+  bool _biometricLocked = false;
+  bool _biometricEnabled = false;
+  DateTime? _backgroundedAt;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    // Background auto-reconnect to paired thermal printer on startup
+    _checkBiometricStartup();
     ThermalPrinterService().initPreferences().then((_) {
       ThermalPrinterService().autoReconnect();
     });
+  }
+
+  Future<void> _checkBiometricStartup() async {
+    try {
+      final enabled =
+          (await _storage.read(key: 'biometric_lock_enabled')) == 'true';
+      if (mounted && enabled) {
+        setState(() {
+          _biometricEnabled = true;
+          _biometricLocked = true;
+        });
+      }
+    } catch (_) {}
   }
 
   @override
@@ -112,149 +194,196 @@ class _MainNavigationShellState extends State<MainNavigationShell> with WidgetsB
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      // Auto-reconnect when user returns to app from recent apps or lockscreen
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _backgroundedAt ??= DateTime.now();
+    } else if (state == AppLifecycleState.resumed) {
       ThermalPrinterService().autoReconnect();
+      ConnectivityService().refresh().then((online) {
+        if (online) OfflineSyncManager().flushQueue();
+      });
+      _checkResumeBiometricLock();
     }
   }
 
-  void _showMoreBottomSheet(BuildContext context) {
-    showModalBottomSheet(
+  Future<void> _checkResumeBiometricLock() async {
+    final bg = _backgroundedAt;
+    _backgroundedAt = null;
+    if (bg == null) return;
+    final elapsed = DateTime.now().difference(bg).inSeconds;
+    if (elapsed < 30) return;
+
+    try {
+      final enabled = _biometricEnabled ||
+          (await _storage.read(key: 'biometric_lock_enabled')) == 'true';
+      if (enabled && mounted) {
+        setState(() {
+          _biometricEnabled = true;
+          _biometricLocked = true;
+        });
+      }
+    } catch (_) {}
+  }
+
+  void _handleNavItem(AppNavItem item) {
+    if (item.shellTab != null) {
+      setState(() => _currentTab = item.shellTab!);
+      return;
+    }
+    if (item.route != null && item.isNativeReady) {
+      Navigator.pushNamed(context, item.route!);
+      return;
+    }
+    _showUpcomingModuleDialog(item);
+  }
+
+  void _showUpcomingModuleDialog(AppNavItem item) {
+    showDialog<void>(
       context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) {
-        return SafeArea(
-          child: Container(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.of(context).size.height * 0.75,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                gradient: item.gradient,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Icon(item.icon, color: Colors.white, size: 28),
             ),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                    child: Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: AppColors.primary.withOpacity(0.1),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: const Icon(LucideIcons.moreHorizontal, color: AppColors.primary),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'More Operations',
-                                style: GoogleFonts.poppins(fontSize: 18, fontWeight: FontWeight.bold, color: AppColors.textLight),
-                              ),
-                              const Text(
-                                'Access full restaurant management modules',
-                                style: TextStyle(fontSize: 12, color: Colors.grey),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const Divider(),
-                  ListTile(
-                    leading: const Icon(LucideIcons.grid, color: AppColors.billed),
-                    title: const Text('Floor Plan & Tables', style: TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: const Text('Live section layouts, table billing & guest counts'),
-                    trailing: const Icon(Icons.chevron_right, size: 20, color: Colors.grey),
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      Navigator.pushNamed(context, '/tables');
-                    },
-                  ),
-                  ListTile(
-                    leading: const Icon(LucideIcons.bookOpen, color: AppColors.occupied),
-                    title: const Text('Menu Catalog & 86', style: TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: const Text('Items, categories, prices & instant out-of-stock toggle'),
-                    trailing: const Icon(Icons.chevron_right, size: 20, color: Colors.grey),
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      Navigator.pushNamed(context, '/menu');
-                    },
-                  ),
-                  ListTile(
-                    leading: const Icon(LucideIcons.chefHat, color: AppColors.available),
-                    title: const Text('Recipe Management', style: TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: const Text('Ingredient portions, preparation steps & food cost analysis'),
-                    trailing: const Icon(Icons.chevron_right, size: 20, color: Colors.grey),
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      Navigator.pushNamed(context, '/recipes');
-                    },
-                  ),
-                  ListTile(
-                    leading: const Icon(LucideIcons.boxes, color: AppColors.primary),
-                    title: const Text('Inventory & Stock', style: TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: const Text('Raw ingredients, stock adjustments & reorder levels'),
-                    trailing: const Icon(Icons.chevron_right, size: 20, color: Colors.grey),
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      Navigator.pushNamed(context, '/inventory');
-                    },
-                  ),
-                  ListTile(
-                    leading: const Icon(LucideIcons.settings, color: AppColors.secondary),
-                    title: const Text('Terminal Settings', style: TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: const Text('Printer setup, UPI VPA payee & account logout'),
-                    trailing: const Icon(Icons.chevron_right, size: 20, color: Colors.grey),
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      Navigator.pushNamed(context, '/settings');
-                    },
-                  ),
-                ],
+            const SizedBox(height: 14),
+            Text(
+              item.label,
+              style: GoogleFonts.poppins(
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
               ),
             ),
+            const SizedBox(height: 6),
+            Text(
+              item.subtitle ?? 'Scheduled for upcoming native module rollout.',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                color: ctx.mutedTextColor,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: AppColors.primary.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                'Native Flutter Parity Scheduled',
+                style: GoogleFonts.inter(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.primary,
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('OK'),
           ),
-        );
-      },
+        ],
+      ),
+    );
+  }
+
+  void _openMoreLauncher() {
+    MoreLauncherSheet.show(
+      context,
+      activeTab: _currentTab,
+      onItemSelected: _handleNavItem,
+    );
+  }
+
+  Widget _buildTabContent() {
+    final tabIdx = _currentTab == ShellTab.more ? 0 : _currentTab.index;
+    return IndexedStack(
+      index: tabIdx,
+      children: [
+        DashboardScreen(
+          onNavigateToPos: () => setState(() => _currentTab = ShellTab.pos),
+          onNavigateToKitchen: () =>
+              setState(() => _currentTab = ShellTab.kitchen),
+          onNavigateToCheckTables: () => Navigator.pushNamed(context, '/tables'),
+        ),
+        const QuickServePosScreen(),
+        const OrdersScreen(),
+        const KDSScreen(),
+      ],
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.bgLight,
-      body: IndexedStack(
-        index: _currentTab == MobileTab.more ? 0 : _currentTab.index,
-        children: [
-          DashboardScreen(
-            onNavigateToPos: () => setState(() => _currentTab = MobileTab.pos),
-            onNavigateToKitchen: () => setState(() => _currentTab = MobileTab.kitchen),
-            onNavigateToCheckTables: () => Navigator.pushNamed(context, '/tables'),
+    if (_biometricLocked) {
+      return BiometricLockOverlay(
+        onUnlocked: () => setState(() => _biometricLocked = false),
+      );
+    }
+
+    return ListenableBuilder(
+      listenable: AccessController(),
+      builder: (context, _) {
+        final contentWithBanner = Column(
+          children: [
+            const OfflineStatusBanner(),
+            Expanded(child: _buildTabContent()),
+          ],
+        );
+
+        return ResponsiveBuilder(
+          mobile: (ctx, _) => Scaffold(
+            backgroundColor: ctx.bgColor,
+            body: contentWithBanner,
+            bottomNavigationBar: MobileNavigationBar(
+              currentTab: _currentTab,
+              onTabSelected: (tab) {
+                if (tab == ShellTab.more) {
+                  _openMoreLauncher();
+                } else {
+                  setState(() => _currentTab = tab);
+                }
+              },
+            ),
           ),
-          const QuickServePosScreen(),
-          const OrdersScreen(),
-          const KDSScreen(),
-        ],
-      ),
-      bottomNavigationBar: MobileNavigationBar(
-        currentTab: _currentTab,
-        onTabSelected: (tab) {
-          if (tab == MobileTab.more) {
-            _showMoreBottomSheet(context);
-          } else {
-            setState(() => _currentTab = tab);
-          }
-        },
-      ),
+          tablet: (ctx, _) => Scaffold(
+            backgroundColor: ctx.bgColor,
+            body: Row(
+              children: [
+                AdaptiveNavigationRail(
+                  activeTab: _currentTab,
+                  onItemSelected: _handleNavItem,
+                  onMoreTap: _openMoreLauncher,
+                ),
+                Expanded(child: contentWithBanner),
+              ],
+            ),
+          ),
+          desktop: (ctx, _) => Scaffold(
+            backgroundColor: ctx.bgColor,
+            body: Row(
+              children: [
+                AdaptiveSidebar(
+                  activeTab: _currentTab,
+                  onItemSelected: _handleNavItem,
+                ),
+                Expanded(child: contentWithBanner),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

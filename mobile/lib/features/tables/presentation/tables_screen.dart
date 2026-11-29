@@ -6,6 +6,8 @@ import 'package:intl/intl.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/network/supabase_config.dart';
 import '../../../core/access/access_controller.dart';
+import '../../../core/offline/connectivity_service.dart';
+import '../../../core/offline/offline_sync_manager.dart';
 import '../models/table_model.dart';
 import 'table_status_dialog.dart';
 
@@ -149,33 +151,47 @@ class _TablesScreenState extends State<TablesScreen> {
   Future<void> _loadTables() async {
     setState(() => _isLoading = true);
 
-    try {
-      final restaurantId = AccessController().restaurantId;
-      if (restaurantId != null && restaurantId.isNotEmpty) {
-        final response = await SupabaseConfig.client
-            .from('restaurant_tables')
-            .select()
-            .eq('restaurant_id', restaurantId)
-            .order('name');
-
-        if (!mounted) return;
-        if (response.isNotEmpty) {
-          final fetched = response
-              .map((row) => RestaurantTable.fromJson(row))
-              .toList();
-          setState(() {
-            _tables = fetched;
-            _isLoading = false;
-          });
-          return;
+    final restaurantId = AccessController().restaurantId;
+    if (restaurantId != null && restaurantId.isNotEmpty) {
+      List<Map<String, dynamic>> rows = [];
+      if (ConnectivityService().isOnline.value) {
+        try {
+          final response = await SupabaseConfig.client
+              .from('restaurant_tables')
+              .select()
+              .eq('restaurant_id', restaurantId)
+              .order('name');
+          rows = List<Map<String, dynamic>>.from(response);
+          await OfflineSyncManager().saveSnapshot(
+            'restaurant_tables',
+            restaurantId,
+            rows,
+          );
+          ConnectivityService().reportNetworkSuccess();
+        } catch (e) {
+          debugPrint('[TablesScreen] Supabase fetch fallback: $e');
+          ConnectivityService().reportNetworkFailure();
         }
       }
-    } catch (e) {
-      debugPrint('[TablesScreen] Supabase fetch fallback: $e');
+
+      if (rows.isEmpty) {
+        rows = await OfflineSyncManager().loadSnapshot(
+          'restaurant_tables',
+          restaurantId,
+        );
+      }
+
+      if (!mounted) return;
+      if (rows.isNotEmpty || !kDebugMode) {
+        setState(() {
+          _tables = rows.map((row) => RestaurantTable.fromJson(row)).toList();
+          _isLoading = false;
+        });
+        return;
+      }
     }
 
     if (!mounted) return;
-    // Fallback to demo tables only in debug mode
     setState(() {
       _tables = kDebugMode ? _getDefaultTables() : [];
       _isLoading = false;
@@ -183,22 +199,30 @@ class _TablesScreenState extends State<TablesScreen> {
   }
 
   Future<bool> _updateTableInRemote(RestaurantTable table, {bool isNew = false}) async {
-    try {
-      final restaurantId = AccessController().restaurantId;
-      if (restaurantId != null && restaurantId.isNotEmpty) {
-        final data = table.toJson();
-        if (isNew) {
-          data.remove('id');
-        }
-        await SupabaseConfig.client
-            .from('restaurant_tables')
-            .upsert(data);
-        return true;
-      }
-    } catch (e) {
-      debugPrint('[TablesScreen] Remote update error: $e');
+    final restaurantId = AccessController().restaurantId;
+    if (restaurantId == null || restaurantId.isEmpty) return false;
+    final data = table.toRemoteJson();
+    if (isNew) {
+      data.remove('id');
     }
-    return false;
+
+    if (ConnectivityService().isOnline.value) {
+      try {
+        await SupabaseConfig.client.from('restaurant_tables').upsert(data);
+        ConnectivityService().reportNetworkSuccess();
+        return true;
+      } catch (e) {
+        debugPrint('[TablesScreen] Remote update fallback to offline queue: $e');
+        ConnectivityService().reportNetworkFailure();
+      }
+    }
+
+    await OfflineSyncManager().enqueueWrite(
+      type: 'restaurant_table',
+      operation: isNew ? 'insert' : 'update',
+      payload: data,
+    );
+    return true;
   }
 
   List<String> get _sections {
@@ -719,8 +743,8 @@ class _TablesScreenState extends State<TablesScreen> {
                     : SliverPadding(
                         padding: const EdgeInsets.all(16),
                         sliver: SliverGrid(
-                          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: 2,
+                          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                            maxCrossAxisExtent: 205,
                             mainAxisSpacing: 14,
                             crossAxisSpacing: 14,
                             childAspectRatio: 0.95,

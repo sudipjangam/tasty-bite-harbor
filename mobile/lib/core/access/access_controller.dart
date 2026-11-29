@@ -286,6 +286,29 @@ class AccessController extends ChangeNotifier {
     return hasSubscriptionAccess(component);
   }
 
+  /// Switches active franchise / outlet context for multi-store owners & managers.
+  Future<void> switchRestaurant(
+    String targetRestaurantId, {
+    String? restaurantName,
+  }) async {
+    if (targetRestaurantId.isEmpty) return;
+    _restaurantId = targetRestaurantId;
+    if (restaurantName != null && restaurantName.isNotEmpty) {
+      _restaurantName = restaurantName;
+    }
+    notifyListeners();
+
+    if (_userId != null && _userId!.isNotEmpty) {
+      await loadUserAccess(
+        _userId!,
+        targetRestaurantId,
+        hasFullAccess: _isAdmin,
+      );
+      _restaurantId = targetRestaurantId;
+      notifyListeners();
+    }
+  }
+
   void clear() {
     _initialized = false;
     _isAdmin = false;

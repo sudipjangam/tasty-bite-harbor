@@ -32,8 +32,11 @@ class ThermalPrinterService {
 
   static const FlutterSecureStorage _storage = FlutterSecureStorage();
 
+  bool get isBluetoothSupported => !kIsWeb && Platform.isAndroid;
+
   PrinterTransport activeTransport = PrinterTransport.lan;
   String? configuredLanIp = '192.168.1.100';
+  bool autoConnectEnabled = true;
 
   // Paper width: 32 columns for 58mm (2-inch), 48 columns for 80mm (3-inch)
   int paperWidth = 32;
@@ -52,13 +55,30 @@ class ThermalPrinterService {
     try {
       final savedWidth = await _storage.read(key: 'printer_paper_width');
       if (savedWidth != null) {
-        paperWidth = int.tryParse(savedWidth) ?? 32;
+        paperWidth = int.tryParse(savedWidth) == 48 ? 48 : 32;
+      }
+      final savedAuto = await _storage.read(key: 'printer_auto_connect');
+      if (savedAuto != null) {
+        autoConnectEnabled = savedAuto != 'false';
+      }
+      final savedTransport = await _storage.read(key: 'printer_transport');
+      if (savedTransport == 'bluetooth' && isBluetoothSupported) {
+        activeTransport = PrinterTransport.bluetooth;
+      } else if (savedTransport == 'lan') {
+        activeTransport = PrinterTransport.lan;
+      }
+      final savedLanIp = await _storage.read(key: 'printer_lan_ip');
+      if (savedLanIp != null && savedLanIp.isNotEmpty) {
+        configuredLanIp = savedLanIp;
       }
       final savedAddr = await _storage.read(key: 'last_bt_address');
       final savedName = await _storage.read(key: 'last_bt_name');
       if (savedAddr != null && savedAddr.isNotEmpty) {
         _connectedBtAddress = savedAddr;
         _connectedBtName = savedName;
+        if (savedTransport == null && isBluetoothSupported) {
+          activeTransport = PrinterTransport.bluetooth;
+        }
       }
     } catch (e) {
       debugPrint('[ThermalPrinter] initPreferences error: $e');
@@ -68,13 +88,52 @@ class ThermalPrinterService {
   /// Change and persist paper width (32 for 58mm, 48 for 80mm)
   Future<void> setPaperWidth(int width) async {
     paperWidth = (width == 48) ? 48 : 32;
-    await _storage.write(key: 'printer_paper_width', value: paperWidth.toString());
+    await _storage.write(
+      key: 'printer_paper_width',
+      value: paperWidth.toString(),
+    );
+  }
+
+  /// Toggle and persist automatic Bluetooth printer reconnect on launch/resume.
+  Future<void> setAutoConnectEnabled(bool enabled) async {
+    autoConnectEnabled = enabled;
+    await _storage.write(
+      key: 'printer_auto_connect',
+      value: enabled ? 'true' : 'false',
+    );
+  }
+
+  /// Set and persist preferred active transport (Bluetooth or LAN).
+  Future<void> setActiveTransport(PrinterTransport transport) async {
+    activeTransport = transport;
+    await _storage.write(key: 'printer_transport', value: transport.name);
+  }
+
+  /// Save and persist LAN printer IP address.
+  Future<void> setConfiguredLanIp(String ip) async {
+    final trimmed = ip.trim();
+    if (trimmed.isEmpty) return;
+    configuredLanIp = trimmed;
+    await _storage.write(key: 'printer_lan_ip', value: trimmed);
+  }
+
+  /// Opens OS Bluetooth Settings on Android so staff can pair a new thermal printer.
+  Future<bool> openBluetoothSettings() async {
+    if (!isBluetoothSupported) return false;
+    try {
+      final ok = await _btChannel.invokeMethod<bool>('openBluetoothSettings');
+      return ok == true;
+    } catch (e) {
+      debugPrint('[ThermalPrinter] openBluetoothSettings error: $e');
+      return false;
+    }
   }
 
   // ─── Bluetooth Permissions & Discovery ─────────────────────────────────────
 
   /// Explicitly requests BLUETOOTH_CONNECT and BLUETOOTH_SCAN on Android 12+ (API 31+)
   Future<bool> requestBluetoothPermissions() async {
+    if (!isBluetoothSupported) return false;
     try {
       final bool? granted = await _btChannel.invokeMethod<bool>(
         'requestBluetoothPermissions',
@@ -90,6 +149,7 @@ class ThermalPrinterService {
   Future<List<BluetoothDeviceInfo>> getBondedBluetoothDevices({
     bool requestPermission = true,
   }) async {
+    if (!isBluetoothSupported) return [];
     try {
       if (requestPermission) {
         await requestBluetoothPermissions();
@@ -111,6 +171,7 @@ class ThermalPrinterService {
 
   /// Connect to Bluetooth printer by MAC address
   Future<bool> connectBluetooth(String address, {String? deviceName}) async {
+    if (!isBluetoothSupported) return false;
     final int generation = ++_connectionGeneration;
     try {
       final bool? success = await _btChannel.invokeMethod<bool>('connect', {
@@ -130,8 +191,8 @@ class ThermalPrinterService {
         _connectedBtName = deviceName ?? address;
         _intentionalDisconnect = false;
         activeTransport = PrinterTransport.bluetooth;
-        // Persist for seamless auto-reconnect
         try {
+          await _storage.write(key: 'printer_transport', value: 'bluetooth');
           await _storage.write(key: 'last_bt_address', value: address);
           if (deviceName != null) {
             await _storage.write(key: 'last_bt_name', value: deviceName);
@@ -152,12 +213,14 @@ class ThermalPrinterService {
     _intentionalDisconnect = true;
     _connectedBtAddress = null;
     _connectedBtName = null;
-    activeTransport = PrinterTransport.lan; // Reset to LAN immediately
+    activeTransport = PrinterTransport.lan;
+    if (!isBluetoothSupported) return true;
     try {
       await _btChannel.invokeMethod('disconnect');
       try {
         await _storage.delete(key: 'last_bt_address');
         await _storage.delete(key: 'last_bt_name');
+        await _storage.write(key: 'printer_transport', value: 'lan');
       } catch (_) {}
       return true;
     } catch (e) {
@@ -168,6 +231,7 @@ class ThermalPrinterService {
 
   /// Check if Bluetooth printer is actively connected
   Future<bool> isBluetoothConnected() async {
+    if (!isBluetoothSupported) return false;
     try {
       final bool? connected = await _btChannel.invokeMethod<bool>(
         'isConnected',
@@ -180,6 +244,9 @@ class ThermalPrinterService {
 
   /// Silently auto-reconnects to the last used printer in background (shared in-flight Future)
   Future<bool> autoReconnect() {
+    if (!autoConnectEnabled || !isBluetoothSupported) {
+      return Future.value(false);
+    }
     if (_inFlightReconnect != null) return _inFlightReconnect!;
     _inFlightReconnect = _doAutoReconnect().whenComplete(() {
       _inFlightReconnect = null;
@@ -188,7 +255,9 @@ class ThermalPrinterService {
   }
 
   Future<bool> _doAutoReconnect() async {
-    if (_intentionalDisconnect) return false;
+    if (!autoConnectEnabled || _intentionalDisconnect || !isBluetoothSupported) {
+      return false;
+    }
     try {
       final isConn = await isBluetoothConnected();
       if (isConn) return true;
@@ -201,6 +270,7 @@ class ThermalPrinterService {
 
   /// Print ESC/POS byte buffer to Bluetooth printer
   Future<bool> printOverBluetooth(Uint8List bytes) async {
+    if (!isBluetoothSupported) return false;
     try {
       final bool? success = await _btChannel.invokeMethod<bool>('printBytes', {
         'bytes': bytes,
@@ -214,7 +284,7 @@ class ThermalPrinterService {
 
   /// Attempts to auto-connect to an already-paired printer
   Future<bool> autoConnectPairedPrinter({bool requestPermission = false}) async {
-    if (_intentionalDisconnect) return false;
+    if (_intentionalDisconnect || !isBluetoothSupported) return false;
     try {
       final devices = await getBondedBluetoothDevices(
         requestPermission: requestPermission,
@@ -568,7 +638,8 @@ class ThermalPrinterService {
         'Time: ${DateTime.now().toLocal().toString().substring(11, 16)}\n',
       ),
     );
-    bytes.addAll(_encodeText('================================\n'));
+    final sep = '${'=' * paperWidth}\n';
+    bytes.addAll(_encodeText(sep));
 
     // ESC a 0: Left alignment
     bytes.addAll([0x1B, 0x61, 0x00]);
@@ -590,7 +661,7 @@ class ThermalPrinterService {
       }
     }
 
-    bytes.addAll(_encodeText('================================\n'));
+    bytes.addAll(_encodeText(sep));
     if (isAddition || roundNumber > 1) {
       bytes.addAll([0x1B, 0x61, 0x01]); // Center
       bytes.addAll(_encodeText('** ADDITION ONLY ($totalCount items) **\n'));
@@ -600,6 +671,98 @@ class ThermalPrinterService {
     // GS V 0: Paper Cut
     bytes.addAll([0x1D, 0x56, 0x00]);
 
+    return Uint8List.fromList(bytes);
+  }
+
+  /// Generate ESC/POS Daily Summary / Analytics Summary Report
+  Uint8List buildDailySummaryReceiptBytes({
+    required String restaurantName,
+    String? restaurantAddress,
+    String title = 'DAILY SUMMARY (Z-REPORT)',
+    required String periodLabel,
+    required int totalOrders,
+    int ncOrders = 0,
+    required double grossSales,
+    double discountTotal = 0.0,
+    required double netRevenue,
+    double cashTotal = 0.0,
+    double upiTotal = 0.0,
+    double cardTotal = 0.0,
+    double otherTotal = 0.0,
+    List<Map<String, dynamic>> topItems = const [],
+    int? customWidth,
+  }) {
+    final w = customWidth ?? paperWidth;
+    final sep = '${'-' * w}\n';
+    final dSep = '${'=' * w}\n';
+
+    String row2(String left, String right) {
+      final pad = (w - left.length - right.length).clamp(1, w);
+      return '$left${' ' * pad}$right\n';
+    }
+
+    final List<int> bytes = [];
+    bytes.addAll([0x1B, 0x40]); // ESC @
+    bytes.addAll([0x1B, 0x61, 0x01]); // Center
+    bytes.addAll([0x1D, 0x21, 0x01]); // Double height
+    bytes.addAll([0x1B, 0x45, 0x01]); // Bold
+    bytes.addAll(_encodeText('$restaurantName\n'));
+    bytes.addAll([0x1D, 0x21, 0x00]);
+    if (restaurantAddress != null && restaurantAddress.isNotEmpty) {
+      bytes.addAll(_encodeText('$restaurantAddress\n'));
+    }
+    bytes.addAll(_encodeText('$title\n'));
+    bytes.addAll([0x1B, 0x45, 0x00]);
+    bytes.addAll(_encodeText('$periodLabel\n'));
+    bytes.addAll(_encodeText(dSep));
+
+    bytes.addAll([0x1B, 0x61, 0x00]); // Left
+    bytes.addAll(_encodeText(row2('Total Orders:', '$totalOrders')));
+    if (ncOrders > 0) {
+      bytes.addAll(_encodeText(row2('NC / Complimentary:', '$ncOrders')));
+    }
+    bytes.addAll(_encodeText(row2('Gross Sales:', 'Rs.${grossSales.toStringAsFixed(2)}')));
+    if (discountTotal > 0) {
+      bytes.addAll(_encodeText(row2('Discounts:', '-Rs.${discountTotal.toStringAsFixed(2)}')));
+    }
+    bytes.addAll([0x1B, 0x45, 0x01]);
+    bytes.addAll(_encodeText(row2('Net Revenue:', 'Rs.${netRevenue.toStringAsFixed(2)}')));
+    bytes.addAll([0x1B, 0x45, 0x00]);
+    bytes.addAll(_encodeText(sep));
+
+    bytes.addAll([0x1B, 0x45, 0x01]);
+    bytes.addAll(_encodeText('PAYMENT BREAKDOWN\n'));
+    bytes.addAll([0x1B, 0x45, 0x00]);
+    bytes.addAll(_encodeText(row2('Cash:', 'Rs.${cashTotal.toStringAsFixed(2)}')));
+    bytes.addAll(_encodeText(row2('UPI / QR:', 'Rs.${upiTotal.toStringAsFixed(2)}')));
+    bytes.addAll(_encodeText(row2('Card:', 'Rs.${cardTotal.toStringAsFixed(2)}')));
+    if (otherTotal > 0) {
+      bytes.addAll(_encodeText(row2('Other / Split:', 'Rs.${otherTotal.toStringAsFixed(2)}')));
+    }
+
+    if (topItems.isNotEmpty) {
+      bytes.addAll(_encodeText(sep));
+      bytes.addAll([0x1B, 0x45, 0x01]);
+      bytes.addAll(_encodeText('TOP SELLING ITEMS\n'));
+      bytes.addAll([0x1B, 0x45, 0x00]);
+      for (final item in topItems.take(8)) {
+        final name = (item['name']?.toString() ?? 'Item');
+        final qty = (item['quantity'] as num?)?.toInt() ?? 0;
+        final rev = (item['revenue'] as num?)?.toDouble() ?? 0.0;
+        final left = '${qty}x $name';
+        final right = 'Rs.${rev.toStringAsFixed(0)}';
+        final maxLeft = (w - right.length - 1).clamp(8, w);
+        final clipped = left.length > maxLeft ? left.substring(0, maxLeft) : left;
+        bytes.addAll(_encodeText(row2(clipped, right)));
+      }
+    }
+
+    bytes.addAll(_encodeText(dSep));
+    bytes.addAll([0x1B, 0x61, 0x01]); // Center
+    bytes.addAll(_encodeText(
+      'Printed: ${DateFormat('dd MMM yyyy hh:mm a').format(DateTime.now())}\n\n\n',
+    ));
+    bytes.addAll([0x1D, 0x56, 0x00]);
     return Uint8List.fromList(bytes);
   }
 }

@@ -7,6 +7,10 @@ import 'package:intl/intl.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/network/supabase_config.dart';
 import '../../../core/access/access_controller.dart';
+import '../../../core/offline/connectivity_service.dart';
+import '../../../core/offline/offline_sync_manager.dart';
+import '../../../core/offline/order_payload_helper.dart';
+import '../../../core/responsive/responsive_layout.dart';
 
 class DashboardScreen extends StatefulWidget {
   final VoidCallback? onNavigateToPos;
@@ -33,14 +37,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
     decimalDigits: 0,
   );
 
-  // Dashboard Stats
-  double _todayRevenue = 48250;
-  int _totalOrders = 128;
-  final int _activeTables = 8;
-  final int _totalTables = 12;
-  final int _kitchenPending = 5;
+  // Dashboard Stats (live from Supabase + offline cache/mirrors)
+  double _todayRevenue = 0;
+  int _totalOrders = 0;
+  int _activeTables = 0;
+  int _totalTables = 0;
+  int _kitchenPending = 0;
 
   List<Map<String, dynamic>> _recentOrders = [];
+  List<FlSpot> _liveTodaySpots = const [FlSpot(9, 0), FlSpot(23, 0)];
 
   @override
   void initState() {
@@ -51,43 +56,148 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Future<void> _loadDashboardData() async {
     setState(() => _isLoading = true);
 
-    try {
-      final restaurantId = AccessController().restaurantId;
-      if (restaurantId != null && restaurantId.isNotEmpty) {
-        // Fetch recent orders from supabase
-        final ordersRes = await SupabaseConfig.client
-            .from('orders')
-            .select('id, order_number, table_name, customer_name, status, total, created_at, order_type')
-            .eq('restaurant_id', restaurantId)
-            .order('created_at', ascending: false)
-            .limit(6);
+    final restaurantId = AccessController().restaurantId;
+    if (restaurantId != null && restaurantId.isNotEmpty) {
+      final now = DateTime.now();
+      final startTodayUtc =
+          DateTime(now.year, now.month, now.day).toUtc().toIso8601String();
+      List<Map<String, dynamic>> todayOrders = [];
+      List<Map<String, dynamic>> tables = [];
+      List<Map<String, dynamic>> tickets = [];
 
-        if (ordersRes.isNotEmpty) {
-          _recentOrders = List<Map<String, dynamic>>.from(ordersRes);
-          final computedTotal = ordersRes.fold<double>(0.0, (acc, item) {
-            final t = item['total'];
-            return acc +
-                ((t is num)
-                    ? t.toDouble()
-                    : double.tryParse(t?.toString() ?? '0') ?? 0.0);
-          });
-          if (computedTotal > 0) {
-            _todayRevenue = computedTotal;
-          }
-          _totalOrders = ordersRes.length;
+      if (ConnectivityService().isOnline.value) {
+        try {
+          final results = await Future.wait([
+            SupabaseConfig.client
+                .from('orders')
+                .select(
+                  'id, order_number, customer_name, status, total, created_at, order_type, source',
+                )
+                .eq('restaurant_id', restaurantId)
+                .gte('created_at', startTodayUtc)
+                .order('created_at', ascending: false),
+            SupabaseConfig.client
+                .from('restaurant_tables')
+                .select('id, name, status')
+                .eq('restaurant_id', restaurantId),
+            SupabaseConfig.client
+                .from('kitchen_orders')
+                .select('id, status')
+                .eq('restaurant_id', restaurantId)
+                .inFilter('status', ['new', 'pending', 'cooking', 'preparing']),
+          ]);
+          todayOrders = List<Map<String, dynamic>>.from(results[0]);
+          tables = List<Map<String, dynamic>>.from(results[1]);
+          tickets = List<Map<String, dynamic>>.from(results[2]);
+
+          await OfflineSyncManager()
+              .saveSnapshot('orders', restaurantId, todayOrders);
+          await OfflineSyncManager()
+              .saveSnapshot('restaurant_tables', restaurantId, tables);
+          await OfflineSyncManager()
+              .saveSnapshot('kitchen_orders', restaurantId, tickets);
+          ConnectivityService().reportNetworkSuccess();
+        } catch (e) {
+          debugPrint('[DashboardScreen] Supabase fetch fallback: $e');
+          ConnectivityService().reportNetworkFailure();
         }
       }
-    } catch (e) {
-      debugPrint('[DashboardScreen] Supabase fetch fallback: $e');
+
+      if (todayOrders.isEmpty) {
+        todayOrders =
+            await OfflineSyncManager().loadSnapshot('orders', restaurantId);
+      }
+      todayOrders = await OfflineSyncManager().mergeWithMirrors(
+        'orders',
+        restaurantId,
+        todayOrders,
+      );
+
+      if (tables.isEmpty) {
+        tables = await OfflineSyncManager()
+            .loadSnapshot('restaurant_tables', restaurantId);
+      }
+      if (tickets.isEmpty) {
+        tickets = await OfflineSyncManager()
+            .loadSnapshot('kitchen_orders', restaurantId);
+      }
+      tickets = await OfflineSyncManager().mergeWithMirrors(
+        'kitchen_orders',
+        restaurantId,
+        tickets,
+      );
+
+      final validRevenueOrders = todayOrders.where((o) {
+        final s = (o['status'] ?? '').toString().toLowerCase();
+        final type = (o['order_type'] ?? '').toString().toLowerCase();
+        return s != 'cancelled' && type != 'nc' && type != 'non-chargeable';
+      }).toList();
+
+      final computedTotal = validRevenueOrders.fold<double>(0.0, (acc, item) {
+        final t = item['total'];
+        return acc +
+            ((t is num)
+                ? t.toDouble()
+                : double.tryParse(t?.toString() ?? '0') ?? 0.0);
+      });
+
+      // Build live cumulative hourly curve (9 AM -> 11 PM)
+      final sortedAsc = List<Map<String, dynamic>>.from(validRevenueOrders)
+        ..sort((a, b) => (a['created_at'] ?? '')
+            .toString()
+            .compareTo((b['created_at'] ?? '').toString()));
+      final spots = <FlSpot>[];
+      double running = 0;
+      for (final h in [9, 11, 13, 15, 17, 19, 21, 23]) {
+        for (final o in sortedAsc) {
+          final dt = DateTime.tryParse(o['created_at']?.toString() ?? '')
+              ?.toLocal();
+          if (dt != null && dt.hour <= h && dt.hour > h - 2) {
+            final t = o['total'];
+            running += (t is num) ? t.toDouble() : 0.0;
+          }
+        }
+        spots.add(FlSpot(h.toDouble(), running));
+      }
+
+      if (mounted) {
+        setState(() {
+          _recentOrders = todayOrders.take(6).toList();
+          _todayRevenue = computedTotal;
+          _totalOrders = todayOrders.length;
+          _totalTables = tables.length;
+          _activeTables = tables
+              .where((t) =>
+                  (t['status'] ?? '').toString().toLowerCase() == 'occupied')
+              .length;
+          _kitchenPending = tickets
+              .where((k) {
+                final st = (k['status'] ?? '').toString().toLowerCase();
+                return st == 'new' ||
+                    st == 'pending' ||
+                    st == 'cooking' ||
+                    st == 'preparing';
+              })
+              .length;
+          _liveTodaySpots = spots;
+          _isLoading = false;
+        });
+        return;
+      }
     }
 
     if (_recentOrders.isEmpty && kDebugMode) {
+      _todayRevenue = 48250;
+      _totalOrders = 128;
+      _activeTables = 8;
+      _totalTables = 12;
+      _kitchenPending = 5;
       _recentOrders = [
         {
           'id': 'TB-2041',
           'customer_name': 'Aarav Patel',
           'order_type': 'dine_in',
-          'table_name': 'T-01',
+          'source': 'T-01',
           'total': 840,
           'status': 'preparing',
           'created_at': DateTime.now()
@@ -98,7 +208,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           'id': 'TB-2040',
           'customer_name': 'Pooja Sharma',
           'order_type': 'dine_in',
-          'table_name': 'T-03',
+          'source': 'T-03',
           'total': 1850,
           'status': 'billed',
           'created_at': DateTime.now()
@@ -109,33 +219,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
           'id': 'TB-2039',
           'customer_name': 'Rohan Gupta',
           'order_type': 'takeaway',
-          'table_name': 'Counter #2',
+          'source': 'Counter #2',
           'total': 620,
           'status': 'ready',
           'created_at': DateTime.now()
               .subtract(const Duration(minutes: 25))
-              .toIso8601String(),
-        },
-        {
-          'id': 'TB-2038',
-          'customer_name': 'Vikram Mehta',
-          'order_type': 'dine_in',
-          'table_name': 'T-04',
-          'total': 3420,
-          'status': 'preparing',
-          'created_at': DateTime.now()
-              .subtract(const Duration(minutes: 42))
-              .toIso8601String(),
-        },
-        {
-          'id': 'TB-2037',
-          'customer_name': 'Simran Kaur',
-          'order_type': 'takeaway',
-          'table_name': 'Online Swiggy',
-          'total': 1140,
-          'status': 'completed',
-          'created_at': DateTime.now()
-              .subtract(const Duration(minutes: 58))
               .toIso8601String(),
         },
       ];
@@ -147,6 +235,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   List<FlSpot> _getChartSpots() {
+    if (_chartPeriod == 'today' && _liveTodaySpots.isNotEmpty) {
+      return _liveTodaySpots;
+    }
     switch (_chartPeriod) {
       case 'yesterday':
         return const [
@@ -160,27 +251,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
           FlSpot(23, 44100),
         ];
       case '7d':
-        return const [
-          FlSpot(1, 38000),
-          FlSpot(2, 42100),
-          FlSpot(3, 40500),
-          FlSpot(4, 49200),
-          FlSpot(5, 54300),
-          FlSpot(6, 61000),
-          FlSpot(7, 48250),
+        return [
+          const FlSpot(1, 38000),
+          const FlSpot(2, 42100),
+          const FlSpot(3, 40500),
+          const FlSpot(4, 49200),
+          const FlSpot(5, 54300),
+          const FlSpot(6, 61000),
+          FlSpot(7, _todayRevenue > 0 ? _todayRevenue : 48250),
         ];
       case 'today':
       default:
-        return const [
-          FlSpot(9, 2400),
-          FlSpot(11, 8900),
-          FlSpot(13, 19400),
-          FlSpot(15, 24200),
-          FlSpot(17, 29800),
-          FlSpot(19, 41200),
-          FlSpot(21, 46900),
-          FlSpot(23, 48250),
-        ];
+        return _liveTodaySpots;
     }
   }
 
@@ -218,21 +300,27 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Text(
-                                'Tasty Bite Harbor',
-                                style: GoogleFonts.poppins(
-                                  fontSize: 22,
-                                  fontWeight: FontWeight.w700,
-                                  color: text,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    AccessController().restaurantName ??
+                                        'Tasty Bite Harbor',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: GoogleFonts.poppins(
+                                      fontSize: 21,
+                                      fontWeight: FontWeight.w700,
+                                      color: text,
+                                    ),
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(width: 8),
-                              Container(
+                                const SizedBox(width: 8),
+                                Container(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 7,
                                   vertical: 3,
@@ -282,6 +370,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           ),
                         ],
                       ),
+                      ),
+                      const SizedBox(width: 8),
                       Container(
                         width: 42,
                         height: 42,
@@ -341,15 +431,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
               ),
 
-              // Quick Stats Row (2x2 grid on mobile for optimal legibility)
+              // Quick Stats Row (Responsive: 2 cols mobile, 4 cols tablet/desktop)
               SliverPadding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                sliver: SliverGrid.count(
-                  crossAxisCount: 2,
-                  mainAxisSpacing: 10,
-                  crossAxisSpacing: 10,
-                  childAspectRatio: 1.05,
-                  children: [
+                sliver: SliverGrid(
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: ResponsiveBreakpoints.gridColumns(
+                      MediaQuery.sizeOf(context).width,
+                      minTileWidth: 165,
+                      minColumns: 2,
+                      maxColumns: 4,
+                    ),
+                    mainAxisSpacing: 10,
+                    crossAxisSpacing: 10,
+                    childAspectRatio:
+                        ResponsiveBreakpoints.isMobile(context) ? 1.08 : 1.35,
+                  ),
+                  delegate: SliverChildListDelegate([
                     _buildStatCard(
                       title: "Today's Revenue",
                       value: currencyFormatter.format(_todayRevenue),
@@ -369,7 +467,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     _buildStatCard(
                       title: 'Active Tables',
                       value: '$_activeTables / $_totalTables',
-                      subtitle: '67% Occupancy',
+                      subtitle: _totalTables > 0
+                          ? '${((_activeTables / _totalTables) * 100).round()}% Occupancy'
+                          : 'No tables',
                       icon: LucideIcons.layoutGrid,
                       accentColor: AppColors.occupied,
                     ),
@@ -380,7 +480,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       icon: LucideIcons.flame,
                       accentColor: AppColors.destructive,
                     ),
-                  ],
+                  ]),
                 ),
               ),
 
@@ -940,12 +1040,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         : double.tryParse(order['total']?.toString() ?? '0') ?? 0.0;
 
     final customer = order['customer_name'] ?? 'Walk-in Guest';
-    final rawTable = order['table_name']?.toString().trim();
-    final location = (rawTable != null && rawTable.isNotEmpty)
-        ? rawTable
-        : (order['order_type'] == 'takeaway'
-            ? 'Takeaway'
-            : (order['order_type'] == 'delivery' ? 'Delivery' : 'Dine-In'));
+    final location = OrderPayloadHelper.resolveOrderLocation(order);
     final rawId = order['id']?.toString() ?? '';
     final orderNum = order['order_number']?.toString().trim();
     final shortId = (orderNum != null && orderNum.isNotEmpty)

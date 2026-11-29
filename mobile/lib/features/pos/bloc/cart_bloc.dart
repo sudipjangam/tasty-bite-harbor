@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:equatable/equatable.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../models/pos_models.dart';
 
@@ -69,10 +71,19 @@ class CartGstRateUpdated extends CartEvent {
 
 class CartCustomerOrTableUpdated extends CartEvent {
   final String customerOrTable;
-  const CartCustomerOrTableUpdated(this.customerOrTable);
+  final String? tableId;
+  const CartCustomerOrTableUpdated(this.customerOrTable, {this.tableId});
 
   @override
-  List<Object?> get props => [customerOrTable];
+  List<Object?> get props => [customerOrTable, tableId];
+}
+
+class CartHeldOrdersHydrated extends CartEvent {
+  final List<HeldOrder> heldOrders;
+  const CartHeldOrdersHydrated(this.heldOrders);
+
+  @override
+  List<Object?> get props => [heldOrders];
 }
 
 class CartOrderHeld extends CartEvent {
@@ -109,6 +120,7 @@ class CartState extends Equatable {
   final List<CartItem> items;
   final List<HeldOrder> heldOrders;
   final String customerOrTable;
+  final String? tableId;
   final DiscountType discountType;
   final double discountValue;
   final double gstRate; // Standard 5.0% GST
@@ -117,6 +129,7 @@ class CartState extends Equatable {
     this.items = const [],
     this.heldOrders = const [],
     this.customerOrTable = '',
+    this.tableId,
     this.discountType = DiscountType.percentage,
     this.discountValue = 0.0,
     this.gstRate = 5.0,
@@ -171,6 +184,8 @@ class CartState extends Equatable {
     List<CartItem>? items,
     List<HeldOrder>? heldOrders,
     String? customerOrTable,
+    String? tableId,
+    bool clearTableId = false,
     DiscountType? discountType,
     double? discountValue,
     double? gstRate,
@@ -179,6 +194,7 @@ class CartState extends Equatable {
       items: items ?? this.items,
       heldOrders: heldOrders ?? this.heldOrders,
       customerOrTable: customerOrTable ?? this.customerOrTable,
+      tableId: clearTableId ? null : (tableId ?? this.tableId),
       discountType: discountType ?? this.discountType,
       discountValue: discountValue ?? this.discountValue,
       gstRate: gstRate ?? this.gstRate,
@@ -190,6 +206,7 @@ class CartState extends Equatable {
         items,
         heldOrders,
         customerOrTable,
+        tableId,
         discountType,
         discountValue,
         gstRate,
@@ -200,6 +217,7 @@ class CartState extends Equatable {
 
 class CartBloc extends Bloc<CartEvent, CartState> {
   static const _uuid = Uuid();
+  static const _heldOrdersKey = 'pos_held_orders_v1';
 
   CartBloc() : super(const CartState()) {
     on<CartItemAdded>(_onItemAdded);
@@ -210,10 +228,47 @@ class CartBloc extends Bloc<CartEvent, CartState> {
     on<CartDiscountRemoved>(_onDiscountRemoved);
     on<CartGstRateUpdated>(_onGstRateUpdated);
     on<CartCustomerOrTableUpdated>(_onCustomerOrTableUpdated);
+    on<CartHeldOrdersHydrated>(_onHeldOrdersHydrated);
     on<CartOrderHeld>(_onOrderHeld);
     on<CartHeldOrderRestored>(_onHeldOrderRestored);
     on<CartHeldOrderDeleted>(_onHeldOrderDeleted);
     on<CartCleared>(_onCartCleared);
+    hydrateHeldOrders();
+  }
+
+  Future<void> hydrateHeldOrders() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_heldOrdersKey);
+      if (raw == null || raw.isEmpty) return;
+      final list = jsonDecode(raw);
+      if (list is List) {
+        final parsed = list
+            .whereType<Map>()
+            .map((m) => HeldOrder.fromJson(Map<String, dynamic>.from(m)))
+            .toList();
+        if (parsed.isNotEmpty) {
+          add(CartHeldOrdersHydrated(parsed));
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistHeldOrders(List<HeldOrder> held) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _heldOrdersKey,
+        jsonEncode(held.map((h) => h.toJson()).toList()),
+      );
+    } catch (_) {}
+  }
+
+  void _onHeldOrdersHydrated(
+      CartHeldOrdersHydrated event, Emitter<CartState> emit) {
+    if (state.heldOrders.isEmpty && event.heldOrders.isNotEmpty) {
+      emit(state.copyWith(heldOrders: event.heldOrders));
+    }
   }
 
   void _onItemAdded(CartItemAdded event, Emitter<CartState> emit) {
@@ -296,7 +351,11 @@ class CartBloc extends Bloc<CartEvent, CartState> {
 
   void _onCustomerOrTableUpdated(
       CartCustomerOrTableUpdated event, Emitter<CartState> emit) {
-    emit(state.copyWith(customerOrTable: event.customerOrTable));
+    emit(state.copyWith(
+      customerOrTable: event.customerOrTable,
+      tableId: event.tableId,
+      clearTableId: event.tableId == null,
+    ));
   }
 
   void _onOrderHeld(CartOrderHeld event, Emitter<CartState> emit) {
@@ -320,11 +379,13 @@ class CartBloc extends Bloc<CartEvent, CartState> {
     );
 
     final updatedHeldOrders = List<HeldOrder>.from(state.heldOrders)..add(held);
+    _persistHeldOrders(updatedHeldOrders);
 
     emit(state.copyWith(
       items: const [],
       heldOrders: updatedHeldOrders,
       customerOrTable: '',
+      clearTableId: true,
       discountValue: 0.0,
     ));
   }
@@ -352,11 +413,13 @@ class CartBloc extends Bloc<CartEvent, CartState> {
         total: state.grandTotal,
       ));
     }
+    _persistHeldOrders(updatedHeldOrders);
 
     emit(state.copyWith(
       items: List<CartItem>.from(held.items),
       heldOrders: updatedHeldOrders,
       customerOrTable: held.tableOrCustomer,
+      clearTableId: true,
       discountValue: held.discountAmount > 0 ? held.discountAmount : 0.0,
       discountType: DiscountType.fixed,
     ));
@@ -366,6 +429,7 @@ class CartBloc extends Bloc<CartEvent, CartState> {
       CartHeldOrderDeleted event, Emitter<CartState> emit) {
     final updatedHeld =
         state.heldOrders.where((h) => h.id != event.heldOrderId).toList();
+    _persistHeldOrders(updatedHeld);
     emit(state.copyWith(heldOrders: updatedHeld));
   }
 
@@ -373,6 +437,7 @@ class CartBloc extends Bloc<CartEvent, CartState> {
     emit(state.copyWith(
       items: const [],
       customerOrTable: '',
+      clearTableId: true,
       discountValue: 0.0,
     ));
   }
@@ -404,8 +469,8 @@ class CartBloc extends Bloc<CartEvent, CartState> {
 
   void setGstRate(double gstRate) => add(CartGstRateUpdated(gstRate));
 
-  void setCustomerOrTable(String name) =>
-      add(CartCustomerOrTableUpdated(name));
+  void setCustomerOrTable(String name, {String? tableId}) =>
+      add(CartCustomerOrTableUpdated(name, tableId: tableId));
 
   void holdOrder([String? name]) => add(CartOrderHeld(customerOrTable: name));
 

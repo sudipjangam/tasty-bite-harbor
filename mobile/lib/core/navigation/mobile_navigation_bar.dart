@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons/lucide_icons.dart';
+import '../access/access_controller.dart';
 import '../theme/app_theme.dart';
-
-enum MobileTab { dashboard, pos, orders, kitchen, more }
+import 'app_navigation_registry.dart';
 
 class MobileNavigationBar extends StatelessWidget {
-  final MobileTab currentTab;
-  final ValueChanged<MobileTab> onTabSelected;
+  final ShellTab currentTab;
+  final ValueChanged<ShellTab> onTabSelected;
 
   const MobileNavigationBar({
     super.key,
@@ -16,9 +16,11 @@ class MobileNavigationBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isDark = context.isDark;
     final bg = isDark ? AppColors.cardDark : Colors.white;
-    final border = isDark ? AppColors.borderDark : AppColors.borderLight;
+    final border = context.borderColor;
+    final primaryTabs =
+        AppNavigationRegistry.primaryBottomTabs(AccessController());
 
     return Container(
       decoration: BoxDecoration(
@@ -26,51 +28,42 @@ class MobileNavigationBar extends StatelessWidget {
         border: Border(top: BorderSide(color: border, width: 1)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.04),
-            blurRadius: 10,
+            color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.05),
+            blurRadius: 12,
             offset: const Offset(0, -2),
           ),
         ],
       ),
       padding: EdgeInsets.only(
         top: 8,
-        bottom: MediaQuery.of(context).padding.bottom + 6,
+        left: 6,
+        right: 6,
+        bottom: MediaQuery.paddingOf(context).bottom + 6,
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceAround,
         children: [
-          _buildItem(
-            tab: MobileTab.dashboard,
-            icon: LucideIcons.home,
-            label: 'Dashboard',
-            gradient: AppGradients.dashboard,
-          ),
-          _buildItem(
-            tab: MobileTab.pos,
-            icon: LucideIcons.zap,
-            label: 'QSR POS',
-            gradient: const LinearGradient(
-              colors: [Color(0xFFF97316), Color(0xFFEA580C)], // Vibrant Orange like Image 5
+          for (final item in primaryTabs)
+            Expanded(
+              child: _buildItem(
+                context: context,
+                tab: item.shellTab ?? ShellTab.dashboard,
+                icon: item.icon,
+                label: item.label,
+                gradient: item.gradient,
+                accent: item.accentColor,
+              ),
             ),
-          ),
-          _buildItem(
-            tab: MobileTab.orders,
-            icon: LucideIcons.shoppingCart,
-            label: 'Orders',
-            gradient: AppGradients.orders,
-          ),
-          _buildItem(
-            tab: MobileTab.kitchen,
-            icon: LucideIcons.chefHat,
-            label: 'Kitchen',
-            gradient: AppGradients.kitchen,
-          ),
-          _buildItem(
-            tab: MobileTab.more,
-            icon: LucideIcons.moreHorizontal,
-            label: 'More',
-            gradient: const LinearGradient(
-              colors: [Color(0xFF64748B), Color(0xFF475569)],
+          Expanded(
+            child: _buildItem(
+              context: context,
+              tab: ShellTab.more,
+              icon: LucideIcons.moreHorizontal,
+              label: 'More',
+              gradient: const LinearGradient(
+                colors: [Color(0xFF64748B), Color(0xFF475569)],
+              ),
+              accent: const Color(0xFF64748B),
             ),
           ),
         ],
@@ -79,12 +72,15 @@ class MobileNavigationBar extends StatelessWidget {
   }
 
   Widget _buildItem({
-    required MobileTab tab,
+    required BuildContext context,
+    required ShellTab tab,
     required IconData icon,
     required String label,
     required LinearGradient gradient,
+    required Color accent,
   }) {
     final isSelected = currentTab == tab;
+    final isDark = context.isDark;
 
     return Semantics(
       button: true,
@@ -93,45 +89,53 @@ class MobileNavigationBar extends StatelessWidget {
       child: InkWell(
         onTap: () => onTabSelected(tab),
         borderRadius: BorderRadius.circular(14),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
-              curve: Curves.easeInOut,
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                gradient: isSelected ? gradient : null,
-                borderRadius: BorderRadius.circular(14), // Squircle shape
-                boxShadow: isSelected
-                    ? [
-                        BoxShadow(
-                          color: gradient.colors.first.withOpacity(0.35),
-                          blurRadius: 8,
-                          offset: const Offset(0, 3),
-                        )
-                      ]
-                    : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeInOut,
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  gradient: isSelected ? gradient : null,
+                  color: isSelected
+                      ? null
+                      : (isDark
+                          ? AppColors.surfaceMutedDark
+                          : AppColors.surfaceMutedLight),
+                  borderRadius: BorderRadius.circular(14),
+                  boxShadow: isSelected
+                      ? [
+                          BoxShadow(
+                            color: gradient.colors.first.withValues(alpha: 0.35),
+                            blurRadius: 8,
+                            offset: const Offset(0, 3),
+                          ),
+                        ]
+                      : null,
+                ),
+                child: Icon(
+                  icon,
+                  size: 20,
+                  color: isSelected ? Colors.white : context.mutedTextColor,
+                ),
               ),
-              child: Icon(
-                icon,
-                size: 22,
-                color: isSelected ? Colors.white : Colors.grey.shade500,
+              const SizedBox(height: 4),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                  color: isSelected ? accent : context.mutedTextColor,
+                ),
               ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                color: isSelected
-                    ? (tab == MobileTab.pos ? const Color(0xFFEA580C) : gradient.colors.first)
-                    : Colors.grey.shade600,
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

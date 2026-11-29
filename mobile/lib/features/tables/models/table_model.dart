@@ -158,6 +158,18 @@ class RestaurantTable {
     };
   }
 
+  /// Payload filtered strictly to valid Supabase `restaurant_tables` columns.
+  Map<String, dynamic> toRemoteJson() {
+    return {
+      if (id.isNotEmpty) 'id': id,
+      'restaurant_id': restaurantId,
+      'name': name,
+      'capacity': capacity,
+      'status': status,
+      'updated_at': (updatedAt ?? DateTime.now().toUtc()).toIso8601String(),
+    };
+  }
+
   RestaurantTable copyWith({
     String? id,
     String? restaurantId,

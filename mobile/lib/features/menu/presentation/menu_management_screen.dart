@@ -6,6 +6,9 @@ import 'package:lucide_icons/lucide_icons.dart';
 import '../../../core/access/guards.dart';
 import '../../../core/access/access_controller.dart';
 import '../../../core/network/supabase_config.dart';
+import '../../../core/offline/connectivity_service.dart';
+import '../../../core/offline/offline_sync_manager.dart';
+import '../../../core/responsive/responsive_layout.dart';
 import '../../../core/theme/app_theme.dart';
 import '../models/menu_item_model.dart';
 import 'edit_menu_item_dialog.dart';
@@ -111,21 +114,31 @@ class _MenuManagementScreenState extends State<MenuManagementScreen> {
     setState(() => _isLoading = true);
     final rid = AccessController().restaurantId ?? widget.restaurantId;
     if (rid.isNotEmpty && rid != 'rest_default') {
-      try {
-        final res = await SupabaseConfig.client
-            .from('menu_items')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('name');
-        if (res.isNotEmpty && mounted) {
-          setState(() {
-            _menuItems = (res as List).map((r) => MenuItem.fromMap(r)).toList();
-            _isLoading = false;
-          });
-          return;
+      List<Map<String, dynamic>> rows = [];
+      if (ConnectivityService().isOnline.value) {
+        try {
+          final res = await SupabaseConfig.client
+              .from('menu_items')
+              .select()
+              .eq('restaurant_id', rid)
+              .order('name');
+          rows = List<Map<String, dynamic>>.from(res);
+          await OfflineSyncManager().saveSnapshot('menu_items', rid, rows);
+          ConnectivityService().reportNetworkSuccess();
+        } catch (e) {
+          debugPrint('[MenuManagementScreen] Load error: $e');
+          ConnectivityService().reportNetworkFailure();
         }
-      } catch (e) {
-        debugPrint('[MenuManagementScreen] Load error: $e');
+      }
+      if (rows.isEmpty) {
+        rows = await OfflineSyncManager().loadSnapshot('menu_items', rid);
+      }
+      if ((rows.isNotEmpty || !kDebugMode) && mounted) {
+        setState(() {
+          _menuItems = rows.map((r) => MenuItem.fromMap(r)).toList();
+          _isLoading = false;
+        });
+        return;
       }
     }
     if (mounted) {
@@ -237,26 +250,46 @@ class _MenuManagementScreenState extends State<MenuManagementScreen> {
 
     final current = _menuItems[index];
     final newStatus = !current.isAvailable;
+    final rid = AccessController().restaurantId ?? widget.restaurantId;
 
-    try {
-      final rid = AccessController().restaurantId ?? widget.restaurantId;
-      var q = SupabaseConfig.client
-          .from('menu_items')
-          .update({'is_available': newStatus})
-          .eq('id', itemId);
-      if (rid.isNotEmpty && rid != 'rest_default') {
-        q = q.eq('restaurant_id', rid);
+    var syncedOnline = false;
+    if (rid.isNotEmpty && rid != 'rest_default') {
+      if (ConnectivityService().isOnline.value) {
+        try {
+          await SupabaseConfig.client
+              .from('menu_items')
+              .update({'is_available': newStatus})
+              .eq('id', itemId)
+              .eq('restaurant_id', rid);
+          ConnectivityService().reportNetworkSuccess();
+          syncedOnline = true;
+        } catch (e) {
+          debugPrint('[MenuManagementScreen] Toggle 86 remote error: $e');
+          ConnectivityService().reportNetworkFailure();
+        }
       }
-      await q;
-    } catch (e) {
-      debugPrint('[MenuManagementScreen] Toggle 86 remote error: $e');
+      if (!syncedOnline) {
+        await OfflineSyncManager().enqueueWrite(
+          type: 'menu_item',
+          operation: 'update',
+          payload: {'id': itemId, 'is_available': newStatus},
+        );
+      }
     }
 
     if (!mounted) return;
     setState(() {
       _menuItems[index] = current.copyWith(isAvailable: newStatus);
     });
+    if (rid.isNotEmpty && rid != 'rest_default') {
+      await OfflineSyncManager().saveSnapshot(
+        'menu_items',
+        rid,
+        _menuItems.map((m) => m.toMap()).toList(),
+      );
+    }
 
+    if (!mounted) return;
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -292,12 +325,25 @@ class _MenuManagementScreenState extends State<MenuManagementScreen> {
     );
 
     if (result != null) {
-      try {
-        await SupabaseConfig.client
-            .from('menu_items')
-            .upsert(result.toMap());
-      } catch (e) {
-        debugPrint('[MenuManagementScreen] Persist error: $e');
+      var savedOnline = false;
+      if (ConnectivityService().isOnline.value) {
+        try {
+          await SupabaseConfig.client
+              .from('menu_items')
+              .upsert(result.toMap());
+          ConnectivityService().reportNetworkSuccess();
+          savedOnline = true;
+        } catch (e) {
+          debugPrint('[MenuManagementScreen] Persist error: $e');
+          ConnectivityService().reportNetworkFailure();
+        }
+      }
+      if (!savedOnline && activeRid.isNotEmpty && activeRid != 'rest_default') {
+        await OfflineSyncManager().enqueueWrite(
+          type: 'menu_item',
+          operation: 'upsert',
+          payload: result.toMap(),
+        );
       }
 
       if (!mounted) return;
@@ -311,7 +357,15 @@ class _MenuManagementScreenState extends State<MenuManagementScreen> {
           _menuItems.insert(0, result);
         }
       });
+      if (activeRid.isNotEmpty && activeRid != 'rest_default') {
+        await OfflineSyncManager().saveSnapshot(
+          'menu_items',
+          activeRid,
+          _menuItems.map((m) => m.toMap()).toList(),
+        );
+      }
 
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -497,19 +551,19 @@ class _MenuManagementScreenState extends State<MenuManagementScreen> {
 
             const SizedBox(height: 8),
 
-            // Item Cards List
+            // Item Cards List / Responsive Grid
             Expanded(
               child: _isLoading
                   ? const Center(child: CircularProgressIndicator())
                   : filtered.isEmpty
                       ? _buildEmptyState(isDark)
-                      : ListView.builder(
-                      padding: const EdgeInsets.only(left: 16, right: 16, bottom: 90, top: 4),
-                      itemCount: filtered.length,
-                      itemBuilder: (context, index) {
-                        return _buildMenuItemCard(filtered[index], isDark);
-                      },
-                    ),
+                      : ResponsiveMasonryList<MenuItem>(
+                          items: filtered,
+                          padding: const EdgeInsets.only(left: 16, right: 16, bottom: 90, top: 4),
+                          minTileWidth: 380,
+                          maxColumns: 3,
+                          itemBuilder: (_, item) => _buildMenuItemCard(item, isDark),
+                        ),
             ),
           ],
         ),

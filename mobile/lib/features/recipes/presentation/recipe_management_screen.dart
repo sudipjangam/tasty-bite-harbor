@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:lucide_icons/lucide_icons.dart';
 
 import '../../../core/access/guards.dart';
+import '../../../core/responsive/responsive_layout.dart';
 import '../../../core/theme/app_theme.dart';
 import '../models/recipe_model.dart';
 
@@ -516,12 +517,12 @@ class _RecipeManagementScreenState extends State<RecipeManagementScreen> {
             Expanded(
               child: filtered.isEmpty
                   ? _buildEmptyState(isDark)
-                  : ListView.builder(
+                  : ResponsiveMasonryList<Recipe>(
+                      items: filtered,
                       padding: const EdgeInsets.only(left: 16, right: 16, bottom: 90, top: 4),
-                      itemCount: filtered.length,
-                      itemBuilder: (context, index) {
-                        return _buildRecipeCard(filtered[index], isDark);
-                      },
+                      minTileWidth: 380,
+                      maxColumns: 3,
+                      itemBuilder: (_, recipe) => _buildRecipeCard(recipe, isDark),
                     ),
             ),
           ],

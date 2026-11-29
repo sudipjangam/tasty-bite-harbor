@@ -69,6 +69,7 @@ class _PaymentDialogState extends State<PaymentDialog> {
   PaymentMethod _selectedMethod = PaymentMethod.cash;
   bool _isProcessing = false;
   bool _isSuccess = false;
+  bool _savedOffline = false;
   bool _printReceipt = true;
   String _customerMobile = '';
 
@@ -183,6 +184,7 @@ class _PaymentDialogState extends State<PaymentDialog> {
         setState(() {
           _isProcessing = false;
           _isSuccess = true;
+          _savedOffline = details['offlineQueued'] == true;
         });
       }
     } catch (e) {
@@ -1036,6 +1038,24 @@ class _PaymentDialogState extends State<PaymentDialog> {
                   : AppColors.textMutedLight,
             ),
           ),
+          if (_savedOffline) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: AppColors.occupied.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                'Saved Offline • Will sync automatically',
+                style: GoogleFonts.inter(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.occupied,
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 24),
           Row(
             children: [

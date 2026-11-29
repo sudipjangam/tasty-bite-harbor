@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -7,6 +8,9 @@ import 'package:intl/intl.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/access/access_controller.dart';
 import '../../../core/network/supabase_config.dart';
+import '../../../core/offline/connectivity_service.dart';
+import '../../../core/offline/offline_sync_manager.dart';
+import '../../../core/responsive/responsive_layout.dart';
 import '../bloc/cart_bloc.dart';
 import '../models/pos_models.dart';
 import 'cart_drawer.dart';
@@ -65,96 +69,123 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
     final rid = AccessController().restaurantId;
 
     if (rid != null && rid.isNotEmpty) {
-      try {
-        final res = await SupabaseConfig.client
-            .from('restaurant_tables')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('name');
+      List<Map<String, dynamic>> tableRows = [];
+      List<Map<String, dynamic>> activeTickets = [];
 
-        if (res.isNotEmpty && mounted) {
-          // Fetch active orders to correlate pending items & elapsed time
-          final ordersRes = await SupabaseConfig.client
-              .from('orders')
+      if (ConnectivityService().isOnline.value) {
+        try {
+          final res = await SupabaseConfig.client
+              .from('restaurant_tables')
+              .select()
+              .eq('restaurant_id', rid)
+              .order('name');
+          tableRows = List<Map<String, dynamic>>.from(res);
+          await OfflineSyncManager().saveSnapshot(
+            'restaurant_tables',
+            rid,
+            tableRows,
+          );
+
+          final koRes = await SupabaseConfig.client
+              .from('kitchen_orders')
               .select(
-                'id, table_name, table_id, total, status, created_at, order_items(id, name, quantity)',
+                'id, order_id, source, table_number, customer_name, status, created_at, items',
               )
               .eq('restaurant_id', rid)
-              .filter(
-                'status',
-                'in',
-                '("pending","in_kitchen","preparing","served","unpaid")',
-              );
-
-          final activeOrders = List<Map<String, dynamic>>.from(ordersRes);
-
-          final mapped = List<Map<String, dynamic>>.from(res).map((tbl) {
-            final tName = tbl['name']?.toString() ?? '';
-            final tId = tbl['id']?.toString() ?? '';
-
-            final matchOrder = activeOrders.firstWhere(
-              (o) => (o['table_name'] == tName || o['table_id'] == tId),
-              orElse: () => {},
-            );
-
-            final isOccupied =
-                tbl['status']?.toString().toLowerCase() == 'occupied' ||
-                matchOrder.isNotEmpty;
-            final items = (matchOrder['order_items'] is List)
-                ? matchOrder['order_items'] as List
-                : [];
-            final total = (matchOrder['total'] is num)
-                ? (matchOrder['total'] as num).toDouble()
-                : (tbl['active_total'] is num
-                      ? (tbl['active_total'] as num).toDouble()
-                      : 0.0);
-
-            DateTime? occupiedTime;
-            if (tbl['occupied_since'] != null) {
-              occupiedTime = DateTime.tryParse(
-                tbl['occupied_since'].toString(),
-              );
-            } else if (matchOrder['created_at'] != null) {
-              occupiedTime = DateTime.tryParse(
-                matchOrder['created_at'].toString(),
-              );
-            }
-
-            return {
-              'id': tId,
-              'name': tName,
-              'capacity': tbl['capacity'] ?? 4,
-              'status': isOccupied ? 'occupied' : 'available',
-              'pendingCount': items.isNotEmpty
-                  ? items.length
-                  : (isOccupied ? 4 : 0),
-              'total': total > 0 ? total : (isOccupied ? 466.0 : 0.0),
-              'occupiedSince':
-                  occupiedTime ??
-                  (isOccupied
-                      ? DateTime.now().subtract(
-                          const Duration(hours: 23, minutes: 49),
-                        )
-                      : null),
-              'activeOrder': matchOrder,
-            };
-          }).toList();
-
-          setState(() {
-            _tables = mapped;
-            _isLoadingTables = false;
-          });
-          return;
+              .inFilter('status', ['new', 'pending', 'preparing', 'cooking', 'ready', 'held']);
+          activeTickets = List<Map<String, dynamic>>.from(koRes);
+          await OfflineSyncManager().saveSnapshot(
+            'kitchen_orders',
+            rid,
+            activeTickets,
+          );
+          ConnectivityService().reportNetworkSuccess();
+        } catch (e) {
+          debugPrint('[QuickServePosScreen] Tables DB query note: $e');
+          ConnectivityService().reportNetworkFailure();
         }
-      } catch (e) {
-        debugPrint('[QuickServePosScreen] Tables DB query note: $e');
+      }
+
+      if (tableRows.isEmpty) {
+        tableRows = await OfflineSyncManager().loadSnapshot(
+          'restaurant_tables',
+          rid,
+        );
+      }
+      if (activeTickets.isEmpty) {
+        activeTickets = await OfflineSyncManager().loadSnapshot(
+          'kitchen_orders',
+          rid,
+        );
+      }
+      activeTickets = await OfflineSyncManager().mergeWithMirrors(
+        'kitchen_orders',
+        rid,
+        activeTickets,
+      );
+
+      if (tableRows.isNotEmpty && mounted) {
+        final mapped = tableRows.map((tbl) {
+          final tName = tbl['name']?.toString() ?? '';
+          final tId = tbl['id']?.toString() ?? '';
+
+          final matchOrder = activeTickets.firstWhere(
+            (o) {
+              final st = (o['status'] ?? '').toString().toLowerCase();
+              if (st == 'completed' || st == 'cancelled') return false;
+              final tn = (o['table_number'] ?? '').toString().trim().toLowerCase();
+              final src = (o['source'] ?? '').toString().toLowerCase();
+              final norm = tName.trim().toLowerCase();
+              return tn == norm || src.contains(norm);
+            },
+            orElse: () => {},
+          );
+
+          final isOccupied =
+              tbl['status']?.toString().toLowerCase() == 'occupied' ||
+              matchOrder.isNotEmpty;
+          final items = (matchOrder['items'] is List)
+              ? matchOrder['items'] as List
+              : [];
+          final computedTotal = items.fold<double>(0.0, (sum, it) {
+            if (it is Map) {
+              final p = (it['price'] is num) ? (it['price'] as num).toDouble() : 0.0;
+              final q = (it['quantity'] is num) ? (it['quantity'] as num).toInt() : 1;
+              return sum + p * q;
+            }
+            return sum;
+          });
+
+          DateTime? occupiedTime;
+          if (matchOrder['created_at'] != null) {
+            occupiedTime = DateTime.tryParse(matchOrder['created_at'].toString());
+          } else if (tbl['updated_at'] != null && isOccupied) {
+            occupiedTime = DateTime.tryParse(tbl['updated_at'].toString());
+          }
+
+          return {
+            'id': tId,
+            'name': tName,
+            'capacity': tbl['capacity'] ?? 4,
+            'status': isOccupied ? 'occupied' : 'available',
+            'pendingCount': items.length,
+            'total': computedTotal,
+            'occupiedSince': occupiedTime,
+            'activeOrder': matchOrder,
+          };
+        }).toList();
+
+        setState(() {
+          _tables = mapped;
+          _isLoadingTables = false;
+        });
+        return;
       }
     }
 
-    // Default Fallback: Exact 6 tables from Image 5
     if (mounted) {
       setState(() {
-        _tables = _buildDefaultTables();
+        _tables = kDebugMode ? _buildDefaultTables() : [];
         _isLoadingTables = false;
       });
     }
@@ -226,42 +257,52 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
     final rid = AccessController().restaurantId;
 
     if (rid != null && rid.isNotEmpty) {
-      try {
-        final res = await SupabaseConfig.client
-            .from('menu_items')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('name');
-
-        if (res.isNotEmpty && mounted) {
-          final items = (res as List).map((row) {
-            return MenuItem(
-              id: row['id']?.toString() ?? '',
-              name: row['name']?.toString() ?? '',
-              category: row['category']?.toString() ?? 'General',
-              price: (row['price'] is num)
-                  ? (row['price'] as num).toDouble()
-                  : double.tryParse(row['price']?.toString() ?? '0') ?? 0.0,
-              description: row['description']?.toString(),
-              isVeg: row['is_veg'] == true,
-              isAvailable: row['is_available'] != false,
-            );
-          }).toList();
-
-          setState(() {
-            _catalog = items;
-            _isLoadingCatalog = false;
-          });
-          return;
+      List<Map<String, dynamic>> rows = [];
+      if (ConnectivityService().isOnline.value) {
+        try {
+          final res = await SupabaseConfig.client
+              .from('menu_items')
+              .select()
+              .eq('restaurant_id', rid)
+              .order('name');
+          rows = List<Map<String, dynamic>>.from(res);
+          await OfflineSyncManager().saveSnapshot('menu_items', rid, rows);
+          ConnectivityService().reportNetworkSuccess();
+        } catch (e) {
+          debugPrint('[QuickServePosScreen] Menu DB query note: $e');
+          ConnectivityService().reportNetworkFailure();
         }
-      } catch (e) {
-        debugPrint('[QuickServePosScreen] Menu DB query note: $e');
+      }
+      if (rows.isEmpty) {
+        rows = await OfflineSyncManager().loadSnapshot('menu_items', rid);
+      }
+
+      if (rows.isNotEmpty && mounted) {
+        final items = rows.map((row) {
+          return MenuItem(
+            id: row['id']?.toString() ?? '',
+            name: row['name']?.toString() ?? '',
+            category: row['category']?.toString() ?? 'General',
+            price: (row['price'] is num)
+                ? (row['price'] as num).toDouble()
+                : double.tryParse(row['price']?.toString() ?? '0') ?? 0.0,
+            description: row['description']?.toString(),
+            isVeg: row['is_veg'] == true,
+            isAvailable: row['is_available'] != false,
+          );
+        }).toList();
+
+        setState(() {
+          _catalog = items;
+          _isLoadingCatalog = false;
+        });
+        return;
       }
     }
 
     if (mounted) {
       setState(() {
-        _catalog = _buildSampleCatalog();
+        _catalog = kDebugMode ? _buildSampleCatalog() : [];
         _isLoadingCatalog = false;
       });
     }
@@ -341,7 +382,7 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
         _activeTableId = id;
       });
       debugPrint('[QSR POS] Selected Table: $name ($id)');
-      context.read<CartBloc>().setCustomerOrTable('Table $name');
+      context.read<CartBloc>().setCustomerOrTable('Table $name', tableId: id);
     } else {
       _showOccupiedTableActions(table);
     }
@@ -379,7 +420,7 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
                           style: GoogleFonts.poppins(
                             fontSize: 20,
                             fontWeight: FontWeight.bold,
-                            color: AppColors.textLight,
+                            color: context.textColor,
                           ),
                         ),
                         Text(
@@ -502,15 +543,33 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
                   ),
                   onTap: () async {
                     Navigator.pop(ctx);
-                    try {
-                      await SupabaseConfig.client
-                          .from('restaurant_tables')
-                          .update({
-                            'status': 'available',
-                            'current_order_id': null,
-                          })
-                          .eq('id', id);
-                    } catch (_) {}
+                    final nowIso = DateTime.now().toUtc().toIso8601String();
+                    var updatedOnline = false;
+                    if (ConnectivityService().isOnline.value) {
+                      try {
+                        await SupabaseConfig.client
+                            .from('restaurant_tables')
+                            .update({
+                              'status': 'available',
+                              'updated_at': nowIso,
+                            })
+                            .eq('id', id);
+                        updatedOnline = true;
+                      } catch (_) {
+                        ConnectivityService().reportNetworkFailure();
+                      }
+                    }
+                    if (!updatedOnline && id.isNotEmpty) {
+                      await OfflineSyncManager().enqueueWrite(
+                        type: 'restaurant_table',
+                        operation: 'update',
+                        payload: {
+                          'id': id,
+                          'status': 'available',
+                          'updated_at': nowIso,
+                        },
+                      );
+                    }
                     _loadTablesFromDb();
                   },
                 ),
@@ -582,51 +641,103 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
     Map<String, dynamic> dest,
   ) async {
     try {
-      final sId = source['id'];
-      final dId = dest['id'];
-      final sName = source['name'];
-      final dName = dest['name'];
+      final sId = source['id']?.toString();
+      final dId = dest['id']?.toString();
+      final sName = source['name']?.toString() ?? '';
+      final dName = dest['name']?.toString() ?? '';
       final rid = AccessController().restaurantId;
       final activeOrder = source['activeOrder'] is Map ? source['activeOrder'] as Map : null;
-      final currentOrderId = activeOrder?['id']?.toString() ?? source['current_order_id']?.toString();
+      final currentOrderId = activeOrder?['order_id']?.toString();
+      final currentKoId = activeOrder?['id']?.toString();
+      final nowIso = DateTime.now().toUtc().toIso8601String();
 
-      if (sId != null && dId != null) {
-        await SupabaseConfig.client
-            .from('restaurant_tables')
-            .update({'status': 'available', 'current_order_id': null})
-            .eq('id', sId);
+      var syncedOnline = false;
+      if (ConnectivityService().isOnline.value) {
+        try {
+          if (sId != null && dId != null) {
+            await SupabaseConfig.client
+                .from('restaurant_tables')
+                .update({'status': 'available', 'updated_at': nowIso})
+                .eq('id', sId);
 
-        await SupabaseConfig.client
-            .from('restaurant_tables')
-            .update({'status': 'occupied', 'current_order_id': currentOrderId})
-            .eq('id', dId);
+            await SupabaseConfig.client
+                .from('restaurant_tables')
+                .update({'status': 'occupied', 'updated_at': nowIso})
+                .eq('id', dId);
+          }
+
+          if (currentOrderId != null && currentOrderId.isNotEmpty) {
+            await SupabaseConfig.client
+                .from('orders')
+                .update({
+                  'customer_name': 'Table $dName',
+                  'table_id': dId,
+                  'updated_at': nowIso,
+                })
+                .eq('id', currentOrderId);
+          }
+
+          if (currentKoId != null && currentKoId.isNotEmpty) {
+            await SupabaseConfig.client
+                .from('kitchen_orders')
+                .update({
+                  'table_number': dName,
+                  'source': 'QSR-$dName',
+                  'updated_at': nowIso,
+                })
+                .eq('id', currentKoId);
+          } else if (rid != null && rid.isNotEmpty && sName.isNotEmpty) {
+            await SupabaseConfig.client
+                .from('kitchen_orders')
+                .update({
+                  'table_number': dName,
+                  'source': 'QSR-$dName',
+                  'updated_at': nowIso,
+                })
+                .eq('restaurant_id', rid)
+                .eq('table_number', sName)
+                .neq('status', 'completed');
+          }
+          syncedOnline = true;
+        } catch (_) {
+          ConnectivityService().reportNetworkFailure();
+        }
       }
 
-      if (currentOrderId != null && currentOrderId.isNotEmpty) {
-        await SupabaseConfig.client
-            .from('orders')
-            .update({
-              'table_name': 'Table $dName',
-              'table_id': dId,
-              'updated_at': DateTime.now().toUtc().toIso8601String(),
-            })
-            .eq('id', currentOrderId);
-      }
-
-      if (rid != null && rid.isNotEmpty) {
-        await SupabaseConfig.client
-            .from('kitchen_orders')
-            .update({'table_name': 'Table $dName'})
-            .eq('restaurant_id', rid)
-            .ilike('table_name', '%$sName%')
-            .neq('status', 'completed');
+      if (!syncedOnline && sId != null && dId != null) {
+        await OfflineSyncManager().enqueueWrite(
+          type: 'restaurant_table',
+          operation: 'update',
+          payload: {'id': sId, 'status': 'available', 'updated_at': nowIso},
+        );
+        await OfflineSyncManager().enqueueWrite(
+          type: 'restaurant_table',
+          operation: 'update',
+          payload: {'id': dId, 'status': 'occupied', 'updated_at': nowIso},
+        );
+        if (currentKoId != null && currentKoId.isNotEmpty) {
+          await OfflineSyncManager().enqueueWrite(
+            type: 'kitchen_order',
+            operation: 'update',
+            payload: {
+              'id': currentKoId,
+              'table_number': dName,
+              'source': 'QSR-$dName',
+              'updated_at': nowIso,
+            },
+          );
+        }
       }
 
       _loadTablesFromDb();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Table $sName transferred to Table $dName ✓'),
+          content: Text(
+            syncedOnline
+                ? 'Table $sName transferred to Table $dName ✓'
+                : 'Table $sName transfer queued offline ✓',
+          ),
           backgroundColor: AppColors.available,
         ),
       );
@@ -681,33 +792,46 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
         _activeTableName = tableName;
         _activeTableId = tableId;
       });
-      cartBloc.setCustomerOrTable('Table $tableName');
+      cartBloc.setCustomerOrTable('Table $tableName', tableId: tableId);
       cartBloc.clearCart();
 
       final rid = AccessController().restaurantId;
-      var query = SupabaseConfig.client
-          .from('kitchen_orders')
-          .select('*')
-          .ilike('table_name', '%$tableName%')
-          .neq('status', 'completed')
-          .order('created_at', ascending: false)
-          .limit(1);
-
+      List<Map<String, dynamic>> tickets = [];
       if (rid != null && rid.isNotEmpty) {
-        query = SupabaseConfig.client
-            .from('kitchen_orders')
-            .select('*')
-            .eq('restaurant_id', rid)
-            .ilike('table_name', '%$tableName%')
-            .neq('status', 'completed')
-            .order('created_at', ascending: false)
-            .limit(1);
+        if (ConnectivityService().isOnline.value) {
+          try {
+            final res = await SupabaseConfig.client
+                .from('kitchen_orders')
+                .select('*')
+                .eq('restaurant_id', rid)
+                .eq('table_number', tableName)
+                .neq('status', 'completed')
+                .order('created_at', ascending: false)
+                .limit(1);
+            tickets = List<Map<String, dynamic>>.from(res);
+          } catch (_) {}
+        }
+        if (tickets.isEmpty) {
+          final snap = await OfflineSyncManager().loadSnapshot(
+            'kitchen_orders',
+            rid,
+          );
+          final merged = await OfflineSyncManager().mergeWithMirrors(
+            'kitchen_orders',
+            rid,
+            snap,
+          );
+          tickets = merged
+              .where((o) =>
+                  (o['table_number']?.toString().toLowerCase() ==
+                      tableName.toLowerCase()) &&
+                  (o['status']?.toString().toLowerCase() != 'completed'))
+              .toList();
+        }
       }
-
-      final res = await query;
       if (!mounted) return;
-      if (res.isNotEmpty) {
-        final order = res.first;
+      if (tickets.isNotEmpty) {
+        final order = tickets.first;
         final rawItems = order['items'];
         if (rawItems is List && rawItems.isNotEmpty) {
           for (final it in rawItems) {
@@ -833,7 +957,7 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
 
     if (!hasQsrAccess) {
       return Scaffold(
-        backgroundColor: AppColors.bgLight,
+        backgroundColor: context.bgColor,
         body: Center(
           child: Padding(
             padding: const EdgeInsets.all(24.0),
@@ -851,13 +975,14 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
                   style: GoogleFonts.poppins(
                     fontSize: 20,
                     fontWeight: FontWeight.bold,
+                    color: context.textColor,
                   ),
                 ),
                 const SizedBox(height: 8),
-                const Text(
+                Text(
                   'QSR POS is not enabled for your account.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.grey),
+                  style: TextStyle(color: context.mutedTextColor),
                 ),
               ],
             ),
@@ -867,146 +992,170 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
     }
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: context.bgColor,
       body: SafeArea(
-        child: Column(
-          children: [
-            // ─── Header: Matching Image 5 ────────────────────────────────────
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-              child: Row(
-                children: [
-                  if (_activeTableName != null) ...[
-                    IconButton(
-                      icon: const Icon(
-                        Icons.arrow_back,
-                        color: Color(0xFF6D28D9),
-                      ),
-                      onPressed: () {
-                        setState(() => _activeTableName = null);
-                      },
-                    ),
-                    const SizedBox(width: 4),
-                  ] else ...[
-                    Container(
-                      padding: const EdgeInsets.all(4),
-                      child: const Icon(
-                        LucideIcons.zap,
-                        color: Color(0xFF8B5CF6),
-                        size: 28,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                  ],
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final isWidePos = ResponsiveBreakpoints.isWidePos(constraints.maxWidth);
+            final posMainColumn = Column(
+              children: [
+                // ─── Header ────────────────────────────────────────────────────
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  child: Row(
                     children: [
-                      Text(
-                        _activeTableName != null ? 'TABLE PUNCH' : 'KIWI',
-                        style: GoogleFonts.inter(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w800,
-                          color: const Color(0xFF8B5CF6),
-                          letterSpacing: 1.2,
+                      if (_activeTableName != null) ...[
+                        IconButton(
+                          icon: Icon(
+                            Icons.arrow_back,
+                            color: context.isDark
+                                ? const Color(0xFFA78BFA)
+                                : const Color(0xFF6D28D9),
+                          ),
+                          onPressed: () {
+                            setState(() => _activeTableName = null);
+                          },
+                        ),
+                        const SizedBox(width: 4),
+                      ] else ...[
+                        Container(
+                          padding: const EdgeInsets.all(4),
+                          child: const Icon(
+                            LucideIcons.zap,
+                            color: Color(0xFF8B5CF6),
+                            size: 28,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _activeTableName != null ? 'TABLE PUNCH' : 'KIWI',
+                              style: GoogleFonts.inter(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
+                                color: const Color(0xFF8B5CF6),
+                                letterSpacing: 1.2,
+                              ),
+                            ),
+                            Text(
+                              _activeTableName != null
+                                  ? 'Table $_activeTableName'
+                                  : 'QSR POS',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.poppins(
+                                fontSize: 20,
+                                fontWeight: FontWeight.w900,
+                                color: context.isDark
+                                    ? const Color(0xFFC4B5FD)
+                                    : const Color(0xFF6D28D9),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      Text(
-                        _activeTableName != null
-                            ? 'Table $_activeTableName'
-                            : 'QSR POS',
-                        style: GoogleFonts.poppins(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w900,
-                          color: const Color(0xFF6D28D9),
+
+                      // History Button
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: context.surfaceMutedColor,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: context.borderColor),
+                        ),
+                        child: IconButton(
+                          padding: EdgeInsets.zero,
+                          icon: Icon(
+                            LucideIcons.history,
+                            color: context.textColor,
+                            size: 19,
+                          ),
+                          tooltip: 'Held Orders',
+                          onPressed: _openHeldOrders,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+
+                      // More Options Button
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: context.surfaceMutedColor,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: context.borderColor),
+                        ),
+                        child: IconButton(
+                          padding: EdgeInsets.zero,
+                          icon: Icon(
+                            LucideIcons.moreVertical,
+                            color: context.textColor,
+                            size: 19,
+                          ),
+                          tooltip: 'Quick Actions',
+                          onPressed: _showQuickActionsMenu,
                         ),
                       ),
                     ],
                   ),
-                  const Spacer(),
-
-                  // History Button
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF1F5F9),
-                      shape: BoxShape.circle,
-                      border: Border.all(color: const Color(0xFFE2E8F0)),
-                    ),
-                    child: IconButton(
-                      padding: EdgeInsets.zero,
-                      icon: const Icon(
-                        LucideIcons.history,
-                        color: Color(0xFF334155),
-                        size: 19,
-                      ),
-                      tooltip: 'Held Orders',
-                      onPressed: _openHeldOrders,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-
-                  // More Options Button
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF1F5F9),
-                      shape: BoxShape.circle,
-                      border: Border.all(color: const Color(0xFFE2E8F0)),
-                    ),
-                    child: IconButton(
-                      padding: EdgeInsets.zero,
-                      icon: const Icon(
-                        LucideIcons.moreVertical,
-                        color: Color(0xFF334155),
-                        size: 19,
-                      ),
-                      tooltip: 'Quick Actions',
-                      onPressed: _showQuickActionsMenu,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            // ─── Sub-header: Order Mode Pills (Dine In, Takeaway, Delivery, N-C) ─
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    _buildModePill(label: '" Dine In', mode: OrderMode.dineIn),
-                    const SizedBox(width: 8),
-                    _buildModePill(label: 'Takeaway', mode: OrderMode.takeaway),
-                    const SizedBox(width: 8),
-                    _buildModePill(label: 'Delivery', mode: OrderMode.delivery),
-                    const SizedBox(width: 8),
-                    _buildModePill(
-                      label: 'N-C',
-                      mode: OrderMode.nc,
-                      icon: LucideIcons.gift,
-                    ),
-                  ],
                 ),
-              ),
-            ),
 
-            const SizedBox(height: 6),
+                // ─── Sub-header: Order Mode Pills ──────────────────────────────
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        _buildModePill(label: 'Dine In', mode: OrderMode.dineIn),
+                        const SizedBox(width: 8),
+                        _buildModePill(label: 'Takeaway', mode: OrderMode.takeaway),
+                        const SizedBox(width: 8),
+                        _buildModePill(label: 'Delivery', mode: OrderMode.delivery),
+                        const SizedBox(width: 8),
+                        _buildModePill(
+                          label: 'N-C',
+                          mode: OrderMode.nc,
+                          icon: LucideIcons.gift,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
 
-            // ─── Content Body: Table Selection OR Menu Item Catalog ───────────
-            Expanded(
-              child:
-                  (_selectedMode == OrderMode.dineIn &&
-                      _activeTableName == null)
-                  ? _buildTableSelectionCard()
-                  : _buildMenuPunchCatalog(),
-            ),
+                const SizedBox(height: 6),
 
-            // ─── Bottom Floating Cart Bar ────────────────────────────────────
-            _buildCartSummaryBar(),
-          ],
+                // ─── Content Body: Table Selection OR Menu Item Catalog ────────
+                Expanded(
+                  child: (_selectedMode == OrderMode.dineIn &&
+                          _activeTableName == null)
+                      ? _buildTableSelectionCard()
+                      : _buildMenuPunchCatalog(),
+                ),
+
+                // ─── Bottom Floating Cart Bar (Phone/Narrow only) ───────────────
+                if (!isWidePos) _buildCartSummaryBar(),
+              ],
+            );
+
+            if (!isWidePos) return posMainColumn;
+
+            // Tablet / Desktop Split-Pane POS
+            return Row(
+              children: [
+                Expanded(child: posMainColumn),
+                const SizedBox(
+                  width: 350,
+                  child: CartDrawer(isBottomSheet: false),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -1035,12 +1184,12 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
         duration: const Duration(milliseconds: 150),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
         decoration: BoxDecoration(
-          color: isSelected ? const Color(0xFF6366F1) : Colors.white,
+          color: isSelected ? const Color(0xFF6366F1) : context.cardColor,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
             color: isSelected
                 ? const Color(0xFF6366F1)
-                : const Color(0xFFE2E8F0),
+                : context.borderColor,
             width: 1.2,
           ),
           boxShadow: isSelected
@@ -1060,14 +1209,14 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
               Icon(
                 icon,
                 size: 15,
-                color: isSelected ? Colors.white : const Color(0xFF334155),
+                color: isSelected ? Colors.white : context.textColor,
               ),
               const SizedBox(width: 6),
             ],
             Text(
               label,
               style: TextStyle(
-                color: isSelected ? Colors.white : const Color(0xFF334155),
+                color: isSelected ? Colors.white : context.textColor,
                 fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
                 fontSize: 14,
               ),
@@ -1078,7 +1227,7 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
     );
   }
 
-  // ─── "Select Table" Card from Image 5 ──────────────────────────────────────
+  // ─── "Select Table" Card ───────────────────────────────────────────────────
   Widget _buildTableSelectionCard() {
     final totalCount = _tables.length;
     final busyCount = _tables.where((t) => t['status'] == 'occupied').length;
@@ -1088,9 +1237,9 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
       margin: const EdgeInsets.fromLTRB(16, 4, 16, 12),
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: context.cardColor,
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
+        border: Border.all(color: context.borderColor),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withOpacity(0.03),
@@ -1112,7 +1261,7 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
                 style: GoogleFonts.poppins(
                   fontSize: 22,
                   fontWeight: FontWeight.w800,
-                  color: const Color(0xFF1E293B),
+                  color: context.textColor,
                   height: 1.15,
                 ),
               ),
@@ -1128,7 +1277,7 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
                           vertical: 4,
                         ),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFF1F5F9),
+                          color: context.surfaceMutedColor,
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Row(
@@ -1218,18 +1367,18 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
 
           const SizedBox(height: 16),
 
-          // 2-Column Table Grid
+          // Responsive Table Grid
           Expanded(
             child: _isLoadingTables
                 ? const Center(child: CircularProgressIndicator())
                 : GridView.builder(
                     itemCount: _tables.length,
                     gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 2,
+                        const SliverGridDelegateWithMaxCrossAxisExtent(
+                          maxCrossAxisExtent: 205,
                           crossAxisSpacing: 10,
                           mainAxisSpacing: 12,
-                          childAspectRatio: 0.58,
+                          childAspectRatio: 0.72,
                         ),
                     itemBuilder: (context, index) {
                       return _buildTableCard(_tables[index]);
@@ -1501,10 +1650,10 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
               ),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                borderSide: BorderSide(color: context.borderColor),
               ),
               filled: true,
-              fillColor: Colors.white,
+              fillColor: context.cardColor,
             ),
           ),
         ),
@@ -1530,7 +1679,7 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
                   },
                   selectedColor: const Color(0xFF6366F1),
                   labelStyle: TextStyle(
-                    color: isSel ? Colors.white : const Color(0xFF334155),
+                    color: isSel ? Colors.white : context.textColor,
                     fontWeight: isSel ? FontWeight.bold : FontWeight.w500,
                   ),
                 ),
@@ -1548,14 +1697,14 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
               ? Center(
                   child: Text(
                     'No menu items in this category',
-                    style: GoogleFonts.inter(color: Colors.grey),
+                    style: GoogleFonts.inter(color: context.mutedTextColor),
                   ),
                 )
               : GridView.builder(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 80),
                   itemCount: _filteredItems.length,
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2,
+                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: 195,
                     crossAxisSpacing: 10,
                     mainAxisSpacing: 10,
                     childAspectRatio: 0.95,
@@ -1592,9 +1741,9 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
             children: [
               Container(
                 decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: context.cardColor,
                   borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                  border: Border.all(color: context.borderColor),
                   boxShadow: [
                     BoxShadow(
                       color: Colors.black.withOpacity(0.02),
@@ -1610,7 +1759,7 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    // Food Icon (Broccoli / Veg icon like Image 4)
+                    // Food Icon
                     Center(
                       child: Text(
                         item.isVeg ? '🥦' : '🍗',
@@ -1623,7 +1772,7 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
                       style: GoogleFonts.poppins(
                         fontSize: 14,
                         fontWeight: FontWeight.w700,
-                        color: const Color(0xFF1E293B),
+                        color: context.textColor,
                       ),
                       textAlign: TextAlign.center,
                       maxLines: 1,
@@ -1635,7 +1784,9 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
                       style: GoogleFonts.poppins(
                         fontSize: 15,
                         fontWeight: FontWeight.w800,
-                        color: const Color(0xFF1E3A8A),
+                        color: context.isDark
+                            ? const Color(0xFF93C5FD)
+                            : const Color(0xFF1E3A8A),
                       ),
                     ),
                     const SizedBox(height: 4),
