@@ -32,11 +32,13 @@ export const useKitchenThrottle = () => {
     enabled: !!restaurantId,
   });
 
-  // Fetch active kitchen orders
+  // Fetch active kitchen orders (Realtime subscription handles instant updates)
   const { data: activeOrders = [] } = useQuery({
     queryKey: ["kitchen-throttle-orders", restaurantId],
     enabled: !!restaurantId,
-    refetchInterval: 60000,
+    staleTime: 60000,
+    refetchInterval: 300000, // 5-min fallback
+    refetchIntervalInBackground: false,
     queryFn: async () => {
       if (!restaurantId) return [];
       const { data, error } = await supabase

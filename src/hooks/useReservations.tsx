@@ -100,11 +100,15 @@ export const useReservations = () => {
   useRealtimeSubscription({
     table: 'table_reservations',
     queryKey: ['table-reservations'],
+    filter: restaurantId ? { column: 'restaurant_id', value: restaurantId } : null,
+    enabled: !!restaurantId,
   });
 
   useRealtimeSubscription({
     table: 'reservations',
     queryKey: ['room-reservations'],
+    filter: restaurantId ? { column: 'restaurant_id', value: restaurantId } : null,
+    enabled: !!restaurantId,
   });
 
   // Create reservation mutation

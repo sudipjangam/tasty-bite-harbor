@@ -54,16 +54,17 @@ const OwnerNotificationBell: React.FC = () => {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Fetch recent notifications
+  // Fetch recent notifications (Realtime listener invalidates on changes)
   const { data: notifications = [] } = useQuery<OwnerNotification[]>({
     queryKey: ['owner-notifications', restaurantId],
     enabled: !!restaurantId && isOwnerOrAdmin,
     staleTime: 60000,
-    refetchInterval: isOpen ? 15000 : 180000, // 15s refresh while open, 3-min low-frequency fallback while closed
+    refetchInterval: isOpen ? 60000 : 300000, // 60s while open, 5-min low-frequency fallback while closed
+    refetchIntervalInBackground: false,
     queryFn: async () => {
       const { data, error } = await supabase
         .from('owner_notifications')
-        .select('*')
+        .select('id, restaurant_id, title, message, type, is_read, action_url, created_at')
         .eq('restaurant_id', restaurantId)
         .order('created_at', { ascending: false })
         .limit(20);

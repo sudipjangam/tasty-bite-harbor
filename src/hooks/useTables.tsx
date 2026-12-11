@@ -65,6 +65,8 @@ export const useTables = () => {
   useRealtimeSubscription({
     table: 'restaurant_tables',
     queryKey: ['restaurant-tables'],
+    filter: restaurantId ? { column: 'restaurant_id', value: restaurantId } : null,
+    enabled: !!restaurantId,
   });
 
   return {

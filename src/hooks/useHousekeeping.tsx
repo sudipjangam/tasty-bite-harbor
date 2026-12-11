@@ -69,6 +69,7 @@ export const useHousekeeping = () => {
     table: "room_cleaning_schedules",
     queryKey: ["housekeeping_tasks", restaurantId],
     filter: restaurantId ? { column: "restaurant_id", value: restaurantId } : null,
+    enabled: !!restaurantId,
   });
 
   // Fetch from the real room_cleaning_schedules table

@@ -83,7 +83,9 @@ export const useCurrentStaff = (): CurrentStaffData => {
           ? (data[0] as StaffTimeClockEntry)
           : null;
       },
-      refetchInterval: 120000, // Refresh every 2 minutes
+      staleTime: 60000,
+      refetchInterval: 300000, // Refresh every 5 minutes
+      refetchIntervalInBackground: false,
     });
 
   // Fetch recent time clock entries (last 10)

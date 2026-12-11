@@ -17,7 +17,7 @@ export const useRealtimeAnalytics = () => {
   const { restaurantId } = useRestaurantId();
   const debounceTimers = useRef<Record<string, NodeJS.Timeout>>({});
 
-  const debounceInvalidate = (keys: string[][], delay = 600) => {
+  const debounceInvalidate = (keys: string[][], delay = 3000) => {
     keys.forEach((queryKey) => {
       const keyStr = JSON.stringify(queryKey);
       if (debounceTimers.current[keyStr]) {

@@ -27,10 +27,12 @@ export const use86Cascade = () => {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  // Realtime subscription on menu_items
+  // Realtime subscription on menu_items (scoped to restaurant)
   useRealtimeSubscription({
     table: "menu_items",
     queryKey: ["menu-items-86", restaurantId],
+    filter: restaurantId ? { column: "restaurant_id", value: restaurantId } : null,
+    enabled: !!restaurantId,
   });
 
   // 1. Fetch Menu Items

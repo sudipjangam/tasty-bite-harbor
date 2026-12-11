@@ -34,6 +34,7 @@ export const useCustomerData = () => {
     filter: restaurantId
       ? { column: "restaurant_id", value: restaurantId }
       : null,
+    enabled: !!restaurantId,
   });
 
   // Fetch loyalty tiers from database

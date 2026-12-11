@@ -78,20 +78,26 @@ export const useRecipes = () => {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  // keeping tabs in sync
+  // keeping tabs in sync (scoped to restaurant)
+  const restId = restaurantId.restaurantId;
   useRealtimeSubscription({
     table: 'recipes',
     queryKey: ['recipes'],
+    filter: restId ? { column: 'restaurant_id', value: restId } : null,
+    enabled: !!restId,
   });
 
   useRealtimeSubscription({
     table: 'recipe_ingredients',
     queryKey: ['recipe-ingredients'],
+    enabled: !!restId,
   });
 
   useRealtimeSubscription({
     table: 'batch_productions',
     queryKey: ['batch-productions'],
+    filter: restId ? { column: 'restaurant_id', value: restId } : null,
+    enabled: !!restId,
   });
 
   const recipesQuery = useQuery({

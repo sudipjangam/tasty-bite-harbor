@@ -122,7 +122,7 @@ interface InventoryItem {
 const ITEMS_PER_PAGE = 20;
 
 const Inventory = () => {
-  const { restaurantName } = useRestaurantId();
+  const { restaurantName, restaurantId } = useRestaurantId();
   const isMobile = useIsMobile();
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
@@ -226,10 +226,12 @@ const Inventory = () => {
     },
   });
 
-  // Keep inventory data synced in real-time
+  // Keep inventory data synced in real-time (scoped to restaurant)
   useRealtimeSubscription({
     table: "inventory_items",
     queryKey: ["inventory"],
+    filter: restaurantId ? { column: "restaurant_id", value: restaurantId } : null,
+    enabled: !!restaurantId,
   });
 
   // Check for low stock items and notify

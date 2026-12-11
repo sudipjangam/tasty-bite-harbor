@@ -79,10 +79,12 @@ export const useBusinessDashboardData = () => {
   const { data: expenseDataFromHook } = useExpenseData();
   const { data: realTimeData } = useRealTimeBusinessData();
 
-  // Setup heavy debounced real-time subscriptions for all related tables
+  // Setup heavy debounced real-time subscriptions for all related tables (scoped to restaurant)
   const subscriptionConfig = {
-    queryKey: "business-dashboard-data",
+    queryKey: ["business-dashboard-data", restaurantId],
     schema: "public",
+    filter: restaurantId ? { column: "restaurant_id", value: restaurantId } : null,
+    enabled: !!restaurantId,
     debounceMs: 5000 // 5 seconds debounce to prevent refetch thrashing
   };
 

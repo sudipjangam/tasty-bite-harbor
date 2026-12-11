@@ -313,9 +313,10 @@ export const useQSRTables = () => {
       return tablesWithStatus;
     },
     enabled: !!restaurantId,
-    staleTime: 1000 * 15, // 15 sec cache - real-time handles instant updates
+    staleTime: 1000 * 30, // 30 sec cache - real-time handles instant updates
     gcTime: 1000 * 60 * 5, // 5 min garbage collection
-    refetchInterval: 120000, // 2 min fallback (real-time is primary)
+    refetchInterval: 300000, // 5 min fallback (real-time is primary)
+    refetchIntervalInBackground: false,
   });
 
   // Real-time subscription for table and order changes + offline local order listener

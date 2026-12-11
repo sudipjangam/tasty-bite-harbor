@@ -13,19 +13,6 @@ const WeeklySalesChart = () => {
   const isDarkMode = theme === "dark";
   const { symbol } = useCurrencyContext();
 
-  // Setup real-time subscriptions for live chart updates
-  useRealtimeSubscription({
-    table: "orders",
-    queryKey: "weekly-sales",
-    schema: "public",
-  });
-
-  useRealtimeSubscription({
-    table: "room_billings",
-    queryKey: "weekly-sales",
-    schema: "public",
-  });
-
   const { data: profile } = useQuery({
     queryKey: ["profile"],
     queryFn: async () => {
@@ -43,6 +30,29 @@ const WeeklySalesChart = () => {
       if (error) throw error;
       return data;
     },
+  });
+
+  // Setup real-time subscriptions for live chart updates (scoped to restaurant)
+  useRealtimeSubscription({
+    table: "orders",
+    queryKey: ["weekly-sales", profile?.restaurant_id],
+    schema: "public",
+    filter: profile?.restaurant_id
+      ? { column: "restaurant_id", value: profile.restaurant_id }
+      : null,
+    enabled: !!profile?.restaurant_id,
+    debounceMs: 2000,
+  });
+
+  useRealtimeSubscription({
+    table: "room_billings",
+    queryKey: ["weekly-sales", profile?.restaurant_id],
+    schema: "public",
+    filter: profile?.restaurant_id
+      ? { column: "restaurant_id", value: profile.restaurant_id }
+      : null,
+    enabled: !!profile?.restaurant_id,
+    debounceMs: 2000,
   });
 
   const { data: weeklyData, isLoading } = useQuery({

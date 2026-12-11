@@ -386,7 +386,8 @@ const QuickServePOS: React.FC = () => {
       }
     },
     enabled: !!restaurantId && canViewRevenue,
-    refetchInterval: 120000,
+    refetchInterval: 300000,
+    refetchIntervalInBackground: false,
   });
 
   // Today's order count — counts all non-NC orders processed today (online + offline)
@@ -505,7 +506,8 @@ const QuickServePOS: React.FC = () => {
       }
     },
     enabled: !!restaurantId,
-    refetchInterval: 120000,
+    refetchInterval: 300000,
+    refetchIntervalInBackground: false,
   });
 
   // Cart counts for menu badges

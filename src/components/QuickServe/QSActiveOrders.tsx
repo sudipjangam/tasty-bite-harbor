@@ -391,7 +391,8 @@ export const QSActiveOrders: React.FC<QSActiveOrdersProps> = ({
       }
     },
     enabled: !!restaurantId && isOpen,
-    refetchInterval: 60000, // Fallback refresh every 60s (Realtime handles instant updates)
+    refetchInterval: 300000, // Fallback refresh every 5m (Realtime handles instant updates)
+    refetchIntervalInBackground: false,
   });
 
   // Filter orders

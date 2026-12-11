@@ -65,9 +65,6 @@ async function verifyMetaSignature(
 
 serve(async (req: Request) => {
   const url = new URL(req.url);
-  
-  console.log(`${req.method} request received at ${new Date().toISOString()}`);
-  console.log(`Path: ${url.pathname}, Search: ${url.search}`);
 
   // Handle CORS preflight
   if (req.method === 'OPTIONS') {
@@ -83,18 +80,15 @@ serve(async (req: Request) => {
     const token = url.searchParams.get('hub.verify_token');
     const challenge = url.searchParams.get('hub.challenge');
 
-    console.log('Webhook verification request:', { mode, token, challenge });
-
     const verifyToken = Deno.env.get('WHATSAPP_VERIFY_TOKEN');
 
     if (mode === 'subscribe' && token === verifyToken) {
-      console.log('✅ WEBHOOK VERIFIED');
       return new Response(challenge, {
         status: 200,
         headers: { 'Content-Type': 'text/plain' },
       });
     } else {
-      console.log('❌ Webhook verification failed');
+      console.error('❌ Webhook verification failed');
       return new Response('Forbidden', { status: 403 });
     }
   }
@@ -116,10 +110,6 @@ serve(async (req: Request) => {
       }
 
       const body = JSON.parse(rawBody);
-      
-      const timestamp = new Date().toISOString().replace('T', ' ').slice(0, 19);
-      console.log(`\n📱 WhatsApp Webhook received ${timestamp}\n`);
-      console.log(JSON.stringify(body, null, 2));
 
       // Process the webhook event
       if (body.object === 'whatsapp_business_account') {
@@ -135,32 +125,13 @@ serve(async (req: Request) => {
               const statuses = value.statuses || [];
               
               // Handle incoming messages
-              for (const message of messages) {
-                console.log('📩 Incoming message:', {
-                  from: message.from,
-                  type: message.type,
-                  timestamp: message.timestamp,
-                  id: message.id,
-                });
-                
-                // Log message content based on type
-                if (message.type === 'text') {
-                  console.log('   Text:', message.text?.body);
-                } else if (message.type === 'image') {
-                  console.log('   Image ID:', message.image?.id);
-                } else if (message.type === 'button') {
-                  console.log('   Button payload:', message.button?.payload);
-                }
+              for (const _message of messages) {
+                // Intentionally omit verbose payload logging to conserve log ingestion quota
               }
               
               // Handle message status updates (sent, delivered, read)
-              for (const status of statuses) {
-                console.log('📊 Status update:', {
-                  id: status.id,
-                  status: status.status,
-                  timestamp: status.timestamp,
-                  recipient_id: status.recipient_id,
-                });
+              for (const _status of statuses) {
+                // Intentionally omit verbose status logging to conserve log ingestion quota
               }
             }
           }

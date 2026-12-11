@@ -455,7 +455,8 @@ export const QSRPosMain: React.FC = () => {
       }
     },
     enabled: !!restaurantId && canViewRevenue,
-    refetchInterval: 120000,
+    refetchInterval: 300000,
+    refetchIntervalInBackground: false,
   });
 
   // Real-time subscription for revenue updates

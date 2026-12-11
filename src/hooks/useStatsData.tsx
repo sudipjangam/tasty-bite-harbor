@@ -7,11 +7,14 @@ import { useRestaurantId } from "./useRestaurantId";
 export const useStatsData = () => {
   const { restaurantId, isLoading: isRestaurantLoading } = useRestaurantId();
 
-  // Setup real-time subscription for orders table
+  // Setup real-time subscription for orders table (scoped to restaurant)
   useRealtimeSubscription({
     table: "orders",
-    queryKey: "dashboard-orders",
+    queryKey: ["dashboard-orders", restaurantId],
     schema: "public",
+    filter: restaurantId ? { column: "restaurant_id", value: restaurantId } : null,
+    enabled: !!restaurantId,
+    debounceMs: 2000,
   });
 
   return useQuery({

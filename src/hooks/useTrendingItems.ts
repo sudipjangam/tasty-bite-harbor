@@ -16,11 +16,14 @@ export type TrendingPeriod = "weekly" | "monthly";
 export const useTrendingItems = (period: TrendingPeriod = "weekly") => {
   const { restaurantId, isLoading: isRestaurantLoading } = useRestaurantId();
 
-  // Setup real-time subscription for live updates
+  // Setup real-time subscription for live updates (scoped to restaurant)
   useRealtimeSubscription({
     table: "orders",
-    queryKey: "trending-items",
+    queryKey: ["trending-items", restaurantId, period],
     schema: "public",
+    filter: restaurantId ? { column: "restaurant_id", value: restaurantId } : null,
+    enabled: !!restaurantId,
+    debounceMs: 3000,
   });
 
   return useQuery({

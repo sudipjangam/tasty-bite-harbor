@@ -202,7 +202,9 @@ export function useTableFloorPlan() {
   const { data: activeOrders = [] } = useQuery({
     queryKey: ["active-table-orders", restaurantId],
     enabled: !!restaurantId,
-    refetchInterval: 60000, // Fallback refresh every 60s (Realtime handles instant updates)
+    staleTime: 30000,
+    refetchInterval: 300000, // Fallback refresh every 5m (Realtime handles instant updates)
+    refetchIntervalInBackground: false,
     queryFn: async () => {
       if (!restaurantId) return [];
       const { data, error } = await supabase

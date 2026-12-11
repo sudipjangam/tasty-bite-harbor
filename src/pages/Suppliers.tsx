@@ -161,11 +161,15 @@ const Suppliers = () => {
   useRealtimeSubscription({
     table: 'suppliers',
     queryKey: ['suppliers'],
+    filter: restaurantId ? { column: 'restaurant_id', value: restaurantId } : null,
+    enabled: !!restaurantId,
   });
 
   useRealtimeSubscription({
     table: 'supplier_orders',
     queryKey: ['supplier-orders'],
+    filter: restaurantId ? { column: 'restaurant_id', value: restaurantId } : null,
+    enabled: !!restaurantId,
   });
 
   // Filter suppliers

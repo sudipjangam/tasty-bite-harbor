@@ -27,11 +27,13 @@ export interface RealTimeBusinessMetrics {
 export const useRealTimeBusinessData = () => {
   const { restaurantId, isLoading: isRestaurantLoading } = useRestaurantId();
 
-  // Setup real-time subscription for orders table
+  // Setup real-time subscription for orders table (scoped to restaurant)
   useRealtimeSubscription({
     table: "orders",
-    queryKey: "realtime-business-data",
+    queryKey: ["realtime-business-data", restaurantId],
     schema: "public",
+    filter: restaurantId ? { column: "restaurant_id", value: restaurantId } : null,
+    enabled: !!restaurantId,
   });
 
   return useQuery({
@@ -200,7 +202,8 @@ export const useRealTimeBusinessData = () => {
       return metrics;
     },
     enabled: !!restaurantId && !isRestaurantLoading,
-    staleTime: 60000,
-    refetchInterval: 120000, // Refetch every 2 minutes
+    staleTime: 120000,
+    refetchInterval: 300000, // Refetch every 5 minutes (Realtime handles updates)
+    refetchIntervalInBackground: false,
   });
 };

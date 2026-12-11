@@ -39,15 +39,19 @@ export const useOnlineDelivery = (): UseOnlineDeliveryResult => {
   const { isLocked: isZomatoLocked, loading: isZomatoLoading } = useFeatureGate("aggregators.zomato");
   const isGateLoading = isViewLoading || isMenuSyncLoading || isLive86Loading || isSwiggyLoading || isZomatoLoading;
 
-  // 2. Realtime listener on aggregator stores and restaurant settings
+  // 2. Realtime listener on aggregator stores and restaurant settings (scoped to restaurant)
   useRealtimeSubscription({
     table: "aggregator_stores",
     queryKey: ["restaurant-online-delivery-stores", restaurantId],
+    filter: restaurantId ? { column: "restaurant_id", value: restaurantId } : null,
+    enabled: !!restaurantId,
   });
 
   useRealtimeSubscription({
     table: "restaurant_settings",
     queryKey: ["restaurant-settings-online-delivery", restaurantId],
+    filter: restaurantId ? { column: "restaurant_id", value: restaurantId } : null,
+    enabled: !!restaurantId,
   });
 
   // 3. Fetch connected aggregator stores

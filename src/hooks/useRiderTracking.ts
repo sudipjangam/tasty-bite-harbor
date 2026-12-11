@@ -248,22 +248,21 @@ export const useRiderTracking = () => {
     queryKey: ["active-delivery-riders", restaurantId],
     queryFn: async () => {
       if (!restaurantId) return [];
-      try {
-        const { data, error } = await supabase
-          .from("aggregator_orders")
-          .select("*")
-          .eq("restaurant_id", restaurantId)
-          .in("status", ["accepted", "food_ready", "dispatched"])
-          .order("created_at", { ascending: false });
+      const { data, error } = await supabase
+        .from("aggregator_orders")
+        .select("id, status, created_at")
+        .eq("restaurant_id", restaurantId)
+        .in("status", ["accepted", "food_ready", "dispatched"])
+        .order("created_at", { ascending: false });
 
-        if (error) throw error;
-        return data || [];
-      } catch (e) {
-        return [];
-      }
+      if (error) return [];
+      return data || [];
     },
     enabled: !!restaurantId,
-    refetchInterval: 30000,
+    staleTime: 300000,
+    retry: false,
+    refetchInterval: 300000,
+    refetchIntervalInBackground: false,
   });
 
   // Selected Ticket Object
