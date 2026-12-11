@@ -22,6 +22,14 @@ import { CurrencyDisplay } from "@/components/ui/currency-display";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { NC_REASON_OPTIONS } from "@/constants/ncReasons";
 
 interface QSROrderPadProps {
   items: QSROrderItem[];
@@ -51,6 +59,8 @@ interface QSROrderPadProps {
   customerPhone?: string;
   onCustomerPhoneChange?: (phone: string) => void;
   isLookingUpCustomer?: boolean;
+  ncReason?: string;
+  onNcReasonChange?: (reason: string) => void;
 }
 
 const modeIcons: Record<
@@ -98,6 +108,8 @@ export const QSROrderPad: React.FC<QSROrderPadProps> = ({
   customerPhone,
   onCustomerPhoneChange,
   isLookingUpCustomer = false,
+  ncReason = "",
+  onNcReasonChange,
 }) => {
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteText, setNoteText] = useState("");
@@ -461,6 +473,27 @@ export const QSROrderPad: React.FC<QSROrderPadProps> = ({
           <span className="text-sm font-medium">Add Custom Item</span>
         </button>
 
+        {/* NC Reason Selector - Only shown in NC mode */}
+        {mode === "nc" && (
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-gray-700 dark:text-gray-300">
+              Non-Chargeable Reason <span className="text-red-500">*</span>
+            </label>
+            <Select value={ncReason} onValueChange={onNcReasonChange}>
+              <SelectTrigger className="w-full h-9 text-sm">
+                <SelectValue placeholder="Select reason for non-chargeable order" />
+              </SelectTrigger>
+              <SelectContent>
+                {NC_REASON_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+
         {/* Action Buttons */}
         <div className="grid grid-cols-2 gap-2">
           <Button
@@ -482,7 +515,7 @@ export const QSROrderPad: React.FC<QSROrderPadProps> = ({
 
         <Button
           onClick={onProceedToPayment}
-          disabled={items.length === 0 || isLoading}
+          disabled={items.length === 0 || isLoading || (mode === "nc" && !ncReason)}
           className="w-full bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white font-bold py-4 rounded-xl shadow-lg shadow-emerald-500/30 text-lg transition-all touch-manipulation"
         >
           💳 Proceed to Payment

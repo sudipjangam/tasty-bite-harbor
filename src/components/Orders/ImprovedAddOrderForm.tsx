@@ -39,6 +39,7 @@ import { useCurrencyContext } from "@/contexts/CurrencyContext";
 import { useAuth } from "@/hooks/useAuth";
 import { formatOrderItemString } from "@/lib/order-utils";
 import { useQueryClient } from "@tanstack/react-query";
+import { NC_REASON_OPTIONS } from "@/constants/ncReasons";
 
 interface ImprovedAddOrderFormProps {
   onSuccess: () => void;
@@ -64,6 +65,7 @@ interface OrderFormValues {
   discountValue: number;
   paymentMethod: string;
   paymentStatus: string;
+  ncReason?: string;
   orderStatus: string;
   priority: string;
 }
@@ -254,6 +256,7 @@ const ImprovedAddOrderForm = ({
         editingOrder?.discount_percentage || editingOrder?.discount_amount || 0,
       paymentMethod: editingOrder?.payment_method || "cash",
       paymentStatus: editingOrder?.payment_status || "unpaid",
+      ncReason: (editingOrder as any)?.nc_reason || "",
       orderStatus: editingOrder?.status || "pending",
       priority: editingOrder?.priority || "normal",
     },
@@ -295,6 +298,7 @@ const ImprovedAddOrderForm = ({
           0,
         paymentMethod: editingOrder?.payment_method || "cash",
         paymentStatus: editingOrder?.payment_status || "unpaid",
+        ncReason: (editingOrder as any)?.nc_reason || "",
         orderStatus: editingOrder?.status || "pending",
         priority: editingOrder?.priority || "normal",
       });
@@ -314,17 +318,31 @@ const ImprovedAddOrderForm = ({
 
   const discountType = form.watch("discountType");
   const discountValue = form.watch("discountValue");
+  const paymentStatus = form.watch("paymentStatus");
+  const isNC = paymentStatus === "nc";
 
   const discountAmount =
     discountType === "percentage"
       ? (subtotal * (discountValue || 0)) / 100
       : discountValue || 0;
 
-  const orderTotal = Math.max(0, subtotal - discountAmount);
+  const effectiveDiscountAmount = isNC ? subtotal : discountAmount;
+  const orderTotal = isNC ? 0 : Math.max(0, subtotal - discountAmount);
 
   const onSubmit = async (values: OrderFormValues) => {
     try {
       setLoading(true);
+      const isSubmitNC = values.paymentStatus === "nc";
+
+      if (isSubmitNC && !values.ncReason?.trim()) {
+        toast({
+          variant: "destructive",
+          title: "NC Reason Required",
+          description: "Please select a reason for this non-chargeable order.",
+        });
+        setLoading(false);
+        return;
+      }
 
       const { data: profile } = await supabase
         .from("profiles")
@@ -346,15 +364,31 @@ const ImprovedAddOrderForm = ({
         items: values.orderItems.map((item) => {
           return formatOrderItemString(item.quantity, item.itemName, item.unitPrice, item.notes);
         }),
-        total: orderTotal,
-        discount_amount: discountAmount || 0,
-        discount_percentage:
-          values.discountType === "percentage" ? values.discountValue : 0,
-        status: editingOrder ? values.orderStatus : "pending",
+        total: isSubmitNC ? 0 : orderTotal,
+        discount_amount: isSubmitNC ? subtotal : discountAmount || 0,
+        discount_percentage: isSubmitNC
+          ? 100
+          : values.discountType === "percentage"
+          ? values.discountValue
+          : 0,
+        ...(isSubmitNC && {
+          original_subtotal: subtotal,
+          discount_notes: "Non-Chargeable (100% off)",
+          nc_reason: values.ncReason?.trim() || null,
+        }),
+        status: isSubmitNC
+          ? "nc"
+          : editingOrder
+          ? values.orderStatus
+          : "pending",
         source: editingOrder?.source || "manual",
-        order_type: values.orderType === "dineIn" ? "dine-in" : "takeaway",
+        order_type: isSubmitNC
+          ? "non-chargeable"
+          : values.orderType === "dineIn"
+          ? "dine-in"
+          : "takeaway",
         attendant: values.attendant || attendantName || null,
-        payment_method: values.paymentMethod || null,
+        payment_method: isSubmitNC ? "nc" : values.paymentMethod || null,
         payment_status: values.paymentStatus || "unpaid",
         priority: values.priority || "normal",
       };
@@ -386,6 +420,10 @@ const ImprovedAddOrderForm = ({
             .update({
               items: kitchenItems,
               source: orderData.customer_name,
+              ...(isSubmitNC && {
+                order_type: "non-chargeable",
+                nc_reason: values.ncReason?.trim() || null,
+              }),
             })
             .eq("order_id", editingOrder.id);
 
@@ -423,6 +461,7 @@ const ImprovedAddOrderForm = ({
               order_id: newOrder.id,
               order_type: orderData.order_type,
               customer_name: values.customerName,
+              ...(isSubmitNC && { nc_reason: values.ncReason?.trim() || null }),
             });
 
           if (kitchenError) {
@@ -910,8 +949,10 @@ const ImprovedAddOrderForm = ({
                 <span className="font-mono">{currencySymbol}{subtotal.toFixed(0)}</span>
               </div>
               <div className="flex justify-between text-[13px] mb-2 font-medium">
-                <span className="text-slate-500">Discount</span>
-                <span className="font-mono text-red-500">−{currencySymbol}{discountAmount.toFixed(0)}</span>
+                <span className="text-slate-500">
+                  {isNC ? "Non-Chargeable (100% off)" : "Discount"}
+                </span>
+                <span className="font-mono text-red-500">−{currencySymbol}{effectiveDiscountAmount.toFixed(0)}</span>
               </div>
               <div
                 className="flex justify-between text-base font-extrabold text-slate-800 pt-2.5 mt-1"
@@ -1041,6 +1082,35 @@ const ImprovedAddOrderForm = ({
                       )}
                     />
                   </div>
+                  {isNC && (
+                    <div className="mt-3">
+                      <FormField
+                        control={form.control}
+                        name="ncReason"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel className="text-[10px] font-bold text-amber-600 uppercase tracking-widest">
+                              Non-Chargeable Reason *
+                            </FormLabel>
+                            <Select onValueChange={field.onChange} value={field.value || ""}>
+                              <FormControl>
+                                <SelectTrigger className="h-10 rounded-[10px] border-amber-200 bg-amber-50/70 text-sm font-medium">
+                                  <SelectValue placeholder="Select NC reason..." />
+                                </SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                {NC_REASON_OPTIONS.map((opt) => (
+                                  <SelectItem key={opt.value} value={opt.value}>
+                                    {opt.label.trim()}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </FormItem>
+                        )}
+                      />
+                    </div>
+                  )}
                 </div>
               </>
             )}
@@ -1125,7 +1195,7 @@ const ImprovedAddOrderForm = ({
         <button
           type="submit"
           form="order-form"
-          disabled={loading || orderTotal === 0}
+          disabled={loading || (!isNC && orderTotal === 0) || (isNC && subtotal <= 0)}
           className="flex-[1.5] flex items-center justify-center py-2.5 rounded-[10px] text-[12px] md:text-[13px] font-bold text-white transition-all hover:-translate-y-px disabled:opacity-50"
           style={{
             background: "linear-gradient(135deg, #1e3a8a 0%, #1d4ed8 40%, #f97316 100%)",

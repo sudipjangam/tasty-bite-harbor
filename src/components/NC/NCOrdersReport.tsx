@@ -14,6 +14,14 @@ import {
 import { supabase } from "@/integrations/supabase/client";
 import { useRestaurantId } from "@/hooks/useRestaurantId";
 import {
+  fetchKitchenOrderFallbacks,
+  getNCOrderValue,
+  getNCReasonLabel,
+  KitchenOrderFallback,
+  parseNCOrderItems,
+  resolveNCOrderReason,
+} from "@/hooks/useNCMetrics";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -35,10 +43,14 @@ interface NCOrder {
   created_at: string;
   total: number;
   discount_amount: number | null;
+  original_subtotal: number | null;
   nc_reason: string | null;
+  discount_notes: string | null;
   customer_name: string;
   items: string[];
+  kitchen_items: unknown;
   attendant: string | null;
+  _kitchenFallback?: KitchenOrderFallback | null;
 }
 
 export const NCOrdersReport = () => {
@@ -68,14 +80,21 @@ export const NCOrdersReport = () => {
           start.setDate(end.getDate() - 30);
         }
 
-        // Fetch NC orders with more details
-        const { data: ncData, error: ncError } = await supabase
+        // Fetch NC orders with more details (include status=nc / payment_status=nc for legacy post-pay NC orders)
+        const baseNcQuery = supabase
           .from("orders")
           .select(
-            "id, created_at, total, discount_amount, nc_reason, customer_name, items, attendant",
+            "id, created_at, total, discount_amount, original_subtotal, nc_reason, discount_notes, customer_name, items, kitchen_items, attendant",
           )
-          .eq("restaurant_id", restaurantId)
-          .eq("order_type", "non-chargeable")
+          .eq("restaurant_id", restaurantId);
+        const ncQuery =
+          typeof (baseNcQuery as { or?: unknown }).or === "function"
+            ? baseNcQuery.or(
+                "order_type.eq.non-chargeable,status.eq.nc,payment_status.eq.nc",
+              )
+            : baseNcQuery.eq("order_type", "non-chargeable");
+
+        const { data: ncData, error: ncError } = await ncQuery
           .gte("created_at", start.toISOString())
           .lte("created_at", end.toISOString())
           .order("created_at", { ascending: false });
@@ -84,23 +103,38 @@ export const NCOrdersReport = () => {
           console.error("Error fetching NC orders:", ncError);
           setNcOrders([]);
         } else {
-          setNcOrders(ncData || []);
+          const rawNcOrders = ncData || [];
+          const kitchenFallbacks = await fetchKitchenOrderFallbacks(rawNcOrders);
+          setNcOrders(
+            rawNcOrders.map((o) => ({
+              ...o,
+              items: Array.isArray(o.items) ? o.items : [],
+              _kitchenFallback: o.id ? kitchenFallbacks.get(o.id) ?? null : null,
+            })),
+          );
         }
 
         // Fetch total revenue for percentage calculation
         const { data: revenueData, error: revenueError } = await supabase
           .from("orders")
-          .select("total")
+          .select("total, order_type, status, payment_status")
           .eq("restaurant_id", restaurantId)
           .neq("order_type", "non-chargeable")
           .gte("created_at", start.toISOString())
           .lte("created_at", end.toISOString());
 
         if (!revenueError && revenueData) {
-          const revenue = revenueData.reduce(
-            (sum, order) => sum + (Number(order.total) || 0),
-            0,
-          );
+          const revenue = revenueData
+            .filter(
+              (order) =>
+                order.order_type !== "non-chargeable" &&
+                order.status !== "nc" &&
+                order.payment_status !== "nc",
+            )
+            .reduce(
+              (sum, order) => sum + (Number(order.total) || 0),
+              0,
+            );
           setTotalRevenue(revenue);
         }
 
@@ -114,10 +148,15 @@ export const NCOrdersReport = () => {
     fetchData();
   }, [restaurantId, dateRange]);
 
-  // Calculate metrics - use discount_amount which stores original order value for NC orders
+  const getOrderValue = (order: NCOrder) =>
+    getNCOrderValue(order, order._kitchenFallback);
+
+  const getOrderReason = (order: NCOrder) =>
+    resolveNCOrderReason(order, order._kitchenFallback);
+
+  // Calculate metrics - use discount_amount with fallbacks (total -> original_subtotal -> parsed items)
   const totalNCValue = ncOrders.reduce((sum, order) => {
-    const value = Number(order.discount_amount) || Number(order.total) || 0;
-    return sum + value;
+    return sum + getOrderValue(order);
   }, 0);
 
   const ncOrderCount = ncOrders.length;
@@ -126,11 +165,11 @@ export const NCOrdersReport = () => {
     totalRevenue > 0 ? (totalNCValue / (totalRevenue + totalNCValue)) * 100 : 0;
 
   // Group by reason
-  const reasonMap = new Map();
+  const reasonMap = new Map<string, { value: number; count: number }>();
   ncOrders.forEach((order) => {
-    const reason = order.nc_reason || "unknown";
+    const reason = getOrderReason(order);
     const existing = reasonMap.get(reason) || { value: 0, count: 0 };
-    const value = Number(order.discount_amount) || Number(order.total) || 0;
+    const value = getOrderValue(order);
     reasonMap.set(reason, {
       value: existing.value + value,
       count: existing.count + 1,
@@ -144,36 +183,11 @@ export const NCOrdersReport = () => {
     }),
   );
 
-  const reasonLabels: Record<string, string> = {
-    staff_meal: "Staff Meal",
-    promotional: "Promotional",
-    vip_guest: "VIP Guest",
-    complaint: "Complaint Resolution",
-    management: "Management Discretion",
-    event: "Event/Catering",
-    other: "Other",
-    unknown: "Unknown",
-  };
-
-  const getOrderValue = (order: NCOrder) => {
-    return Number(order.discount_amount) || Number(order.total) || 0;
-  };
-
-  const parseItems = (items: string[]) => {
-    return items.map((item) => {
-      // Parse format like "2x Paneer Tikka @200"
-      const match = item.match(/^(\d+)x\s+(.+?)\s*@(\d+)$/);
-      if (match) {
-        return {
-          quantity: parseInt(match[1]),
-          name: match[2],
-          price: parseInt(match[3]),
-        };
-      }
-      // Fallback parsing
-      return { quantity: 1, name: item, price: 0 };
-    });
-  };
+  const parseItems = (order: NCOrder) =>
+    parseNCOrderItems(
+      order.items,
+      order.kitchen_items ?? order._kitchenFallback?.items,
+    );
 
   if (loading) {
     return (
@@ -293,7 +307,7 @@ export const NCOrdersReport = () => {
                 >
                   <div className="flex-1">
                     <p className="font-medium text-gray-900 dark:text-gray-100">
-                      {reasonLabels[item.reason] || item.reason}
+                      {getNCReasonLabel(item.reason)}
                     </p>
                     <p className="text-sm text-muted-foreground">
                       {item.count} order{item.count !== 1 ? "s" : ""}
@@ -358,9 +372,7 @@ export const NCOrdersReport = () => {
                           variant="secondary"
                           className="bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300"
                         >
-                          {reasonLabels[order.nc_reason || "unknown"] ||
-                            order.nc_reason ||
-                            "Unknown"}
+                          {getNCReasonLabel(getOrderReason(order))}
                         </Badge>
                       </div>
                       <div className="flex items-center gap-4 text-sm text-muted-foreground">
@@ -375,8 +387,8 @@ export const NCOrdersReport = () => {
                           </span>
                         )}
                         <span className="text-gray-500">
-                          {order.items.length} item
-                          {order.items.length !== 1 ? "s" : ""}
+                          {parseItems(order).length} item
+                          {parseItems(order).length !== 1 ? "s" : ""}
                         </span>
                       </div>
                     </div>
@@ -428,9 +440,7 @@ export const NCOrdersReport = () => {
                     {selectedOrder.customer_name}
                   </h3>
                   <Badge className="bg-purple-500 text-white">
-                    {reasonLabels[selectedOrder.nc_reason || "unknown"] ||
-                      selectedOrder.nc_reason ||
-                      "Unknown"}
+                    {getNCReasonLabel(getOrderReason(selectedOrder))}
                   </Badge>
                 </div>
                 <div className="grid grid-cols-2 gap-2 text-sm text-muted-foreground">
@@ -454,7 +464,7 @@ export const NCOrdersReport = () => {
               <div>
                 <h4 className="font-medium mb-3">Order Items</h4>
                 <div className="space-y-2">
-                  {parseItems(selectedOrder.items).map((item, idx) => (
+                  {parseItems(selectedOrder).map((item, idx) => (
                     <div
                       key={idx}
                       className="flex items-center justify-between p-3 bg-gray-50 dark:bg-gray-800 rounded-lg"

@@ -30,7 +30,7 @@ export const useStatsData = () => {
       // Egress fix: select only columns used by dashboard stats (was select("*"))
       const { data: orders, error } = await supabase
         .from("orders")
-        .select("id, total, status, order_type, created_at, customer_name, customer_phone, payment_method, discount_amount, source, table_number, split_payments")
+        .select("id, total, status, order_type, created_at, customer_name, customer_phone, payment_method, discount_amount, source, split_payments")
         .eq("restaurant_id", restaurantId)
         .or(`created_at.gte.${cutoffDate},status.in.(pending,preparing,ready,held)`);
 
@@ -49,6 +49,7 @@ export const useStatsData = () => {
         ...billing,
         total: billing.total_amount,
         status: billing.payment_status === "paid" ? "completed" : "pending",
+        order_type: null as string | null,
         customer_name: `Room ${billing.room_id}`,
         created_at: billing.checkout_date,
         source: "room_billing",

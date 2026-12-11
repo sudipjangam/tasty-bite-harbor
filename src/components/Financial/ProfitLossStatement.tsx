@@ -17,6 +17,7 @@ import { CalendarIcon, Download, TrendingUp, TrendingDown } from "lucide-react";
 import { format, startOfMonth, endOfMonth, subMonths } from "date-fns";
 import { useProfitLoss } from "@/hooks/useProfitLoss";
 import { useFinancialTabAccess } from "@/hooks/useFinancialTabAccess";
+import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
 export const ProfitLossStatement = () => {
@@ -356,8 +357,28 @@ export const ProfitLossStatement = () => {
                   </span>
                 </div>
                 <div className="flex justify-between">
+                  <span>Non-Chargeable (NC) Orders</span>
+                  <span>
+                    {formatCurrency(plData.operatingExpenses.nonChargeableOrders)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
                   <span>Other Expenses</span>
                   <span>{formatCurrency(plData.operatingExpenses.other)}</span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="flex items-center gap-2">
+                    <span>Non-Chargeable (NC) Orders</span>
+                    {plData.ncOrderCount > 0 && (
+                      <Badge variant="secondary" className="text-xs">
+                        {plData.ncOrderCount}{" "}
+                        {plData.ncOrderCount === 1 ? "order" : "orders"}
+                      </Badge>
+                    )}
+                  </span>
+                  <span>
+                    {formatCurrency(plData.operatingExpenses.nonChargeableOrders)}
+                  </span>
                 </div>
                 <div className="flex justify-between font-semibold border-t pt-2">
                   <span>Total Operating Expenses</span>

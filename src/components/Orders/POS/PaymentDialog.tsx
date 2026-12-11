@@ -85,6 +85,7 @@ import {
   saveLocalOrder,
 } from "@/utils/offlineDB";
 import { formatOrderItemString } from "@/lib/order-utils";
+import { NC_REASON_OPTIONS } from "@/constants/ncReasons";
 
 interface CustomerLoyaltyProfile {
   id: string;
@@ -201,6 +202,7 @@ const PaymentDialog = ({
   const [manualDiscountCash, setManualDiscountCash] = useState<number>(0);
   const [isApplyingPromo, setIsApplyingPromo] = useState(false);
   const [ncReason, setNcReason] = useState<string>("");
+  const [manualNcOverride, setManualNcOverride] = useState<boolean>(false);
 
   // ─── Tip / Gratuity State (Option 4) ─────────────────────────────────────
   const [tipAmount, setTipAmount] = useState<number>(0);
@@ -303,6 +305,8 @@ const PaymentDialog = ({
     setCustomTipInput("");
     setShowTaxBreakdown(false);
     setNcReason("");
+    setManualNcOverride(false);
+    setOrderType(null);
     setSplitCash("");
     setSplitUpi("");
     setSplitCard("");
@@ -392,15 +396,25 @@ const PaymentDialog = ({
               nextItem._kitchenEnqueued = true;
             }
             if (!nextItem._orderEnqueued) {
+              const isLegacyNc = item.payment_status === "nc";
+              const legacySubtotal = Number(item.total_amount) || 0;
               await enqueueWrite(
                 "order",
                 {
                   id: item.orderId,
                   _resolveOrderIdFromKitchenOrderId: item.orderId,
-                  status: item.payment_status === "nc" ? "nc" : "completed",
+                  status: isLegacyNc ? "nc" : "completed",
                   payment_status: item.payment_status,
                   payment_method: item.payment_method,
-                  total: item.total_amount,
+                  total: isLegacyNc ? 0 : item.total_amount,
+                  ...(isLegacyNc && {
+                    order_type: "non-chargeable",
+                    original_subtotal: legacySubtotal,
+                    discount_amount: legacySubtotal,
+                    discount_percentage: 100,
+                    discount_notes: "Non-Chargeable (100% off)",
+                    ...(item.nc_reason && { nc_reason: item.nc_reason }),
+                  }),
                   ...(item.customer_name && { customer_name: item.customer_name }),
                   ...(item.customer_phone && { customer_phone: item.customer_phone }),
                   updated_at: nowIso,
@@ -722,13 +736,14 @@ const PaymentDialog = ({
       try {
         const { data } = await supabase
           .from("kitchen_orders")
-          .select("order_id, order_type, customer_name, customer_phone, manual_discount_percent, promotion_id")
+          .select("order_id, order_type, customer_name, customer_phone, manual_discount_percent, promotion_id, nc_reason")
           .eq("id", loadOrderId)
           .maybeSingle();
 
         if (!isCurrentLoad()) return;
         if (data) {
           if (data.order_type) setOrderType(data.order_type);
+          if ((data as any).nc_reason) setNcReason((prev) => prev || (data as any).nc_reason);
           if (data.customer_name && !customerNameDirtyRef.current) setCustomerName(data.customer_name);
           if (data.customer_phone && !customerMobileDirtyRef.current) setCustomerMobile(data.customer_phone);
           if (data.manual_discount_percent && !discountsDirtyRef.current) {
@@ -739,13 +754,16 @@ const PaymentDialog = ({
         if (targetOrderId) {
           const { data: orderData } = await supabase
             .from("orders")
-            .select("order_type, customer_name, customer_phone, discount_percentage, discount_amount")
+            .select("order_type, customer_name, customer_phone, discount_percentage, discount_amount, nc_reason")
             .eq("id", targetOrderId)
             .maybeSingle();
           if (!isCurrentLoad()) return;
           if (orderData) {
             if ((orderData as any).order_type && !data?.order_type) {
               setOrderType((orderData as any).order_type);
+            }
+            if ((orderData as any).nc_reason) {
+              setNcReason((prev) => prev || (orderData as any).nc_reason);
             }
             if ((orderData as any).customer_name && !customerNameDirtyRef.current) {
               setCustomerName((orderData as any).customer_name);
@@ -785,6 +803,12 @@ const PaymentDialog = ({
     ? (Number((restaurantInfo as any)?.tax_rate || paymentSettings?.tax_rate || 5) || 5)
     : 0;
 
+  const isNcMode =
+    isNonChargeable ||
+    manualNcOverride ||
+    orderType === "nc" ||
+    orderType === "non-chargeable";
+
   const loyaltyDiscountRupees = redeemedLoyaltyPoints * amountPerPoint;
 
   const totals = useMemo(() => {
@@ -799,7 +823,7 @@ const PaymentDialog = ({
       gstPercent,
       isTaxInclusive: true,
       customTotalOverride,
-      isNonChargeable,
+      isNonChargeable: isNcMode,
     });
   }, [
     orderItems,
@@ -811,7 +835,7 @@ const PaymentDialog = ({
     isAutoRoundOff,
     gstPercent,
     customTotalOverride,
-    isNonChargeable,
+    isNcMode,
   ]);
 
   const {
@@ -1499,19 +1523,24 @@ const PaymentDialog = ({
           !isOnline || (typeof navigator !== "undefined" && !navigator.onLine);
         setSettlementWasOffline(isOffline);
         const nowIso = new Date().toISOString();
-        const effectiveDiscountPct =
-          subtotal > 0 && totalDiscountAmount > 0
-            ? Math.round((totalDiscountAmount / subtotal) * 100)
-            : 0;
+        const isNC = method === "nc";
+        const effectiveDiscountAmount = isNC ? subtotal : totalDiscountAmount;
+        const effectiveDiscountPct = isNC
+          ? 100
+          : subtotal > 0 && totalDiscountAmount > 0
+          ? Math.round((totalDiscountAmount / subtotal) * 100)
+          : 0;
+        const effectiveDiscountNotes = isNC ? "Non-Chargeable (100% off)" : undefined;
 
         const resultDetails = {
           method: finalMethod,
           paymentStatus: finalStatus,
           total: finalAmount,
           subtotal,
-          discountAmount: totalDiscountAmount,
+          discountAmount: effectiveDiscountAmount,
           discountPercentage: effectiveDiscountPct,
-          ncReason: method === "nc" ? ncReason : undefined,
+          ...(effectiveDiscountNotes && { discountNotes: effectiveDiscountNotes }),
+          ncReason: isNC ? ncReason : undefined,
           splitPayments: splitPayload,
           customerName: customerName.trim() || undefined,
           customerMobile: customerMobile.trim() || undefined,
@@ -1573,7 +1602,10 @@ const PaymentDialog = ({
                   items: kitchenItems,
                   ...(customerName.trim() && { customer_name: customerName.trim() }),
                   ...(customerMobile.trim() && { customer_phone: customerMobile.trim() }),
-                  ...(method === "nc" && ncReason && { nc_reason: ncReason }),
+                  ...(method === "nc" && {
+                    order_type: "non-chargeable",
+                    nc_reason: ncReason,
+                  }),
                 },
                 "update",
               );
@@ -1587,7 +1619,10 @@ const PaymentDialog = ({
                   items: kitchenItems,
                   ...(customerName.trim() && { customer_name: customerName.trim() }),
                   ...(customerMobile.trim() && { customer_phone: customerMobile.trim() }),
-                  ...(method === "nc" && ncReason && { nc_reason: ncReason }),
+                  ...(method === "nc" && {
+                    order_type: "non-chargeable",
+                    nc_reason: ncReason,
+                  }),
                 },
                 "update",
               );
@@ -1605,13 +1640,17 @@ const PaymentDialog = ({
                 payment_method: finalMethod,
                 total: finalAmount,
                 items: formattedOrderItems,
-                discount_amount: method === "nc" ? subtotal : totalDiscountAmount,
-                discount_percentage:
-                  method === "nc" ? 100 : effectiveDiscountPct,
+                discount_amount: effectiveDiscountAmount,
+                discount_percentage: effectiveDiscountPct,
+                ...(isNC && {
+                  original_subtotal: subtotal,
+                  order_type: "non-chargeable",
+                  discount_notes: effectiveDiscountNotes,
+                  nc_reason: ncReason,
+                }),
                 ...(isSplit && splitPayload && { split_payments: splitPayload }),
                 ...(customerName.trim() && { customer_name: customerName.trim() }),
                 ...(customerMobile.trim() && { customer_phone: customerMobile.trim() }),
-                ...(method === "nc" && ncReason && { nc_reason: ncReason }),
               },
               "update",
             );
@@ -1832,7 +1871,10 @@ const PaymentDialog = ({
                     bumped_at: new Date().toISOString(),
                     ...(customerName.trim() && { customer_name: customerName.trim() }),
                     ...(customerMobile.trim() && { customer_phone: customerMobile.trim() }),
-                    ...(method === "nc" && { nc_reason: ncReason }),
+                    ...(isNC && {
+                      order_type: "non-chargeable",
+                      nc_reason: ncReason,
+                    }),
                   })
                   .eq("id", orderId);
                 if (koErr) throw koErr;
@@ -1845,7 +1887,10 @@ const PaymentDialog = ({
                     bumped_at: new Date().toISOString(),
                     ...(customerName.trim() && { customer_name: customerName.trim() }),
                     ...(customerMobile.trim() && { customer_phone: customerMobile.trim() }),
-                    ...(method === "nc" && { nc_reason: ncReason }),
+                    ...(isNC && {
+                      order_type: "non-chargeable",
+                      nc_reason: ncReason,
+                    }),
                   })
                   .eq("order_id", orderId);
                 if (koErr) throw koErr;
@@ -1859,15 +1904,22 @@ const PaymentDialog = ({
               const { error: orderErr } = await supabase
                 .from("orders")
                 .update({
-                  status: method === "nc" ? "nc" : "completed",
+                  status: isNC ? "nc" : "completed",
                   payment_status: finalStatus,
                   payment_method: finalMethod,
                   total: finalAmount,
+                  discount_amount: effectiveDiscountAmount,
+                  discount_percentage: effectiveDiscountPct,
+                  ...(isNC && {
+                    original_subtotal: subtotal,
+                    order_type: "non-chargeable",
+                    discount_notes: effectiveDiscountNotes,
+                    nc_reason: ncReason,
+                  }),
                   updated_at: new Date().toISOString(),
                   ...(isSplit && splitPayload && { split_payments: splitPayload }),
                   ...(customerName.trim() && { customer_name: customerName.trim() }),
                   ...(customerMobile.trim() && { customer_phone: customerMobile.trim() }),
-                  ...(method === "nc" && { nc_reason: ncReason }),
                 })
                 .eq("id", targetOrderId);
               if (orderErr) throw orderErr;
@@ -2788,15 +2840,15 @@ const PaymentDialog = ({
                     <div className="p-3 rounded-xl bg-slate-900 dark:bg-indigo-950 text-white shadow-md flex items-center justify-between border border-slate-800 dark:border-indigo-900">
                       <div>
                         <span className="text-[11px] font-bold text-slate-300 uppercase tracking-wider block">
-                          {isNonChargeable ? "Complimentary Order" : "Net Total (Click to override)"}
+                          {isNcMode ? "Complimentary Order" : "Net Total (Click to override)"}
                         </span>
                         <span className="text-[11px] text-indigo-300 font-medium">
-                          {isNonChargeable ? "No payment collected" : "Tap amount to type custom price"}
+                          {isNcMode ? "No payment collected" : "Tap amount to type custom price"}
                         </span>
                       </div>
 
                       <div>
-                        {isNonChargeable ? (
+                        {isNcMode ? (
                           <span className="text-2xl font-extrabold text-emerald-400">{currencySymbol}0.00</span>
                         ) : isEditingTotal ? (
                           <div className="flex items-center gap-1.5">
@@ -3195,22 +3247,36 @@ const PaymentDialog = ({
                     </div>
 
                     {/* NC Reason (If complimentary order) */}
-                    {(isNonChargeable || orderType === "nc") && (
+                    {isNcMode && (
                       <div className="p-3 rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/20 space-y-1.5">
-                        <span className="text-xs font-bold text-amber-900 dark:text-amber-300 flex items-center gap-1">
-                          🎁 NC Reason <span className="text-rose-500">*</span>
-                        </span>
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-amber-900 dark:text-amber-300 flex items-center gap-1">
+                            🎁 NC Reason <span className="text-rose-500">*</span>
+                          </span>
+                          {manualNcOverride && !isNonChargeable && (
+                            <button
+                              type="button"
+                              onClick={() => setManualNcOverride(false)}
+                              className="text-[10px] font-semibold text-amber-700 dark:text-amber-300 underline"
+                            >
+                              Back to payment methods
+                            </button>
+                          )}
+                        </div>
                         <Select value={ncReason} onValueChange={setNcReason}>
                           <SelectTrigger className="h-7 text-xs bg-white dark:bg-slate-900 border-amber-300">
                             <SelectValue placeholder="Select complimentary reason..." />
                           </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="staff_meal">Staff Meal</SelectItem>
+                            {NC_REASON_OPTIONS.map((opt) => (
+                              <SelectItem key={opt.value} value={opt.value}>
+                                {opt.label.trim()}
+                              </SelectItem>
+                            ))}
                             <SelectItem value="owner_complimentary">Owner Complimentary</SelectItem>
                             <SelectItem value="customer_complaint">Customer Complaint</SelectItem>
                             <SelectItem value="promotional_giveaway">Promotional Giveaway</SelectItem>
                             <SelectItem value="wastage">Wastage / Quality Check</SelectItem>
-                            <SelectItem value="other">Other</SelectItem>
                           </SelectContent>
                         </Select>
                       </div>
@@ -3247,7 +3313,7 @@ const PaymentDialog = ({
                       ⚡ 1-Click Settlement (Choose Method)
                     </span>
 
-                    {isNonChargeable ? (
+                    {isNcMode ? (
                       <Button
                         onClick={() => handleQuickPay("nc")}
                         disabled={isProcessingPayment || !ncReason}
@@ -3322,7 +3388,7 @@ const PaymentDialog = ({
                         </div>
 
                         {/* Secondary Quick Action Row - Conditioned on Hotel Plan */}
-                        <div className={`grid gap-1.5 pt-0.5 ${hasRoomsPlan ? "grid-cols-3" : "grid-cols-2"}`}>
+                        <div className={`grid gap-1.5 pt-0.5 ${hasRoomsPlan ? "grid-cols-4" : "grid-cols-3"}`}>
                           <button
                             onClick={() => {
                               qrRequestSeqRef.current += 1;
@@ -3340,6 +3406,16 @@ const PaymentDialog = ({
                             className="py-1.5 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-bold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 text-center active:scale-95 transition-all cursor-pointer shadow-2xs"
                           >
                             ⏳ Pay Later
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              qrRequestSeqRef.current += 1;
+                              setManualNcOverride(true);
+                            }}
+                            className="py-1.5 px-2 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30 text-[11px] font-bold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-center active:scale-95 transition-all cursor-pointer shadow-2xs"
+                          >
+                            🎁 NC
                           </button>
                           {hasRoomsPlan && (
                             <button

@@ -136,6 +136,271 @@ export interface ReportData {
   payLaterOrders?: PayLaterOrderSummary[];
 }
 
+interface MenuReportItem {
+  name: string;
+  price: number;
+  category: string;
+  is_available?: boolean | null;
+  is_veg?: boolean | null;
+}
+
+interface MenuReportOrder {
+  items: unknown;
+  total?: number | null;
+  order_type?: string | null;
+}
+
+/**
+ * Aggregates menu item and custom order item sales into the Menu Items Report payload.
+ * Unlisted/custom items from orders are included alongside catalog menu_items.
+ */
+export const buildMenuItemsReportData = (
+  menuItems: MenuReportItem[],
+  orders: MenuReportOrder[],
+): ReportData => {
+  const menuPriceLookup: Record<string, number> = {};
+  const menuNameMap: Record<string, string> = {};
+  menuItems.forEach((item) => {
+    const trimmed = item.name.trim();
+    const normalized = trimmed.replace(/\s+/g, " ").toLowerCase();
+    menuPriceLookup[normalized] = Number(item.price) || 0;
+    menuNameMap[normalized] = trimmed;
+  });
+
+  const cleanItemName = (raw: string): string => {
+    return raw
+      .replace(/\s*\(?\[.*?\]\)?\s*/g, " ")
+      .replace(/\s*\(\s*\)\s*/g, " ")
+      .replace(/\s*@\d+(\.\d+)?\s*$/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  };
+
+  const extractAtPrice = (raw: string): number | null => {
+    const match = raw.match(/@(\d+(?:\.\d+)?)\s*$/);
+    return match ? parseFloat(match[1]) : null;
+  };
+
+  const customNameMap: Record<string, string> = {};
+
+  const resolveItemMatch = (
+    orderItemName: string,
+    isExplicitCustom: boolean,
+  ): { price: number; canonicalName: string; isCatalogItem: boolean } => {
+    const normalized = orderItemName.replace(/\s+/g, " ").toLowerCase();
+
+    if (!isExplicitCustom) {
+      if (menuPriceLookup[normalized] !== undefined) {
+        return {
+          price: menuPriceLookup[normalized],
+          canonicalName: menuNameMap[normalized],
+          isCatalogItem: true,
+        };
+      }
+
+      // Match catalog items when POS appended notes in trailing parentheses, e.g. "Cold Coffee (Less Ice)"
+      const baseName = normalized.replace(/\s*\([^)]*\)\s*$/, "").trim();
+      if (baseName && menuPriceLookup[baseName] !== undefined) {
+        return {
+          price: menuPriceLookup[baseName],
+          canonicalName: menuNameMap[baseName],
+          isCatalogItem: true,
+        };
+      }
+    }
+
+    if (!customNameMap[normalized]) {
+      customNameMap[normalized] = orderItemName;
+    }
+    return {
+      price: 0,
+      canonicalName: customNameMap[normalized],
+      isCatalogItem: false,
+    };
+  };
+
+  const catalogSales: Record<string, number> = {};
+  const catalogRevenue: Record<string, number> = {};
+  const customSales: Record<string, number> = {};
+  const customRevenue: Record<string, number> = {};
+  orders
+    .filter((o) => o.order_type !== "non-chargeable")
+    .forEach((order) => {
+      if (order.items && Array.isArray(order.items)) {
+        order.items.forEach((item: unknown) => {
+          let rawName = "";
+          let qty = 1;
+          let inlinePrice: number | null = null;
+          let isExplicitCustom = false;
+
+          try {
+            const parsed = typeof item === "string" ? JSON.parse(item) : item;
+            if (!parsed || typeof parsed !== "object") {
+              throw new Error("Not a JSON item object");
+            }
+            const record = parsed as Record<string, unknown>;
+            rawName = String(record.name || "").trim();
+            qty = Number(record.quantity) || 1;
+            isExplicitCustom = Boolean(record.isCustom || record.isCustomExtra);
+            if (record.price !== undefined && record.price !== null) {
+              const parsedPrice = Number(record.price);
+              if (Number.isFinite(parsedPrice)) {
+                inlinePrice = parsedPrice;
+              }
+            }
+          } catch {
+            const itemStr = String(item);
+            const match = itemStr.match(/^(\d+)x\s+(.+)$/i);
+            if (match) {
+              qty = parseInt(match[1], 10);
+              rawName = match[2].trim();
+            } else {
+              rawName = itemStr.trim();
+              qty = 1;
+            }
+            inlinePrice = extractAtPrice(rawName);
+          }
+
+          if (!rawName) return;
+
+          const cleanedName = cleanItemName(rawName);
+          if (!cleanedName) return;
+
+          const { price: menuPrice, canonicalName, isCatalogItem } = resolveItemMatch(
+            cleanedName,
+            isExplicitCustom,
+          );
+          const unitPrice = inlinePrice !== null ? inlinePrice : menuPrice;
+          const key = canonicalName.trim();
+
+          if (isCatalogItem) {
+            catalogSales[key] = (catalogSales[key] || 0) + qty;
+            catalogRevenue[key] = (catalogRevenue[key] || 0) + unitPrice * qty;
+          } else {
+            customSales[key] = (customSales[key] || 0) + qty;
+            customRevenue[key] = (customRevenue[key] || 0) + unitPrice * qty;
+          }
+        });
+      }
+    });
+
+  const byCategory = menuItems.reduce(
+    (acc, item) => {
+      acc[item.category] = (acc[item.category] || 0) + 1;
+      return acc;
+    },
+    {} as Record<string, number>,
+  );
+
+  const totalUnitsSold =
+    Object.values(catalogSales).reduce((a, b) => a + b, 0) +
+    Object.values(customSales).reduce((a, b) => a + b, 0);
+  const totalItemRevenue =
+    Object.values(catalogRevenue).reduce((a, b) => a + b, 0) +
+    Object.values(customRevenue).reduce((a, b) => a + b, 0);
+
+  let totalTheoreticalRevenue = 0;
+
+  const catalogRows = menuItems.map((item) => {
+    const itemName = item.name.trim();
+    const unitsSold = catalogSales[item.name] ?? catalogSales[itemName] ?? 0;
+    const revenue = catalogRevenue[item.name] ?? catalogRevenue[itemName] ?? 0;
+    const theoretical = Number(item.price) * unitsSold;
+    const variance = theoretical - revenue;
+    totalTheoreticalRevenue += theoretical;
+    return {
+      "Item Name": itemName,
+      Category: item.category,
+      "Rate (₹)": `₹${item.price}`,
+      "Qty Sold": unitsSold,
+      "Revenue (₹)": `₹${revenue.toLocaleString("en-IN", {
+        minimumFractionDigits: 2,
+      })}`,
+      "Variance (₹)":
+        unitsSold > 0
+          ? `₹${variance.toLocaleString("en-IN", {
+              minimumFractionDigits: 2,
+            })}`
+          : "—",
+      Available: item.is_available ? "Yes" : "No",
+      Veg: item.is_veg ? "Veg" : "Non-Veg",
+    };
+  });
+
+  // Include custom / non-catalog order items so they appear in the Menu Items report
+  const customRows = Object.entries(customSales).map(([itemName, unitsSold]) => {
+    const revenue = customRevenue[itemName] || 0;
+    const unitRate = unitsSold > 0 ? revenue / unitsSold : 0;
+    totalTheoreticalRevenue += revenue;
+    return {
+      "Item Name": itemName,
+      Category: "Custom Item",
+      "Rate (₹)": `₹${Number(unitRate.toFixed(2))}`,
+      "Qty Sold": unitsSold,
+      "Revenue (₹)": `₹${revenue.toLocaleString("en-IN", {
+        minimumFractionDigits: 2,
+      })}`,
+      "Variance (₹)": "—",
+      Available: "Custom",
+      Veg: "—",
+    };
+  });
+
+  const formattedItems = [...catalogRows, ...customRows].sort(
+    (a, b) => b["Qty Sold"] - a["Qty Sold"],
+  );
+
+  const totalVariance = totalTheoreticalRevenue - totalItemRevenue;
+  formattedItems.push({
+    "Item Name": "━━ GRAND TOTAL ━━",
+    Category: "",
+    "Rate (₹)": "",
+    "Qty Sold": totalUnitsSold,
+    "Revenue (₹)": `₹${totalItemRevenue.toLocaleString("en-IN", {
+      minimumFractionDigits: 2,
+    })}`,
+    "Variance (₹)": `₹${totalVariance.toLocaleString("en-IN", {
+      minimumFractionDigits: 2,
+    })}`,
+    Available: "",
+    Veg: "",
+  });
+
+  const topSellerChartData = formattedItems
+    .filter(
+      (item) =>
+        item["Item Name"] !== "━━ GRAND TOTAL ━━" && item["Qty Sold"] > 0,
+    )
+    .slice(0, 10)
+    .map((item) => {
+      const name = item["Item Name"];
+      const revenue =
+        item.Category === "Custom Item"
+          ? customRevenue[name] || 0
+          : catalogRevenue[name] || 0;
+      return {
+        name: name.length > 18 ? name.substring(0, 18) + "…" : name,
+        value: item["Qty Sold"],
+        revenue,
+      };
+    });
+
+  return {
+    category: "menu" as ReportCategory,
+    title: "Menu Item Sales Summary",
+    summary: {
+      "Total Menu Items": menuItems.length,
+      "Items Sold": totalUnitsSold,
+      "Total Revenue": `₹${totalItemRevenue.toLocaleString("en-IN", {
+        minimumFractionDigits: 2,
+      })}`,
+      Categories: Object.keys(byCategory).length,
+    },
+    tableData: formattedItems,
+    chartData: topSellerChartData,
+  };
+};
+
 export const useReportsData = (dateRange?: DateRange) => {
   const { restaurantId } = useRestaurantId();
 
@@ -297,206 +562,18 @@ export const useReportsData = (dateRange?: DateRange) => {
           .select("items, total, order_type")
           .eq("restaurant_id", restaurantId)
           .eq("status", "completed")
-          .neq("order_type", "non-chargeable")
+          .or("order_type.is.null,order_type.neq.non-chargeable")
           .gte("created_at", startDate)
           .lte("created_at", endDate),
       ]);
 
       if (menuResult.error) throw menuResult.error;
+      if (ordersResult.error) throw ordersResult.error;
 
-      const menuItems = menuResult.data || [];
-      const orders = ordersResult.data || [];
-
-      // Build a price lookup from menu items (normalized lowercase trimmed name -> price)
-      const menuPriceLookup: Record<string, number> = {};
-      const menuNameMap: Record<string, string> = {}; // normalized -> original name
-      menuItems.forEach((item) => {
-        const normalized = item.name.trim().replace(/\s+/g, " ").toLowerCase();
-        menuPriceLookup[normalized] = Number(item.price) || 0;
-        menuNameMap[normalized] = item.name;
-      });
-
-      // Helper to clean order item text: strip "([size]) @price" suffixes
-      const cleanItemName = (raw: string): string => {
-        return raw
-          .replace(/\s*\(?\[.*?\]\)?\s*/g, " ") // Remove ([...]) or [...] size info
-          .replace(/\s*@\d+(\.\d+)?\s*$/g, "")   // Remove @price suffix
-          .replace(/\s+/g, " ")                    // Normalize whitespace
-          .trim();
-      };
-
-      // Extract @price from the raw item string (e.g. "Cold coffee ([]) @150" -> 150)
-      const extractAtPrice = (raw: string): number | null => {
-        const match = raw.match(/@(\d+(?:\.\d+)?)\s*$/);
-        return match ? parseFloat(match[1]) : null;
-      };
-
-      // Find the best matching menu item name for an order item name
-      const findMenuMatch = (orderItemName: string): { price: number; canonicalName: string } => {
-        const normalized = orderItemName.toLowerCase();
-        
-        // Direct match
-        if (menuPriceLookup[normalized] !== undefined) {
-          return { price: menuPriceLookup[normalized], canonicalName: menuNameMap[normalized] };
-        }
-
-        // Fuzzy match: find menu items whose normalized name contains or is contained in the order item name
-        for (const [menuNormalized, menuOriginal] of Object.entries(menuNameMap)) {
-          if (menuNormalized.includes(normalized) || normalized.includes(menuNormalized)) {
-            return { price: menuPriceLookup[menuNormalized], canonicalName: menuOriginal };
-          }
-        }
-
-        return { price: 0, canonicalName: orderItemName };
-      };
-
-      // Count item sales and revenue from orders
-      const itemSales: Record<string, number> = {};
-      const itemRevenue: Record<string, number> = {};
-      orders
-        .filter((o) => o.order_type !== "non-chargeable")
-        .forEach((order) => {
-          if (order.items && Array.isArray(order.items)) {
-            order.items.forEach((item: string) => {
-              let rawName = "";
-              let qty = 1;
-              let inlinePrice: number | null = null;
-
-              try {
-                const parsed =
-                  typeof item === "string" ? JSON.parse(item) : item;
-                rawName = (parsed.name || "").trim();
-                qty = parsed.quantity || 1;
-                // Use price from parsed JSON if available
-                if (parsed.price) inlinePrice = Number(parsed.price);
-              } catch {
-                // Parse "2x Cold coffee ([]) @150" format
-                const match = String(item).match(/^(\d+)x\s+(.+)$/i);
-                if (match) {
-                  qty = parseInt(match[1], 10);
-                  rawName = match[2].trim();
-                } else {
-                  rawName = String(item).trim();
-                  qty = 1;
-                }
-                // Extract @price from the raw string
-                if (inlinePrice === null) {
-                  inlinePrice = extractAtPrice(rawName);
-                }
-              }
-
-              if (!rawName) return;
-
-              // Clean name: strip ([size]) and @price suffixes
-              const cleanedName = cleanItemName(rawName);
-              if (!cleanedName) return;
-
-              // Find matching menu item
-              const { price: menuPrice, canonicalName } = findMenuMatch(cleanedName);
-
-              // Use inline @price first (actual price at time of order), fall back to menu lookup
-              const unitPrice = inlinePrice !== null ? inlinePrice : menuPrice;
-
-              // Aggregate under the canonical menu item name
-              const key = canonicalName.trim();
-              itemSales[key] = (itemSales[key] || 0) + qty;
-              itemRevenue[key] = (itemRevenue[key] || 0) + unitPrice * qty;
-            });
-          }
-        });
-
-      // Category breakdown
-      const byCategory = menuItems.reduce(
-        (acc, item) => {
-          acc[item.category] = (acc[item.category] || 0) + 1;
-          return acc;
-        },
-        {} as Record<string, number>,
+      return buildMenuItemsReportData(
+        menuResult.data || [],
+        ordersResult.data || [],
       );
-
-      // Calculate totals
-      const totalUnitsSold = Object.values(itemSales).reduce(
-        (a, b) => a + b,
-        0,
-      );
-      const totalItemRevenue = Object.values(itemRevenue).reduce(
-        (a, b) => a + b,
-        0,
-      );
-
-      // Format menu items for display — focus on sales performance
-      let totalTheoreticalRevenue = 0;
-      const formattedItems = menuItems
-        .map((item) => {
-          // Try exact name, then trimmed name for lookup
-          const unitsSold = itemSales[item.name] ?? itemSales[item.name.trim()] ?? 0;
-          const revenue = itemRevenue[item.name] ?? itemRevenue[item.name.trim()] ?? 0;
-          const theoretical = Number(item.price) * unitsSold;
-          const variance = theoretical - revenue;
-          totalTheoreticalRevenue += theoretical;
-          return {
-            "Item Name": item.name.trim(),
-            Category: item.category,
-            "Rate (₹)": `₹${item.price}`,
-            "Qty Sold": unitsSold,
-            "Revenue (₹)": `₹${revenue.toLocaleString("en-IN", {
-              minimumFractionDigits: 2,
-            })}`,
-            "Variance (₹)": unitsSold > 0 ? `₹${variance.toLocaleString("en-IN", {
-              minimumFractionDigits: 2,
-            })}` : "—",
-            Available: item.is_available ? "Yes" : "No",
-            Veg: item.is_veg ? "Veg" : "Non-Veg",
-          };
-        })
-        .sort(
-          (a, b) => b["Qty Sold"] - a["Qty Sold"],
-        );
-
-      const totalVariance = totalTheoreticalRevenue - totalItemRevenue;
-      // Add grand total row at the bottom
-      formattedItems.push({
-        "Item Name": "━━ GRAND TOTAL ━━",
-        Category: "",
-        "Rate (₹)": "",
-        "Qty Sold": totalUnitsSold,
-        "Revenue (₹)": `₹${totalItemRevenue.toLocaleString("en-IN", {
-          minimumFractionDigits: 2,
-        })}`,
-        "Variance (₹)": `₹${totalVariance.toLocaleString("en-IN", {
-          minimumFractionDigits: 2,
-        })}`,
-        Available: "",
-        Veg: "",
-      });
-
-      // Chart: revenue by top selling items (top 10)
-      const topSellerChartData = formattedItems
-        .filter((item) => item["Qty Sold"] > 0)
-        .slice(0, 10)
-        .map((item) => ({
-          name:
-            item["Item Name"].length > 18
-              ? item["Item Name"].substring(0, 18) + "…"
-              : item["Item Name"],
-          value: item["Qty Sold"],
-          revenue: itemRevenue[item["Item Name"]] || 0,
-        }));
-
-      return {
-        category: "menu" as ReportCategory,
-        title: "Menu Item Sales Summary",
-        summary: {
-          "Total Menu Items": menuItems.length,
-          "Items Sold": totalUnitsSold,
-          "Total Revenue": `₹${totalItemRevenue.toLocaleString("en-IN", {
-            minimumFractionDigits: 2,
-          })}`,
-          Categories: Object.keys(byCategory).length,
-        },
-        tableData: formattedItems,
-        chartData: topSellerChartData,
-      } as ReportData;
     },
     enabled: !!restaurantId,
   });

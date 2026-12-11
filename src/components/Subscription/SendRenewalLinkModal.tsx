@@ -1027,7 +1027,7 @@ function buildRenewalEmailHtml(opts: {
                     <table cellspacing="0" cellpadding="0" border="0">
                       <tr>
                         <td style="vertical-align:middle;padding-right:12px;">
-                          <img src="https://clmsoetktmvhazctlans.supabase.co/storage/v1/object/public/images/90bfb05e-129b-45ea-b5e3-519cbd00cfab.png" alt="Swadeshi Solutions" width="40" height="40" style="display:block;border-radius:8px;border:0;">
+                          <img src="https://api.swadeshisolutions.co.in/storage/v1/object/public/images/90bfb05e-129b-45ea-b5e3-519cbd00cfab.png" alt="Swadeshi Solutions" width="40" height="40" style="display:block;border-radius:8px;border:0;">
                         </td>
                         <td style="vertical-align:middle;">
                           <div style="font-size:16px;font-weight:800;color:#0f172a;letter-spacing:-0.2px;line-height:1.2;">Swadeshi Solutions</div>
@@ -1209,7 +1209,7 @@ function buildRenewalEmailHtml(opts: {
                   <tr valign="inherit">
                     <td style="padding-right:24px;vertical-align:middle;width:140px;" valign="middle">
                       <a href="https://www.swadeshisolutions.co.in" target="_blank">
-                        <img src="https://clmsoetktmvhazctlans.supabase.co/storage/v1/object/public/images/90bfb05e-129b-45ea-b5e3-519cbd00cfab.png" alt="Swadeshi Solutions" width="130" style="width:130px;max-width:130px;display:block;border:0;">
+                        <img src="https://api.swadeshisolutions.co.in/storage/v1/object/public/images/90bfb05e-129b-45ea-b5e3-519cbd00cfab.png" alt="Swadeshi Solutions" width="130" style="width:130px;max-width:130px;display:block;border:0;">
                       </a>
                     </td>
                     <td style="border-left:2px solid #0056b3;padding-left:22px;vertical-align:middle;" valign="middle">

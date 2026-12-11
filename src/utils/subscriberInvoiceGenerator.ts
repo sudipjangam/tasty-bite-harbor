@@ -82,7 +82,7 @@ export const DEFAULT_COMPANY_CONFIG: CompanyInvoiceConfig = {
   website: 'https://swadeshisolutions.co.in',
   gstin: '', // Skipped per requirements: No GST number currently
   pan: '',   // Skipped per requirements: No PAN number currently
-  logoUrl: 'https://clmsoetktmvhazctlans.supabase.co/storage/v1/object/public/images/90bfb05e-129b-45ea-b5e3-519cbd00cfab.png',
+  logoUrl: 'https://api.swadeshisolutions.co.in/storage/v1/object/public/images/90bfb05e-129b-45ea-b5e3-519cbd00cfab.png',
   bank: {
     bankName: 'Bank of Maharashtra',
     accountName: 'Swadeshi Solutions',
@@ -1239,7 +1239,7 @@ export function generateSubscriberInvoiceEmailHTML(params: GenerateInvoiceEmailP
                 <tbody valign="middle">
                   <tr valign="inherit">
                     <td style="padding-right: 25px; vertical-align: middle;" valign="middle">
-                      <a href="https://www.swadeshisolutions.co.in" target="_blank">&nbsp;&nbsp;<img src="https://clmsoetktmvhazctlans.supabase.co/storage/v1/object/public/images/90bfb05e-129b-45ea-b5e3-519cbd00cfab.png" alt="Swadeshi Solutions" width="150" style="width: 150px; max-width: 150px; display: block; border: 0px;"></a>
+                      <a href="https://www.swadeshisolutions.co.in" target="_blank">&nbsp;&nbsp;<img src="https://api.swadeshisolutions.co.in/storage/v1/object/public/images/90bfb05e-129b-45ea-b5e3-519cbd00cfab.png" alt="Swadeshi Solutions" width="150" style="width: 150px; max-width: 150px; display: block; border: 0px;"></a>
                     </td>
                     <td style="border-left: 2px solid #0056b3; padding-left: 25px; vertical-align: middle;" valign="middle">
                       <strong style="font-size: 16px; color: #111111; letter-spacing: 0.5px;">Sudip Jangam</strong>

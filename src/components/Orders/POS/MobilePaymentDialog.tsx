@@ -42,6 +42,7 @@ import {
   saveLocalOrder,
 } from "@/utils/offlineDB";
 import { formatOrderItemString } from "@/lib/order-utils";
+import { NC_REASON_OPTIONS } from "@/constants/ncReasons";
 import type {
   PaymentDialogProps,
   PaymentSuccessDetails,
@@ -317,6 +318,8 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
 
   // ── NC state ──────────────────────────────────────────────────────────────
   const [ncReason, setNcReason] = useState("");
+  const [orderType, setOrderType] = useState<string | null>(null);
+  const [manualNcOverride, setManualNcOverride] = useState(false);
 
   // ── Split state ───────────────────────────────────────────────────────────
   const [splitCash, setSplitCash] = useState("");
@@ -692,7 +695,13 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
     [subtotal, promoDiscountAmt, manualDiscountPct, manualCash, loyaltyDiscount]
   );
 
-  const finalTotal = isNonChargeable
+  const isNcMode =
+    isNonChargeable ||
+    manualNcOverride ||
+    orderType === "nc" ||
+    orderType === "non-chargeable";
+
+  const finalTotal = isNcMode
     ? 0
     : customTotalOverride !== null
     ? customTotalOverride
@@ -754,6 +763,7 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
         const local = await getLocalOrderByAnyId(loadOrderId);
         if (!isCurrentLoad()) return;
         if (local) {
+          if (local.orderType) setOrderType(local.orderType);
           applyLoadedCustomer(local.customerName, local.customerPhone);
           if (!discountsDirtyRef.current && local.discount !== undefined) {
             if (local.discountType === "percentage") {
@@ -771,12 +781,14 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
         }
         const { data: ko, error: koLookupErr } = await supabase
           .from("kitchen_orders")
-          .select("order_id, customer_name, customer_phone")
+          .select("order_id, order_type, nc_reason, customer_name, customer_phone")
           .eq("id", loadOrderId)
           .maybeSingle();
 
         if (koLookupErr) throw koLookupErr;
         if (!isCurrentLoad()) return;
+        if ((ko as any)?.order_type) setOrderType((ko as any).order_type);
+        if ((ko as any)?.nc_reason) setNcReason((prev) => prev || (ko as any).nc_reason);
         applyLoadedCustomer(ko?.customer_name, (ko as any)?.customer_phone);
 
         const targetOrderId =
@@ -787,12 +799,18 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
         if (targetOrderId) {
           const { data: order } = await supabase
             .from("orders")
-            .select("customer_name, customer_phone, discount_percentage, discount_amount, promotion_code, promotion_name")
+            .select("order_type, nc_reason, customer_name, customer_phone, discount_percentage, discount_amount, promotion_code, promotion_name")
             .eq("id", targetOrderId)
             .maybeSingle();
 
           if (!isCurrentLoad()) return;
           if (order) {
+            if ((order as any).order_type && !(ko as any)?.order_type) {
+              setOrderType((order as any).order_type);
+            }
+            if ((order as any).nc_reason) {
+              setNcReason((prev) => prev || (order as any).nc_reason);
+            }
             applyLoadedCustomer((order as any).customer_name, (order as any).customer_phone);
             // H-8 & H-9: Only hydrate discounts if user hasn't modified them mid-flow,
             // and never apply stored discount_percentage to BOTH appliedPromo and manualDiscountPct.
@@ -887,6 +905,8 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
       );
       setPointsToRedeem(0);
       setNcReason("");
+      setOrderType(null);
+      setManualNcOverride(false);
       setSplitCash("");
       setSplitUpi("");
       setSplitCard("");
@@ -1352,9 +1372,27 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
       const restaurantId = activeRestaurantId;
       const isOffline =
         !isOnline || (typeof navigator !== "undefined" && !navigator.onLine);
-      const finalPaymentMethod = isNonChargeable ? "nc" : paymentMethod;
-      const finalPaymentStatus = isNonChargeable ? "nc"
-        : (paymentMethod === "pay_later" ? "pending" : "paid");
+      const effectiveIsNC = isNcMode || paymentMethod === "nc";
+
+      if (effectiveIsNC && !ncReason.trim()) {
+        toast({
+          title: "Select NC Reason",
+          description: "Please select a reason for this non-chargeable order.",
+          variant: "destructive",
+        });
+        setManualNcOverride(true);
+        setStep("confirm");
+        setIsSaving(false);
+        return;
+      }
+
+      const finalPaymentMethod = effectiveIsNC ? "nc" : paymentMethod;
+      const finalPaymentStatus = effectiveIsNC
+        ? "nc"
+        : paymentMethod === "pay_later"
+        ? "pending"
+        : "paid";
+      const finalTotalAmount = effectiveIsNC ? 0 : finalTotal;
 
       const effectiveDiscountPct = subtotal > 0 && totalDiscount > 0
         ? Math.round((totalDiscount / subtotal) * 100) : 0;
@@ -1365,6 +1403,15 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
       if (appliedPromo) discountParts.push(appliedPromo.name || "Promo");
       if (loyaltyDiscount > 0) discountParts.push(`${pointsToRedeem} pts`);
       const discountNotes = discountParts.join(" + ");
+
+      const finalDiscountAmount = effectiveIsNC ? subtotal : totalDiscount;
+      const finalDiscountPct = effectiveIsNC ? 100 : effectiveDiscountPct;
+      const finalDiscountNotes = effectiveIsNC
+        ? discountNotes
+          ? `Non-Chargeable (100% off) — ${discountNotes}`
+          : "Non-Chargeable (100% off)"
+        : discountNotes || undefined;
+      const trimmedNcReason = ncReason.trim();
 
       // Avoid blocking on Supabase refresh requests while offline; preserve online session lookup
       const user = isOffline
@@ -1389,12 +1436,12 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
       const resultDetails: PaymentSuccessDetails = {
         method: finalPaymentMethod,
         paymentStatus: finalPaymentStatus,
-        total: finalTotal,
+        total: finalTotalAmount,
         subtotal,
-        discountAmount: totalDiscount,
-        discountPercentage: effectiveDiscountPct,
-        discountNotes: discountNotes || undefined,
-        ncReason: isNonChargeable ? ncReason || undefined : undefined,
+        discountAmount: finalDiscountAmount,
+        discountPercentage: finalDiscountPct,
+        discountNotes: finalDiscountNotes,
+        ncReason: effectiveIsNC ? trimmedNcReason || undefined : undefined,
         splitPayments: splitData,
         customerName: customerName.trim() || undefined,
         customerMobile: customerMobile.trim() || undefined,
@@ -1442,6 +1489,10 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
                 items: serializedItems,
                 ...(customerName.trim() && { customer_name: customerName.trim() }),
                 ...(customerMobile && { customer_phone: customerMobile }),
+                ...(effectiveIsNC && {
+                  order_type: "non-chargeable",
+                  nc_reason: trimmedNcReason,
+                }),
               },
             });
           } else {
@@ -1455,6 +1506,10 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
                 items: serializedItems,
                 ...(customerName.trim() && { customer_name: customerName.trim() }),
                 ...(customerMobile && { customer_phone: customerMobile }),
+                ...(effectiveIsNC && {
+                  order_type: "non-chargeable",
+                  nc_reason: trimmedNcReason,
+                }),
               },
             });
           }
@@ -1469,28 +1524,30 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
               }),
               payment_status: finalPaymentStatus,
               payment_method: finalPaymentMethod,
-              status: isNonChargeable ? "nc" : "completed",
-              total: finalTotal,
+              status: effectiveIsNC ? "nc" : "completed",
+              total: finalTotalAmount,
               items: formattedOrderItems,
-              discount_amount: isNonChargeable ? subtotal : totalDiscount,
-              discount_percentage: isNonChargeable ? 100 : effectiveDiscountPct,
-              promotion_code: isNonChargeable
+              discount_amount: finalDiscountAmount,
+              discount_percentage: finalDiscountPct,
+              promotion_code: effectiveIsNC
                 ? null
                 : appliedPromo?.promotion_code || appliedPromo?.code || null,
-              promotion_name: isNonChargeable ? null : appliedPromo?.name || null,
-              ...(discountNotes && {
-                discount_notes: isNonChargeable
-                  ? "Non-Chargeable (100% off)"
-                  : discountNotes,
+              promotion_name: effectiveIsNC ? null : appliedPromo?.name || null,
+              ...(finalDiscountNotes && {
+                discount_notes: finalDiscountNotes,
               }),
-              ...(isNonChargeable && ncReason && { nc_reason: ncReason }),
+              ...(effectiveIsNC && {
+                original_subtotal: subtotal,
+                order_type: "non-chargeable",
+                nc_reason: trimmedNcReason,
+              }),
               ...(splitData && { split_payments: splitData }),
               ...(customerName.trim() && { customer_name: customerName.trim() }),
               ...(customerMobile && { customer_phone: customerMobile }),
             },
           });
 
-          if (!isNonChargeable && restaurantId) {
+          if (!effectiveIsNC && restaurantId) {
             // C-3: stable txnId across retries — keyed on orderId + method + attemptId
             const txnKey = `${orderId}|${finalPaymentMethod}`;
             const stableTxnId =
@@ -1562,18 +1619,19 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
                     orderId: targetOrderId,
                     restaurant_id: restaurantId,
                     source: tableNumber ? `QSR-Table ${tableNumber}` : "QSR-POS",
-                    orderType: isNonChargeable ? "nc" : tableNumber ? "dine_in" : "takeaway",
+                    orderType: effectiveIsNC ? "nc" : tableNumber ? "dine_in" : "takeaway",
                     priority: "normal",
                     createdAt: nowIso,
                   }),
                   id: kitchenTargetId || orderId,
                   orderId: targetOrderId,
+                  orderType: effectiveIsNC ? "nc" : (localExisting?.orderType || (tableNumber ? "dine_in" : "takeaway")),
                   status: "completed" as const,
                   items: serializedItems as any,
-                  total: finalTotal,
+                  total: finalTotalAmount,
                   subtotal,
-                  discount: effectiveDiscountPct || totalDiscount || undefined,
-                  discountType: effectiveDiscountPct ? ("percentage" as const) : totalDiscount ? ("amount" as const) : undefined,
+                  discount: finalDiscountPct || finalDiscountAmount || undefined,
+                  discountType: finalDiscountPct ? ("percentage" as const) : finalDiscountAmount ? ("amount" as const) : undefined,
                   customerName: customerName.trim() || localExisting?.customerName,
                   customerPhone: customerMobile.trim() || localExisting?.customerPhone,
                   attendant: serverName || localExisting?.attendant,
@@ -1657,6 +1715,10 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
                 items: serializedItems,
                 ...(customerName.trim() && { customer_name: customerName.trim() }),
                 ...(customerMobile && { customer_phone: customerMobile }),
+                ...(effectiveIsNC && {
+                  order_type: "non-chargeable",
+                  nc_reason: trimmedNcReason,
+                }),
               }).eq("id", orderId);
               if (koUpdateErr) throw koUpdateErr;
             } else {
@@ -1666,6 +1728,10 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
                 items: serializedItems,
                 ...(customerName.trim() && { customer_name: customerName.trim() }),
                 ...(customerMobile && { customer_phone: customerMobile }),
+                ...(effectiveIsNC && {
+                  order_type: "non-chargeable",
+                  nc_reason: trimmedNcReason,
+                }),
               }).eq("order_id", orderId);
               if (koUpdateErr) throw koUpdateErr;
             }
@@ -1677,16 +1743,20 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
             const { error: orderUpdateErr } = await supabase.from("orders").update({
               payment_status: finalPaymentStatus,
               payment_method: finalPaymentMethod,
-              status: isNonChargeable ? "nc" : "completed",
-              total: finalTotal,
+              status: effectiveIsNC ? "nc" : "completed",
+              total: finalTotalAmount,
               items: formattedOrderItems,
               updated_at: new Date().toISOString(),
-              discount_amount: isNonChargeable ? subtotal : totalDiscount,
-              discount_percentage: isNonChargeable ? 100 : effectiveDiscountPct,
-              promotion_code: isNonChargeable ? null : (appliedPromo?.promotion_code || appliedPromo?.code || null),
-              promotion_name: isNonChargeable ? null : (appliedPromo?.name || null),
-              ...(discountNotes && { discount_notes: isNonChargeable ? "Non-Chargeable (100% off)" : discountNotes }),
-              ...(isNonChargeable && ncReason && { nc_reason: ncReason }),
+              discount_amount: finalDiscountAmount,
+              discount_percentage: finalDiscountPct,
+              promotion_code: effectiveIsNC ? null : (appliedPromo?.promotion_code || appliedPromo?.code || null),
+              promotion_name: effectiveIsNC ? null : (appliedPromo?.name || null),
+              ...(finalDiscountNotes && { discount_notes: finalDiscountNotes }),
+              ...(effectiveIsNC && {
+                original_subtotal: subtotal,
+                order_type: "non-chargeable",
+                nc_reason: trimmedNcReason,
+              }),
               ...(splitData && { split_payments: splitData }),
               ...(customerName.trim() && { customer_name: customerName.trim() }),
               ...(customerMobile && { customer_phone: customerMobile }),
@@ -1700,7 +1770,7 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
           pendingOfflineTxnIdRef.current = null; // C-3: clear on success
 
           // Log transaction
-          if (!isNonChargeable && restaurantId && !settlement.txnInserted) {
+          if (!effectiveIsNC && restaurantId && !settlement.txnInserted) {
             const { error: txnErr } = await supabase.from("pos_transactions").insert({
               id: settlement.txnId,
               restaurant_id: restaurantId,
@@ -1806,7 +1876,7 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
       }
     }
   }, [
-    activeRestaurantId, authUser, isOnline, orderId, linkedOrderId, isNonChargeable,
+    activeRestaurantId, authUser, isOnline, orderId, linkedOrderId, isNcMode,
     customerName, customerMobile, customerRecord, serverName,
     localItems, getItemUnitPrice, onOrderUpdated,
     subtotal, totalDiscount, finalTotal, manualDiscountPct, manualCash,
@@ -1840,8 +1910,16 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
 
   // ── Collect Payment click — moves to payment method selection (no auto-print) ──
   const handleCollectPayment = useCallback(() => {
+    if (isNcMode && !ncReason.trim()) {
+      toast({
+        title: "Select NC Reason",
+        description: "Please select a reason for this non-chargeable order.",
+        variant: "destructive",
+      });
+      return;
+    }
     setStep("method");
-  }, []);
+  }, [isNcMode, ncReason, toast]);
 
   if (!isOpen) return null;
 
@@ -2245,19 +2323,39 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
               </div>
 
               {/* NC reason */}
-              {isNonChargeable && (
-                <div className="rounded-2xl border border-orange-200 dark:border-orange-900 bg-orange-50 dark:bg-orange-950/20 p-4 space-y-2">
-                  <p className="text-xs font-medium text-orange-700 dark:text-orange-400 flex items-center gap-1.5">
-                    <AlertCircle className="h-4 w-4" />
-                    Non-Chargeable Order
-                  </p>
-                  <input
-                    type="text"
-                    value={ncReason}
-                    onChange={(e) => setNcReason(e.target.value)}
-                    placeholder="Enter reason for NC (optional)"
-                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm font-semibold text-slate-800 dark:text-slate-100 outline-none focus:border-orange-400"
-                  />
+              {isNcMode && (
+                <div className="rounded-2xl border border-orange-200 dark:border-orange-900 bg-orange-50 dark:bg-orange-950/20 p-4 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-medium text-orange-700 dark:text-orange-400 flex items-center gap-1.5">
+                      <AlertCircle className="h-4 w-4" />
+                      Non-Chargeable Reason <span className="text-rose-500">*</span>
+                    </p>
+                    {manualNcOverride && !isNonChargeable && (
+                      <button
+                        type="button"
+                        onClick={() => setManualNcOverride(false)}
+                        className="text-[11px] font-semibold text-orange-700 dark:text-orange-300 underline"
+                      >
+                        Cancel NC
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {NC_REASON_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setNcReason(opt.value)}
+                        className={`rounded-xl border px-3 py-2 text-left text-xs font-semibold transition-all ${
+                          ncReason === opt.value
+                            ? "border-orange-500 bg-orange-100 dark:bg-orange-900/40 text-orange-800 dark:text-orange-200"
+                            : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+                        }`}
+                      >
+                        {opt.label.trim()}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -2283,9 +2381,9 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
                 <div className="flex justify-between items-end text-white">
                   <div>
                     <span className="text-xs font-medium uppercase tracking-wider text-slate-400 block">
-                      {isNonChargeable ? "Amount (NC)" : "Net Total (Tap to override)"}
+                      {isNcMode ? "Amount (NC)" : "Net Total (Tap to override)"}
                     </span>
-                    {!isNonChargeable && (
+                    {!isNcMode && (
                       <span className="text-[10px] text-indigo-300 font-medium">
                         Tap amount to type custom price
                       </span>
@@ -2293,7 +2391,7 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
                   </div>
 
                   <div>
-                    {isNonChargeable ? (
+                    {isNcMode ? (
                       <span className="text-2xl font-bold text-emerald-400">{currencySymbol}0.00</span>
                     ) : isEditingTotal ? (
                       <div className="flex items-center gap-1.5">
@@ -2340,7 +2438,7 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
                         <span className="text-3xl font-bold leading-none text-white">
                           {currencySymbol}{finalTotal.toFixed(2)}
                         </span>
-                        {!isNonChargeable && <Pencil className="h-4 w-4 text-indigo-400 opacity-70 group-hover:opacity-100" />}
+                        {!isNcMode && <Pencil className="h-4 w-4 text-indigo-400 opacity-70 group-hover:opacity-100" />}
                       </button>
                     )}
                   </div>
@@ -2453,22 +2551,20 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
                 </button>
               ))}
 
-              {isNonChargeable && (
-                <button
-                  onClick={() => processPayment("nc")}
-                  disabled={isSaving}
-                  className="w-full flex items-center gap-4 px-4 py-3.5 rounded-2xl border border-orange-200 dark:border-orange-900 bg-white dark:bg-slate-900 shadow-sm hover:bg-orange-50 active:scale-[0.99] transition-all disabled:opacity-50"
-                >
-                  <div className="h-11 w-11 rounded-xl bg-orange-500/10 flex items-center justify-center shrink-0">
-                    <X className="h-5 w-5 text-orange-600 dark:text-orange-400" />
-                  </div>
-                  <div className="text-left flex-1">
-                    <p className="text-sm font-medium text-orange-600 dark:text-orange-400">Non-Chargeable</p>
-                    <p className="text-xs font-semibold text-slate-500 mt-0.5">Mark as NC — no payment collected</p>
-                  </div>
-                  <ChevronRight className="h-4 w-4 text-slate-400" />
-                </button>
-              )}
+              <button
+                onClick={() => processPayment("nc")}
+                disabled={isSaving}
+                className="w-full flex items-center gap-4 px-4 py-3.5 rounded-2xl border border-orange-200 dark:border-orange-900 bg-white dark:bg-slate-900 shadow-sm hover:bg-orange-50 active:scale-[0.99] transition-all disabled:opacity-50"
+              >
+                <div className="h-11 w-11 rounded-xl bg-orange-500/10 flex items-center justify-center shrink-0">
+                  <X className="h-5 w-5 text-orange-600 dark:text-orange-400" />
+                </div>
+                <div className="text-left flex-1">
+                  <p className="text-sm font-medium text-orange-600 dark:text-orange-400">Non-Chargeable</p>
+                  <p className="text-xs font-semibold text-slate-500 mt-0.5">Mark as NC — no payment collected</p>
+                </div>
+                <ChevronRight className="h-4 w-4 text-slate-400" />
+              </button>
             </div>
           </>
         )}

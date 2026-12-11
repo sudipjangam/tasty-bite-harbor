@@ -8,7 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { useToast } from '@/hooks/use-toast';
-import { supabase } from '@/integrations/supabase/client';
+import { supabase, SUPABASE_DIRECT_URL } from '@/integrations/supabase/client';
 import { useRestaurantId } from '@/hooks/useRestaurantId';
 import { useAuth } from '@/hooks/useAuth';
 import { useOnlineDelivery } from '@/hooks/useOnlineDelivery';
@@ -317,7 +317,7 @@ export function SystemConfigurationTab() {
           enabled: val.enabled ?? val.is_active ?? false,
           latest_version: val.latest_version || '1.0.0',
           required_version: val.required_version || '1.0.0',
-          download_url: val.download_url || "https://clmsoetktmvhazctlans.supabase.co/storage/v1/object/public/releases/swadeshisolutions.apk"
+          download_url: val.download_url || `${SUPABASE_DIRECT_URL}/storage/v1/object/public/releases/swadeshisolutions.apk`
         });
       }
     } catch (err) {
@@ -333,7 +333,7 @@ export function SystemConfigurationTab() {
         enabled: checked,
         latest_version: appUpdateConfig?.latest_version || currentVersion,
         required_version: appUpdateConfig?.required_version || currentVersion,
-        download_url: appUpdateConfig?.download_url || "https://clmsoetktmvhazctlans.supabase.co/storage/v1/object/public/releases/swadeshisolutions.apk"
+        download_url: appUpdateConfig?.download_url || `${SUPABASE_DIRECT_URL}/storage/v1/object/public/releases/swadeshisolutions.apk`
       };
 
       const { error } = await supabase
@@ -370,7 +370,7 @@ export function SystemConfigurationTab() {
         enabled: true,
         latest_version: currentVersion,
         required_version: currentVersion,
-        download_url: appUpdateConfig?.download_url || "https://clmsoetktmvhazctlans.supabase.co/storage/v1/object/public/releases/swadeshisolutions.apk"
+        download_url: appUpdateConfig?.download_url || `${SUPABASE_DIRECT_URL}/storage/v1/object/public/releases/swadeshisolutions.apk`
       };
 
       const { error } = await supabase

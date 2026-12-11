@@ -46,10 +46,10 @@ export const SyncOrdersButton = () => {
         return;
       }
 
-      // 2. Fetch all orders for today to get discount info, scoped to restaurant
+      // 2. Fetch all orders for today to get discount & NC info, scoped to restaurant
       const { data: existingOrders, error: ordersError } = await supabase
         .from("orders")
-        .select("id, discount_amount")
+        .select("id, discount_amount, order_type, payment_status, status, discount_notes, nc_reason")
         .eq("restaurant_id", restaurantId)
         .gte("created_at", today.toISOString())
         .lt("created_at", tomorrow.toISOString());
@@ -70,12 +70,19 @@ export const SyncOrdersButton = () => {
           return sum + price * qty;
         }, 0);
 
-        // Get existing discount
+        // Get existing order metadata
         const existingOrder = ordersMap.get(ko.order_id);
+        const isNC =
+          existingOrder?.order_type === "non-chargeable" ||
+          existingOrder?.payment_status === "nc" ||
+          existingOrder?.status === "nc" ||
+          ko.order_type === "non-chargeable" ||
+          ko.order_type === "nc";
+
         const discountAmount = Number(existingOrder?.discount_amount) || 0;
 
-        // Calculate Net Total
-        const netTotal = Math.max(0, grossTotal - discountAmount);
+        // Calculate Net Total (NC orders must always remain total: 0)
+        const netTotal = isNC ? 0 : Math.max(0, grossTotal - discountAmount);
 
         // Format items for orders table
         const formattedItems = ko.items.map((item: any) => {
@@ -88,6 +95,17 @@ export const SyncOrdersButton = () => {
           .update({
             total: netTotal,
             items: formattedItems,
+            ...(isNC && {
+              order_type: "non-chargeable",
+              original_subtotal: grossTotal,
+              discount_amount: grossTotal,
+              discount_percentage: 100,
+              discount_notes:
+                existingOrder?.discount_notes || "Non-Chargeable (100% off)",
+              ...((existingOrder?.nc_reason || (ko as any).nc_reason) && {
+                nc_reason: existingOrder?.nc_reason || (ko as any).nc_reason,
+              }),
+            }),
           })
           .eq("id", ko.order_id);
 

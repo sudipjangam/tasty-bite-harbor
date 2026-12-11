@@ -575,6 +575,7 @@ export const QSRPosMain: React.FC = () => {
           linkedOrderId?: string | null,
           cName?: string | null,
           cPhone?: string | null,
+          recalledNcReason?: string | null,
         ) => {
           const mappedItems: QSROrderItem[] = items.map((item, idx) => {
             const menuItem = menuItems.find(
@@ -600,6 +601,9 @@ export const QSRPosMain: React.FC = () => {
           setPendingOrderId(linkedOrderId || null);
           setCustomerName(cName || "");
           setCustomerPhone(cPhone || "");
+          if (recalledNcReason) {
+            setNcReason(recalledNcReason);
+          }
 
           toast({
             title: "Order Recalled",
@@ -675,6 +679,7 @@ export const QSRPosMain: React.FC = () => {
               kitchenOrder.order_id,
               kitchenOrder.customer_name,
               kitchenOrder.customer_phone,
+              (kitchenOrder as any).nc_reason,
             );
           } else {
             refetchTables();
@@ -963,6 +968,18 @@ export const QSRPosMain: React.FC = () => {
 
     if (!restaurantId) return;
 
+    if (orderMode === "nc" && !ncReason.trim()) {
+      toast({
+        variant: "destructive",
+        title: "NC Reason Required",
+        description: "Please select a reason for this non-chargeable order.",
+      });
+      return;
+    }
+
+    const isNCMode = orderMode === "nc";
+    const effectiveOrderTotal = isNCMode ? 0 : total;
+
     setIsLoading(true);
     try {
       // Determine order source/customer name
@@ -1057,6 +1074,7 @@ export const QSRPosMain: React.FC = () => {
               started_at: null,
               completed_at: null,
               bumped_at: null,
+              ...(isNCMode && { nc_reason: ncReason }),
             },
             "update",
           );
@@ -1067,7 +1085,16 @@ export const QSRPosMain: React.FC = () => {
               {
                 id: existingOrderId,
                 items: formattedOrderItems,
-                total,
+                total: effectiveOrderTotal,
+                ...(isNCMode && {
+                  status: "nc",
+                  order_type: "non-chargeable",
+                  nc_reason: ncReason,
+                  original_subtotal: subtotal,
+                  discount_amount: subtotal,
+                  discount_percentage: 100,
+                  discount_notes: "Non-Chargeable (100% off)",
+                }),
               },
               "update",
             );
@@ -1087,7 +1114,12 @@ export const QSRPosMain: React.FC = () => {
             items: finalKitchenItems,
             itemCompletionStatus:
               localExisting?.itemCompletionStatus || activeMatch?.itemCompletionStatus || [],
-            total,
+            total: effectiveOrderTotal,
+            subtotal,
+            ...(isNCMode && {
+              discount: 100,
+              discountType: "percentage",
+            }),
             customerName: finalCustomerName,
             customerPhone: customerPhone || undefined,
             attendant: attendantName,
@@ -1141,7 +1173,12 @@ export const QSRPosMain: React.FC = () => {
               roundNumber: 1,
               items: finalKitchenItems,
               itemCompletionStatus: orderItems.map(() => false),
-              total,
+              total: effectiveOrderTotal,
+              subtotal,
+              ...(isNCMode && {
+                discount: 100,
+                discountType: "percentage",
+              }),
               customerName: finalCustomerName,
               customerPhone: customerPhone || undefined,
               attendant: attendantName,
@@ -1160,14 +1197,22 @@ export const QSRPosMain: React.FC = () => {
                   customer_name: finalCustomerName,
                   customer_phone: customerPhone || null,
                   items: formattedOrderItems,
-                  total,
-                  status: "pending",
+                  total: effectiveOrderTotal,
+                  status: isNCMode ? "nc" : "pending",
                   source: "pos",
                   order_type:
                     orderMode === "nc"
                       ? "non-chargeable"
                       : orderMode.replace("_", "-"),
-                  nc_reason: orderMode === "nc" ? ncReason : null,
+                  nc_reason: isNCMode ? ncReason : null,
+                  ...(isNCMode && {
+                    original_subtotal: subtotal,
+                    discount_amount: subtotal,
+                    discount_percentage: 100,
+                    discount_notes: "Non-Chargeable (100% off)",
+                    payment_status: "nc",
+                    payment_method: "nc",
+                  }),
                   attendant: attendantName,
                   created_at: nowIso,
                   updated_at: nowIso,
@@ -1184,6 +1229,7 @@ export const QSRPosMain: React.FC = () => {
                   status: "new",
                   items: finalKitchenItems,
                   order_type: orderTypeMap[orderMode],
+                  ...(isNCMode && { nc_reason: ncReason }),
                   customer_name: finalCustomerName,
                   customer_phone: customerPhone || null,
                   server_name: attendantName,
@@ -1317,6 +1363,7 @@ export const QSRPosMain: React.FC = () => {
             started_at: null, // Reset preparation status
             completed_at: null,
             bumped_at: null,
+            ...(isNCMode && { nc_reason: ncReason }),
           })
           .eq("id", recalledKitchenOrderId);
 
@@ -1330,7 +1377,15 @@ export const QSRPosMain: React.FC = () => {
               items: orderItems.map((item) =>
                 formatOrderItemString(item.quantity, item.name, item.price, item.notes)
               ),
-              total: total
+              total: effectiveOrderTotal,
+              ...(isNCMode && {
+                order_type: "non-chargeable",
+                nc_reason: ncReason,
+                original_subtotal: subtotal,
+                discount_amount: subtotal,
+                discount_percentage: 100,
+                discount_notes: "Non-Chargeable (100% off)",
+              }),
             })
             .eq("id", existingOrderId);
             
@@ -1377,6 +1432,7 @@ export const QSRPosMain: React.FC = () => {
             status: "new",
             items: finalKitchenItems,
             order_type: orderTypeMap[orderMode],
+            ...(isNCMode && { nc_reason: ncReason }),
             customer_name: finalCustomerName, // Use actual customer name
             customer_phone: customerPhone || null, // Add phone
             server_name: attendantName,
@@ -1399,14 +1455,22 @@ export const QSRPosMain: React.FC = () => {
             items: orderItems.map((item) =>
               formatOrderItemString(item.quantity, item.name, item.price, item.notes)
             ),
-            total: total,
-            status: "pending",
+            total: effectiveOrderTotal,
+            status: isNCMode ? "nc" : "pending",
             source: "pos",
             order_type:
               orderMode === "nc"
                 ? "non-chargeable"
                 : orderMode.replace("_", "-"),
             nc_reason: orderMode === "nc" ? ncReason : null, // Store NC reason
+            ...(isNCMode && {
+              original_subtotal: subtotal,
+              discount_amount: subtotal,
+              discount_percentage: 100,
+              discount_notes: "Non-Chargeable (100% off)",
+              payment_status: "nc",
+              payment_method: "nc",
+            }),
             attendant: attendantName,
           })
           .select()
@@ -1511,6 +1575,17 @@ export const QSRPosMain: React.FC = () => {
   const handleHoldOrder = useCallback(async () => {
     if (orderItems.length === 0 || !restaurantId) return;
 
+    if (orderMode === "nc" && !ncReason.trim()) {
+      toast({
+        variant: "destructive",
+        title: "NC Reason Required",
+        description: "Please select a reason for this non-chargeable order.",
+      });
+      return;
+    }
+
+    const isNCMode = orderMode === "nc";
+
     setIsLoading(true);
     try {
       // Determine order source/customer name
@@ -1539,10 +1614,11 @@ export const QSRPosMain: React.FC = () => {
         notes: item.notes ? [item.notes] : [],
       }));
 
-      const total = orderItems.reduce(
+      const rawHoldTotal = orderItems.reduce(
         (sum, item) => sum + item.price * item.quantity,
         0,
       );
+      const total = isNCMode ? 0 : rawHoldTotal;
 
       const offline = isOfflineNow();
       // H-2: also queue-write when a pending insert exists for a recalled order
@@ -1588,6 +1664,7 @@ export const QSRPosMain: React.FC = () => {
               status: "held",
               source: `QSR-${orderSource}`,
               round_number: preservedRound,
+              ...(isNCMode && { nc_reason: ncReason }),
             },
             "update",
           );
@@ -1603,6 +1680,14 @@ export const QSRPosMain: React.FC = () => {
               items: formattedItems,
               total,
               status: "held",
+              ...(isNCMode && {
+                order_type: "non-chargeable",
+                nc_reason: ncReason,
+                original_subtotal: rawHoldTotal,
+                discount_amount: rawHoldTotal,
+                discount_percentage: 100,
+                discount_notes: "Non-Chargeable (100% off)",
+              }),
             },
             "update",
           );
@@ -1685,6 +1770,14 @@ export const QSRPosMain: React.FC = () => {
                       ? "non-chargeable"
                       : orderMode.replace("_", "-"),
                   nc_reason: orderMode === "nc" ? ncReason : null,
+                  ...(isNCMode && {
+                    original_subtotal: rawHoldTotal,
+                    discount_amount: rawHoldTotal,
+                    discount_percentage: 100,
+                    discount_notes: "Non-Chargeable (100% off)",
+                    payment_status: "nc",
+                    payment_method: "nc",
+                  }),
                   attendant: attendantName,
                   created_at: nowIso,
                   updated_at: nowIso,
@@ -1702,6 +1795,7 @@ export const QSRPosMain: React.FC = () => {
                   items: kitchenItems,
                   server_name: attendantName,
                   order_type: orderMode,
+                  ...(isNCMode && { nc_reason: ncReason }),
                   customer_name: finalCustomerName,
                   customer_phone: customerPhone || null,
                   created_at: nowIso,
@@ -1740,6 +1834,7 @@ export const QSRPosMain: React.FC = () => {
             items: kitchenItems,
             status: "held",
             source: `QSR-${orderSource}`,
+            ...(isNCMode && { nc_reason: ncReason }),
           })
           .eq("id", recalledKitchenOrderId);
       } else {
@@ -1761,6 +1856,14 @@ export const QSRPosMain: React.FC = () => {
                 ? "non-chargeable"
                 : orderMode.replace("_", "-"),
             nc_reason: orderMode === "nc" ? ncReason : null, // Store NC reason
+            ...(isNCMode && {
+              original_subtotal: rawHoldTotal,
+              discount_amount: rawHoldTotal,
+              discount_percentage: 100,
+              discount_notes: "Non-Chargeable (100% off)",
+              payment_status: "nc",
+              payment_method: "nc",
+            }),
             attendant: attendantName,
           })
           .select()
@@ -1779,6 +1882,7 @@ export const QSRPosMain: React.FC = () => {
             server_name: attendantName,
             order_id: createdOrder?.id, // Link to orders record
             order_type: orderMode, // Save order type for recall
+            ...(isNCMode && { nc_reason: ncReason }),
           });
 
         if (kitchenError) throw kitchenError;
@@ -1830,14 +1934,47 @@ export const QSRPosMain: React.FC = () => {
   // Recall order from active orders drawer
   const handleRecallOrder = useCallback(
     (order: ActiveKitchenOrder) => {
-      tableSelectReqRef.current += 1;
+      const recallReqId = ++tableSelectReqRef.current;
       // Restore customer details from recalled order if available
       setCustomerName((order as any).customer_name || order.customerName || "");
       setCustomerPhone((order as any).customer_phone || order.customerPhone || "");
-      setNcReason("");
+      const initialNcReason = (order as any).ncReason || (order as any).nc_reason || "";
+      setNcReason(initialNcReason);
       setPendingKitchenOrderId(null);
       setPendingOrderId(order.orderId || null);
       setPaymentOrderItems([]);
+
+      if (
+        (order.orderType === "nc" || (order.orderType as string) === "non-chargeable") &&
+        !initialNcReason &&
+        !isOfflineNow()
+      ) {
+        (async () => {
+          try {
+            if (order.orderId) {
+              const { data: ordData } = await supabase
+                .from("orders")
+                .select("nc_reason")
+                .eq("id", order.orderId)
+                .maybeSingle();
+              if (tableSelectReqRef.current === recallReqId && ordData?.nc_reason) {
+                setNcReason(ordData.nc_reason);
+                return;
+              }
+            }
+            const { data: koData } = await supabase
+              .from("kitchen_orders")
+              .select("nc_reason")
+              .eq("id", order.id)
+              .maybeSingle();
+            if (tableSelectReqRef.current === recallReqId && koData?.nc_reason) {
+              setNcReason(koData.nc_reason);
+            }
+          } catch {
+            // ignore async NC reason lookup failure
+          }
+        })();
+      }
 
       const mappedItems: QSROrderItem[] = order.items.map((item, idx) => {
         const menuItem = menuItems.find(
@@ -1906,7 +2043,12 @@ export const QSRPosMain: React.FC = () => {
         pendingOrderId,
         pendingKitchenOrderId,
         paymentOrderItems,
+        ncReason,
       } as any;
+      const drawerNcReason = (order as any).ncReason || (order as any).nc_reason || "";
+      if (drawerNcReason) {
+        setNcReason(drawerNcReason);
+      }
       // Map order items for payment
       const mappedItems: QSROrderItem[] = order.items.map((item, idx) => {
         const menuItem = menuItems.find(
@@ -1971,6 +2113,7 @@ export const QSRPosMain: React.FC = () => {
       setPendingOrderId(snap.pendingOrderId);
       setPendingKitchenOrderId(snap.pendingKitchenOrderId ?? null);
       setPaymentOrderItems(snap.paymentOrderItems ?? []);
+      setNcReason(snap.ncReason ?? "");
     }
   }, []);
 
@@ -2128,11 +2271,16 @@ export const QSRPosMain: React.FC = () => {
           );
 
           const discountAmt = isNC
-            ? rawSubtotal
+            ? (paymentDetails?.discountAmount && paymentDetails.discountAmount > 0
+                ? paymentDetails.discountAmount
+                : rawSubtotal)
             : paymentDetails?.discountAmount || 0;
           const discountPct = isNC
             ? 100
             : paymentDetails?.discountPercentage || 0;
+          const effectiveDiscountNotes = isNC
+            ? paymentDetails?.discountNotes || "Non-Chargeable (100% off)"
+            : paymentDetails?.discountNotes;
 
           const fingerprint = `${restaurantId}|${isNC ? 0 : orderTotal}|${finalMethod}|${orderItemsFormatted.join(",")}`;
           const reused =
@@ -2177,8 +2325,9 @@ export const QSRPosMain: React.FC = () => {
                 }),
               discount_amount: discountAmt,
               discount_percentage: discountPct,
-              ...(paymentDetails?.discountNotes && {
-                discount_notes: paymentDetails.discountNotes,
+              ...(isNC && { original_subtotal: rawSubtotal }),
+              ...(effectiveDiscountNotes && {
+                discount_notes: effectiveDiscountNotes,
               }),
               attendant: attendantName,
               created_at: nowIso,
@@ -2196,7 +2345,8 @@ export const QSRPosMain: React.FC = () => {
               source: `QSR-${orderSource}`,
               status: "completed",
               items: kitchenItems,
-              order_type: currentMode === "nc" ? "takeaway" : currentMode,
+              order_type: isNC ? "non-chargeable" : currentMode,
+              nc_reason: isNC ? effectiveNcReason : null,
               customer_name: paymentCustomerName,
               customer_phone: finalCustomerPhone,
               server_name: attendantName,
@@ -2381,12 +2531,31 @@ export const QSRPosMain: React.FC = () => {
             : checkoutSource === "drawer"
             ? paymentOrderItems
             : (orderItems.length > 0 ? orderItems : paymentOrderItems);
+          const rawSubtotal = activeItems.reduce(
+            (sum, item) =>
+              sum +
+              ((item as any).calculatedPrice ?? (item as any).customPrice ?? item.price) *
+                item.quantity,
+            0,
+          );
+          const effectiveSubtotal =
+            paymentDetails?.subtotal && paymentDetails.subtotal > 0
+              ? paymentDetails.subtotal
+              : rawSubtotal;
           const orderTotal = paymentDetails?.total !== undefined
             ? paymentDetails.total
-            : activeItems.reduce(
-                (sum, item) => sum + ((item as any).calculatedPrice ?? (item as any).customPrice ?? item.price) * item.quantity, 0
-              );
-          const isNC = currentMode === "nc";
+            : rawSubtotal;
+          const isNC = currentMode === "nc" || finalMethod === "nc";
+          const effectiveNcReason = paymentDetails?.ncReason || ncReason || null;
+          const discountAmt = isNC
+            ? (paymentDetails?.discountAmount && paymentDetails.discountAmount > 0
+                ? paymentDetails.discountAmount
+                : effectiveSubtotal)
+            : paymentDetails?.discountAmount || 0;
+          const discountPct = isNC ? 100 : paymentDetails?.discountPercentage || 0;
+          const effectiveDiscountNotes = isNC
+            ? paymentDetails?.discountNotes || "Non-Chargeable (100% off)"
+            : paymentDetails?.discountNotes;
 
           const kitchenItems = activeItems.map((item) => ({
             name: item.name,
@@ -2413,6 +2582,10 @@ export const QSRPosMain: React.FC = () => {
                 items: kitchenItems,
                 bumped_at: new Date().toISOString(),
                 status: "completed",
+                ...(isNC && {
+                  order_type: "non-chargeable",
+                  nc_reason: effectiveNcReason,
+                }),
                 ...(finalCustomerName && { customer_name: finalCustomerName }),
                 ...(finalCustomerPhone && { customer_phone: finalCustomerPhone }),
               })
@@ -2435,6 +2608,19 @@ export const QSRPosMain: React.FC = () => {
                   payment_method: finalMethod,
                   customer_name: finalCustomerName,
                   customer_phone: finalCustomerPhone,
+                  ...(isNC && {
+                    order_type: "non-chargeable",
+                    nc_reason: effectiveNcReason,
+                    original_subtotal: effectiveSubtotal,
+                    discount_amount: discountAmt,
+                    discount_percentage: 100,
+                    discount_notes: effectiveDiscountNotes,
+                  }),
+                  ...(!isNC && discountAmt > 0 && {
+                    discount_amount: discountAmt,
+                    discount_percentage: discountPct,
+                    ...(effectiveDiscountNotes && { discount_notes: effectiveDiscountNotes }),
+                  }),
                   ...(splitPayments && splitPayments.length > 0 && { split_payments: splitPayments }),
                   updated_at: new Date().toISOString(),
                 })
@@ -2451,7 +2637,13 @@ export const QSRPosMain: React.FC = () => {
                   status: isNC ? "nc" : "completed",
                   total: isNC ? 0 : orderTotal,
                   order_type: isNC ? "non-chargeable" : currentMode.replace("_", "-"),
-                  nc_reason: isNC ? ncReason || null : null,
+                  nc_reason: isNC ? effectiveNcReason : null,
+                  ...(isNC && {
+                    original_subtotal: effectiveSubtotal,
+                  }),
+                  ...(discountAmt > 0 && { discount_amount: discountAmt }),
+                  ...(discountPct > 0 && { discount_percentage: discountPct }),
+                  ...(effectiveDiscountNotes && { discount_notes: effectiveDiscountNotes }),
                   source: "pos",
                   payment_status: finalPaymentStatus,
                   payment_method: finalMethod,
@@ -2487,6 +2679,10 @@ export const QSRPosMain: React.FC = () => {
                 items: kitchenItems,
                 bumped_at: nowIso,
                 status: "completed",
+                ...(isNC && {
+                  order_type: "non-chargeable",
+                  nc_reason: effectiveNcReason,
+                }),
                 ...(finalCustomerName && { customer_name: finalCustomerName }),
                 ...(finalCustomerPhone && { customer_phone: finalCustomerPhone }),
               },
@@ -2506,6 +2702,19 @@ export const QSRPosMain: React.FC = () => {
                 payment_method: finalMethod,
                 customer_name: finalCustomerName,
                 customer_phone: finalCustomerPhone,
+                ...(isNC && {
+                  order_type: "non-chargeable",
+                  nc_reason: effectiveNcReason,
+                  original_subtotal: effectiveSubtotal,
+                  discount_amount: discountAmt,
+                  discount_percentage: 100,
+                  discount_notes: effectiveDiscountNotes,
+                }),
+                ...(!isNC && discountAmt > 0 && {
+                  discount_amount: discountAmt,
+                  discount_percentage: discountPct,
+                  ...(effectiveDiscountNotes && { discount_notes: effectiveDiscountNotes }),
+                }),
                 ...(splitPayments && splitPayments.length > 0 && { split_payments: splitPayments }),
                 updated_at: nowIso,
               },
@@ -2518,15 +2727,23 @@ export const QSRPosMain: React.FC = () => {
                   orderId: fallbackOrderId,
                   restaurant_id: restaurantId,
                   source: currentTable ? `QSR-${tableLabel(currentTable.name)}` : "QSR-POS",
-                  orderType: currentMode,
+                  orderType: isNC ? "nc" : currentMode,
                   priority: "normal",
                   createdAt: nowIso,
                 }),
                 id: effectiveKitchenOrderId,
                 orderId: fallbackOrderId,
+                orderType: isNC ? "nc" : currentMode,
                 status: "completed",
                 items: kitchenItems,
                 total: isNC ? 0 : orderTotal,
+                subtotal: effectiveSubtotal,
+                ...(discountPct || discountAmt
+                  ? {
+                      discount: discountPct || discountAmt,
+                      discountType: discountPct ? "percentage" : "amount",
+                    }
+                  : {}),
                 customerName: finalCustomerName,
                 customerPhone: finalCustomerPhone || undefined,
                 paymentMethod: finalMethod,
@@ -2570,13 +2787,29 @@ export const QSRPosMain: React.FC = () => {
               ? "Delivery Customer"
               : "Walk-in Customer");
 
+          const rawSubtotal = activeItems.reduce(
+            (sum, item) =>
+              sum + ((item as any).calculatedPrice ?? (item as any).customPrice ?? item.price) * item.quantity,
+            0,
+          );
+          const effectiveSubtotal =
+            paymentDetails?.subtotal && paymentDetails.subtotal > 0
+              ? paymentDetails.subtotal
+              : rawSubtotal;
           const orderTotal = paymentDetails?.total !== undefined
             ? paymentDetails.total
-            : activeItems.reduce(
-                (sum, item) => sum + ((item as any).calculatedPrice ?? (item as any).customPrice ?? item.price) * item.quantity,
-                0,
-              );
-          const isNC = currentMode === "nc";
+            : rawSubtotal;
+          const isNC = currentMode === "nc" || finalMethod === "nc";
+          const effectiveNcReason = paymentDetails?.ncReason || ncReason || null;
+          const discountAmt = isNC
+            ? (paymentDetails?.discountAmount && paymentDetails.discountAmount > 0
+                ? paymentDetails.discountAmount
+                : effectiveSubtotal)
+            : paymentDetails?.discountAmount || 0;
+          const discountPct = isNC ? 100 : paymentDetails?.discountPercentage || 0;
+          const effectiveDiscountNotes = isNC
+            ? paymentDetails?.discountNotes || "Non-Chargeable (100% off)"
+            : paymentDetails?.discountNotes;
 
           const kitchenItems = activeItems.map((item) => ({
             name: item.name,
@@ -2621,7 +2854,8 @@ export const QSRPosMain: React.FC = () => {
                   source: `QSR-${orderSource}`,
                   status: "completed",
                   items: kitchenItems,
-                  order_type: currentMode === "nc" ? "takeaway" : currentMode,
+                  order_type: isNC ? "non-chargeable" : currentMode,
+                  nc_reason: isNC ? effectiveNcReason : null,
                   customer_name: paymentCustomerName,
                   server_name: attendantName,
                   priority: "normal",
@@ -2642,16 +2876,18 @@ export const QSRPosMain: React.FC = () => {
                   restaurant_id: restaurantId,
                   customer_name: paymentCustomerName,
                   items: orderItemsFormatted,
-                  status: "completed",
+                  status: isNC ? "nc" : "completed",
                   total: isNC ? 0 : orderTotal,
                   order_type: isNC ? "non-chargeable" : currentMode,
-                  nc_reason: isNC ? ncReason || null : null,
+                  nc_reason: isNC ? effectiveNcReason : null,
+                  ...(isNC && { original_subtotal: effectiveSubtotal }),
                   source: "pos",
                   payment_status: finalPaymentStatus,
                   payment_method: finalMethod,
                   ...(splitPayments && splitPayments.length > 0 && { split_payments: splitPayments }),
-                  discount_amount: isNC ? orderTotal : 0,
-                  discount_percentage: isNC ? 100 : 0,
+                  discount_amount: discountAmt,
+                  discount_percentage: discountPct,
+                  ...(effectiveDiscountNotes && { discount_notes: effectiveDiscountNotes }),
                   attendant: attendantName,
                 })
                 .select()
@@ -3209,6 +3445,8 @@ export const QSRPosMain: React.FC = () => {
             customerPhone={customerPhone}
             onCustomerPhoneChange={handleCustomerPhoneChange}
             isLookingUpCustomer={isLookingUpCustomer}
+            ncReason={ncReason}
+            onNcReasonChange={setNcReason}
           />
         </div>
 

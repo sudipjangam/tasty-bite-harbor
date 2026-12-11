@@ -48,6 +48,7 @@ import {
 import { thermalPrinterService } from "@/services/thermalPrinterService";
 import { nativePrinterBridge } from "@/services/nativePrinterBridge";
 import { resolveInvoiceTemplate } from "@/utils/resolveInvoiceTemplate";
+import { NC_REASON_OPTIONS, NC_REASON_LABELS } from "@/constants/ncReasons";
 
 interface QSPaymentSheetProps {
   isOpen: boolean;
@@ -199,6 +200,9 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
   const [splitCash, setSplitCash] = useState("");
   const [splitUpi, setSplitUpi] = useState("");
   const [splitCard, setSplitCard] = useState("");
+  // NC reason inline selector state (replaces raw window.prompt)
+  const [showNcReasonUI, setShowNcReasonUI] = useState(false);
+  const [selectedNcReason, setSelectedNcReason] = useState("");
   const { symbol: currencySymbol } = useCurrencyContext();
   const { restaurantId, restaurantName: hookRestaurantName } = useRestaurantId();
   const { isOnline } = useNetworkStatus();
@@ -279,6 +283,9 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
       pendingOfflineIdsRef.current = null;
       pendingSplitLinkRef.current = null;
       pendingOnlineLinkRef.current = null;
+      setShowNcReasonUI(false);
+      setSelectedNcReason("");
+      setShowSplitUI(false);
     }
   }, [isOpen]);
 
@@ -745,6 +752,8 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
     setSplitCash("");
     setSplitUpi("");
     setSplitCard("");
+    setShowNcReasonUI(false);
+    setSelectedNcReason("");
     onSuccess(typeof savedOrderNum === "number" ? savedOrderNum : undefined);
     onClose();
   };
@@ -785,8 +794,11 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
     const formattedItems = items.map((item) =>
       formatOrderItemString(item.quantity, item.name, item.price, item.notes),
     );
-    const totalDiscountAmount =
+    const grossSubtotal =
+      itemsSubtotal > 0 ? itemsSubtotal : existingOrder?.total || 0;
+    const manualAndPromoDiscount =
       discountValue + couponDiscountAmount + (loyaltyDiscountAmount || 0);
+    const totalDiscountAmount = isNC ? grossSubtotal : manualAndPromoDiscount;
     const discountNotesParts: string[] = [];
     if (discountPercentage > 0) {
       discountNotesParts.push(
@@ -803,11 +815,17 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
         `${loyaltyPointsUsed} pts redeemed (${currencySymbol}${loyaltyDiscountAmount.toFixed(2)})`,
       );
     }
-    const discountNotes = discountNotesParts.join(" + ");
-    const effectiveDiscountPct =
-      itemsSubtotal > 0 && totalDiscountAmount > 0
-        ? Math.round((totalDiscountAmount / itemsSubtotal) * 100)
-        : 0;
+    const baseDiscountNotes = discountNotesParts.join(" + ");
+    const discountNotes = isNC
+      ? baseDiscountNotes
+        ? `Non-Chargeable (100% off) — ${baseDiscountNotes}`
+        : "Non-Chargeable (100% off)"
+      : baseDiscountNotes;
+    const effectiveDiscountPct = isNC
+      ? 100
+      : itemsSubtotal > 0 && totalDiscountAmount > 0
+      ? Math.round((totalDiscountAmount / itemsSubtotal) * 100)
+      : 0;
 
     let resolvedOrderNumberForPrint: number | string | null = null;
 
@@ -852,11 +870,37 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
           items: formattedItems,
           total: orderTotal,
           status: "preparing",
+          ...(isNC && {
+            order_type: "non-chargeable",
+            nc_reason: ncReason || null,
+            original_subtotal: grossSubtotal,
+            discount_amount: grossSubtotal,
+            discount_percentage: 100,
+            discount_notes: discountNotes,
+          }),
+          ...(!isNC && totalDiscountAmount > 0 && {
+            discount_amount: totalDiscountAmount,
+            discount_percentage: effectiveDiscountPct,
+            ...(discountNotes && { discount_notes: discountNotes }),
+          }),
           item_completion_status: preciseCompletionStatus,
           updated_at: nowIso,
         },
         "update",
       );
+
+      if (isNC) {
+        await enqueueWrite(
+          "kitchen_order",
+          {
+            _updateByOrderId: existingOrder.id,
+            order_type: "non-chargeable",
+            nc_reason: ncReason || null,
+            updated_at: nowIso,
+          },
+          "update",
+        );
+      }
 
       if (isEditMode && editingOrderItems.length > 0) {
         const originalMap = new Map<string, number>();
@@ -940,24 +984,26 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
       );
 
       const txnAmount = isNC ? 0 : additionalDue;
-      await enqueueWrite(
-        "pos_transaction",
-        {
-          restaurant_id: restaurantId,
-          order_id: existingOrder.id,
-          amount: txnAmount,
-          payment_method: finalMethod,
-          ...(splitPaymentsData && { split_payments: splitPaymentsData }),
-          status: txnStatus,
-          customer_name: finalCustomerName,
-          customer_phone: customerPhone || null,
-          staff_id: user?.id || null,
-          discount_amount: 0,
-          created_at: nowIso,
-          updated_at: nowIso,
-        },
-        "insert",
-      );
+      if (!isNC) {
+        await enqueueWrite(
+          "pos_transaction",
+          {
+            restaurant_id: restaurantId,
+            order_id: existingOrder.id,
+            amount: txnAmount,
+            payment_method: finalMethod,
+            ...(splitPaymentsData && { split_payments: splitPaymentsData }),
+            status: txnStatus,
+            customer_name: finalCustomerName,
+            customer_phone: customerPhone || null,
+            staff_id: user?.id || null,
+            discount_amount: 0,
+            created_at: nowIso,
+            updated_at: nowIso,
+          },
+          "insert",
+        );
+      }
 
       if (
         loyaltyPointsUsed > 0 &&
@@ -1002,8 +1048,13 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
         formattedItems,
         itemCompletionStatus: preciseCompletionStatus,
         total: orderTotal,
-        subtotal: itemsSubtotal,
+        subtotal: grossSubtotal,
         paidAmount: nextPaidTotal,
+        ...(isNC && {
+          orderType: "nc",
+          discount: 100,
+          discountType: "percentage",
+        }),
         customerName: finalCustomerName,
         customerPhone: customerPhone || undefined,
         attendant: attendantName,
@@ -1056,6 +1107,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
             attendant: attendantName,
             order_number: nextToken,
             item_completion_status: initialCompletion,
+            ...(isNC && { original_subtotal: grossSubtotal }),
             ...(totalDiscountAmount > 0 && {
               discount_amount: totalDiscountAmount,
             }),
@@ -1090,25 +1142,29 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
             updated_at: nowIso,
           },
         },
-        {
-          type: "pos_transaction",
-          operation: "insert",
-          payload: {
-            restaurant_id: restaurantId,
-            order_id: offlineOrderId,
-            kitchen_order_id: offlineKitchenOrderId,
-            amount: orderTotal,
-            payment_method: finalMethod,
-            ...(splitPaymentsData && { split_payments: splitPaymentsData }),
-            status: txnStatus,
-            customer_name: finalCustomerName || null,
-            customer_phone: customerPhone || null,
-            staff_id: user?.id || null,
-            discount_amount: totalDiscountAmount,
-            created_at: nowIso,
-            updated_at: nowIso,
-          },
-        },
+        ...(!isNC
+          ? [
+              {
+                type: "pos_transaction" as const,
+                operation: "insert" as const,
+                payload: {
+                  restaurant_id: restaurantId,
+                  order_id: offlineOrderId,
+                  kitchen_order_id: offlineKitchenOrderId,
+                  amount: orderTotal,
+                  payment_method: finalMethod,
+                  ...(splitPaymentsData && { split_payments: splitPaymentsData }),
+                  status: txnStatus,
+                  customer_name: finalCustomerName || null,
+                  customer_phone: customerPhone || null,
+                  staff_id: user?.id || null,
+                  discount_amount: totalDiscountAmount,
+                  created_at: nowIso,
+                  updated_at: nowIso,
+                },
+              },
+            ]
+          : []),
       ];
 
       if (
@@ -1146,7 +1202,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
           formattedItems,
           itemCompletionStatus: initialCompletion,
           total: orderTotal,
-          subtotal: itemsSubtotal,
+          subtotal: grossSubtotal,
           paidAmount: finalPaymentStatus === "paid" ? orderTotal : 0,
           discount: effectiveDiscountPct || totalDiscountAmount || undefined,
           discountType: effectiveDiscountPct
@@ -1198,17 +1254,18 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
     });
   };
 
-  const handlePay = async (method: string) => {
+  const handlePay = async (method: string, explicitNcReason?: string) => {
     // ✅ Prevent double-click: if already processing, bail out
     if (status === "processing") return;
 
-    // For NC, prompt for reason first
-    let ncReason: string | null = null;
+    // For NC, show inline structured reason selector instead of raw window.prompt
+    let ncReason: string | null = explicitNcReason?.trim() || null;
     if (method === "nc") {
-      ncReason = window.prompt(
-        "Reason for Non-Chargeable order (e.g., Owner treat, staff meal, tasting):",
-      );
-      if (!ncReason) return; // cancelled
+      if (!ncReason) {
+        setShowNcReasonUI(true);
+        return;
+      }
+      setShowNcReasonUI(false);
     }
 
     // For Pay Later, require customer name
@@ -1257,6 +1314,43 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
 
       const isNC = method === "nc";
       const orderTotal = isNC ? 0 : subtotal;
+      const grossSubtotal =
+        itemsSubtotal > 0 ? itemsSubtotal : existingOrder?.total || 0;
+      const manualAndPromoDiscount =
+        discountValue + couponDiscountAmount + (loyaltyDiscountAmount || 0);
+      const totalDiscountAmount = isNC ? grossSubtotal : manualAndPromoDiscount;
+
+      const discountNotesParts: string[] = [];
+      if (discountPercentage > 0) {
+        discountNotesParts.push(
+          `${discountPercentage}% off (${currencySymbol}${discountValue.toFixed(2)})`,
+        );
+      } else if (discountValue > 0) {
+        discountNotesParts.push(
+          `Manual discount ${currencySymbol}${discountValue.toFixed(2)}`,
+        );
+      }
+      if (couponDiscountAmount > 0) {
+        discountNotesParts.push(
+          `Coupon (${currencySymbol}${couponDiscountAmount.toFixed(2)})`,
+        );
+      }
+      if (loyaltyDiscountAmount > 0) {
+        discountNotesParts.push(
+          `${loyaltyPointsUsed} pts redeemed (${currencySymbol}${loyaltyDiscountAmount.toFixed(2)})`,
+        );
+      }
+      const baseDiscountNotes = discountNotesParts.join(" + ");
+      const discountNotes = isNC
+        ? baseDiscountNotes
+          ? `Non-Chargeable (100% off) — ${baseDiscountNotes}`
+          : "Non-Chargeable (100% off)"
+        : baseDiscountNotes;
+      const effectiveDiscountPct = isNC
+        ? 100
+        : itemsSubtotal > 0 && totalDiscountAmount > 0
+        ? Math.round((totalDiscountAmount / itemsSubtotal) * 100)
+        : 0;
 
       const attendantName = user
         ? `${user.first_name || ""} ${user.last_name || ""}`.trim() ||
@@ -1316,6 +1410,20 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
               : alreadyPaid > 0 && additionalDue === 0
               ? "paid"
               : "pending",
+            ...(isNC && {
+              payment_method: "nc",
+              order_type: "non-chargeable",
+              nc_reason: ncReason,
+              original_subtotal: grossSubtotal,
+              discount_amount: grossSubtotal,
+              discount_percentage: 100,
+              discount_notes: discountNotes,
+            }),
+            ...(!isNC && totalDiscountAmount > 0 && {
+              discount_amount: totalDiscountAmount,
+              discount_percentage: effectiveDiscountPct,
+              ...(discountNotes && { discount_notes: discountNotes }),
+            }),
             items: formattedItems,
             total: orderTotal,
             status: "preparing",
@@ -1324,6 +1432,16 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
           .eq("id", existingOrder.id);
 
         if (updateError) throw updateError;
+
+        if (isNC) {
+          await supabase
+            .from("kitchen_orders")
+            .update({
+              order_type: "non-chargeable",
+              nc_reason: ncReason,
+            })
+            .eq("order_id", existingOrder.id);
+        }
 
         // 2. Kitchen diff: send only NEW items (not in original order) to kitchen
         if (isEditMode && editingOrderItems.length > 0) {
@@ -1528,26 +1646,6 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
           };
         }
 
-        const totalDiscountAmount = discountValue + couponDiscountAmount + (loyaltyDiscountAmount || 0);
-
-        // Build discount notes for owner visibility (M-25/M-26: dynamic currencySymbol)
-        const discountNotesParts: string[] = [];
-        if (discountPercentage > 0) {
-          discountNotesParts.push(`${discountPercentage}% off (${currencySymbol}${discountValue.toFixed(2)})`);
-        } else if (discountValue > 0) {
-          discountNotesParts.push(`Manual discount ${currencySymbol}${discountValue.toFixed(2)}`);
-        }
-        if (couponDiscountAmount > 0) {
-          discountNotesParts.push(`Coupon (${currencySymbol}${couponDiscountAmount.toFixed(2)})`);
-        }
-        if (loyaltyDiscountAmount > 0) {
-          discountNotesParts.push(`${loyaltyPointsUsed} pts redeemed (${currencySymbol}${loyaltyDiscountAmount.toFixed(2)})`);
-        }
-        const discountNotes = discountNotesParts.join(' + ');
-        const effectiveDiscountPct = itemsSubtotal > 0 && totalDiscountAmount > 0
-          ? Math.round((totalDiscountAmount / itemsSubtotal) * 100)
-          : 0;
-
         // 2. Create order record with token and completion tracking
         const { data: createdOrder, error: orderError } = await supabase
           .from("orders")
@@ -1564,6 +1662,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
             attendant: attendantName,
             order_number: nextOrderNumber,
             item_completion_status: initialCompletionStatus,
+            ...(isNC && { original_subtotal: grossSubtotal }),
             ...(totalDiscountAmount > 0 && { discount_amount: totalDiscountAmount }),
             ...(effectiveDiscountPct > 0 && {
               discount_percentage: effectiveDiscountPct,
@@ -2103,18 +2202,22 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
             <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-0.5">
               {isOfflineOrder
                 ? "Order Saved Locally!"
-                : selectedMethod === "pay_later"
-                  ? "Pay Later — Collect When Ready"
-                  : paymentConfirmed
-                    ? "Payment Complete!"
-                    : "Awaiting Payment"}
+                : selectedMethod === "nc"
+                  ? "Order Marked Non-Chargeable"
+                  : selectedMethod === "pay_later"
+                    ? "Pay Later — Collect When Ready"
+                    : paymentConfirmed
+                      ? "Payment Complete!"
+                      : "Awaiting Payment"}
             </h3>
             <p className="text-gray-500 dark:text-white/60 text-sm mb-1 text-center">
               {isOfflineOrder
                 ? "Will sync to server when internet is restored"
-                : selectedMethod === "pay_later"
-                  ? `${currencySymbol}${subtotal.toFixed(2)} pending from ${customerName.trim()}`
-                  : `${currencySymbol}${additionalDue.toFixed(2)} via ${selectedMethod?.toUpperCase()}`}
+                : selectedMethod === "nc"
+                  ? `${currencySymbol}0.00 (${NC_REASON_LABELS[selectedNcReason] || "Non-Chargeable"})`
+                  : selectedMethod === "pay_later"
+                    ? `${currencySymbol}${subtotal.toFixed(2)} pending from ${customerName.trim()}`
+                    : `${currencySymbol}${additionalDue.toFixed(2)} via ${selectedMethod?.toUpperCase()}`}
             </p>
 
             {/* Order Token Number */}
@@ -2409,7 +2512,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
 
 
             {/* Payment Methods */}
-            {!showSplitUI && (
+            {!showSplitUI && !showNcReasonUI && (
             <div className="p-5 space-y-2">
               <p className="text-xs uppercase tracking-wider text-gray-500 dark:text-white/40 font-medium mb-1.5">
                 Select Payment Method
@@ -2454,6 +2557,57 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
                 );
               })}
             </div>
+            )}
+
+            {/* NC Reason Selection UI */}
+            {showNcReasonUI && (
+              <div className="p-5 space-y-3">
+                <div className="flex items-center gap-2 mb-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowNcReasonUI(false)}
+                    className="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 flex items-center gap-1"
+                  >
+                    ← Back
+                  </button>
+                  <p className="text-xs uppercase tracking-wider text-rose-600 dark:text-rose-400 font-bold">
+                    Non-Chargeable Reason
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  {NC_REASON_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setSelectedNcReason(opt.value)}
+                      className={cn(
+                        "p-2.5 rounded-xl border text-left text-xs font-semibold transition-all",
+                        selectedNcReason === opt.value
+                          ? "border-rose-500 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300"
+                          : "border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-white/5 text-gray-700 dark:text-gray-200 hover:border-rose-300",
+                      )}
+                    >
+                      {opt.label.trim()}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handlePay("nc", selectedNcReason)}
+                  disabled={!selectedNcReason || status === "processing"}
+                  className="w-full py-3 rounded-xl font-bold text-sm text-white transition-all active:scale-[0.97] shadow-lg bg-gradient-to-r from-pink-500 to-rose-600 hover:from-pink-600 hover:to-rose-700 disabled:opacity-50"
+                >
+                  {status === "processing" ? (
+                    <span className="flex items-center justify-center gap-2">
+                      <Loader2 className="h-4 w-4 animate-spin" /> Processing...
+                    </span>
+                  ) : (
+                    `Confirm Non-Chargeable (${currencySymbol}0.00)`
+                  )}
+                </button>
+              </div>
             )}
 
             {/* Split Payment Input UI */}

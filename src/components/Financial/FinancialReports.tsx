@@ -328,6 +328,26 @@ export const FinancialReports = () => {
                   {formatCurrency(plData?.operatingExpenses.totalExpenses || 0)}
                 </span>
               </div>
+              {(plData?.operatingExpenses.nonChargeableOrders || 0) > 0 && (
+                <div className="flex items-center justify-between text-xs text-muted-foreground pl-3 border-l-2 border-orange-300/70">
+                  <span>
+                    Includes Non-Chargeable (NC) Orders
+                    {plData?.ncOrderCount ? ` (${plData.ncOrderCount})` : ""}
+                  </span>
+                  <span>
+                    {formatCurrency(
+                      plData?.operatingExpenses.nonChargeableOrders || 0,
+                    )}
+                  </span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between">
+                <span>Non-Chargeable (NC) Orders (Expense)</span>
+                <span className="font-semibold text-amber-600 dark:text-amber-400">
+                  {formatCurrency(plData?.operatingExpenses.nonChargeableOrders || 0)}
+                </span>
+              </div>
             </div>
           </CardContent>
         </Card>

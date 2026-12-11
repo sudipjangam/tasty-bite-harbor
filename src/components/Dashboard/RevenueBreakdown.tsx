@@ -8,9 +8,9 @@ const RevenueBreakdown = () => {
   const orders = statsData?.orders || [];
   const roomBillings = statsData?.roomBillings || [];
 
-  // Calculate revenue from POS orders (completed only)
+  // Calculate revenue from POS orders (completed, chargeable only)
   const posRevenue = orders
-    .filter(order => order.status === 'completed')
+    .filter(order => order.status === 'completed' && order.order_type !== 'non-chargeable')
     .reduce((sum, order) => sum + (order.total || 0), 0);
 
   // Calculate revenue from room billings (paid only)
