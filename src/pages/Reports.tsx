@@ -2,9 +2,10 @@
 import React, { Suspense } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
-import { TrendingUp, FileBarChart, FileText, Database, Ban } from "lucide-react";
+import { TrendingUp, FileBarChart, FileText, Database, Ban, ShieldAlert } from "lucide-react";
 import { FeatureLock } from "@/components/Auth/FeatureLock";
 import { useRestaurantId } from "@/hooks/useRestaurantId";
+import { useAuth } from "@/hooks/useAuth";
 
 // Lazy load heavy components
 const AdvancedAnalytics = React.lazy(() => import("@/components/Reporting/AdvancedAnalytics"));
@@ -12,6 +13,16 @@ const DefaultReports = React.lazy(() => import("@/components/Reporting/DefaultRe
 const CustomReportBuilder = React.lazy(() => import("@/components/Reporting/CustomReportBuilder"));
 const ExportCenter = React.lazy(() => import("@/components/Reporting/ExportCenter"));
 const NCOrdersReport = React.lazy(() => import("@/components/Reporting/NCOrdersReport"));
+const BillCancellationReport = React.lazy(() =>
+  import("@/components/Reporting/BillCancellationReport").then((m) => ({
+    default: m.BillCancellationReport,
+  })),
+);
+const CashDrawerReconciliation = React.lazy(() =>
+  import("@/components/Reporting/CashDrawerReconciliation").then((m) => ({
+    default: m.CashDrawerReconciliation,
+  })),
+);
 
 const LoadingFallback = () => (
   <div className="space-y-4">
@@ -27,6 +38,13 @@ const LoadingFallback = () => (
 
 const Reports = () => {
   const { restaurantName } = useRestaurantId();
+  const { user, isRole } = useAuth();
+  const roleStr = (user?.role_name_text || user?.role || "").toLowerCase();
+  const canViewCancelAudit =
+    Boolean(user?.role_has_full_access) ||
+    (typeof isRole === "function"
+      ? isRole("owner") || isRole("admin") || isRole("manager")
+      : roleStr === "owner" || roleStr === "admin" || roleStr === "manager");
   return (
     <div className="container mx-auto py-4 md:py-8 px-4 md:px-6">
       {/* Premium Page Header */}
@@ -92,6 +110,17 @@ const Reports = () => {
               <span className="hidden sm:inline">NC</span> Orders
             </TabsTrigger>
           </FeatureLock>
+          {canViewCancelAudit && (
+            <FeatureLock feature="reports.tabs.default" interceptClicks={true}>
+              <TabsTrigger
+                value="cancel_audit"
+                className="flex items-center gap-1.5 px-2.5 sm:px-4 py-2 sm:py-2.5 rounded-lg sm:rounded-xl text-xs sm:text-sm font-medium transition-all data-[state=active]:bg-gradient-to-r data-[state=active]:from-red-500/15 data-[state=active]:to-amber-500/10 data-[state=active]:border data-[state=active]:border-red-400/30 data-[state=active]:shadow-md data-[state=active]:text-foreground data-[state=inactive]:text-muted-foreground data-[state=inactive]:hover:bg-white/10 whitespace-nowrap"
+              >
+                <ShieldAlert className="h-4 w-4 text-red-500" />
+                <span>Cancel &amp; Cash Match</span>
+              </TabsTrigger>
+            </FeatureLock>
+          )}
         </TabsList>
 
         <TabsContent value="analytics" className="mt-0">
@@ -123,6 +152,15 @@ const Reports = () => {
             <NCOrdersReport />
           </Suspense>
         </TabsContent>
+
+        {canViewCancelAudit && (
+          <TabsContent value="cancel_audit" className="mt-0 space-y-6">
+            <Suspense fallback={<LoadingFallback />}>
+              <CashDrawerReconciliation />
+              <BillCancellationReport />
+            </Suspense>
+          </TabsContent>
+        )}
       </Tabs>
     </div>
   );

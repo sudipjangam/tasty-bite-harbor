@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useForm, useFieldArray } from "react-hook-form";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -37,9 +37,14 @@ import { useQuery } from "@tanstack/react-query";
 import type { Order } from "@/types/orders";
 import { useCurrencyContext } from "@/contexts/CurrencyContext";
 import { useAuth } from "@/hooks/useAuth";
-import { formatOrderItemString } from "@/lib/order-utils";
+import { formatOrderItemString, toKitchenOrderType } from "@/lib/order-utils";
 import { useQueryClient } from "@tanstack/react-query";
 import { NC_REASON_OPTIONS } from "@/constants/ncReasons";
+import { useRestaurantId } from "@/hooks/useRestaurantId";
+import {
+  ManagerPinCancelModal,
+  type ApprovedByRole,
+} from "@/components/Orders/ManagerPinCancelModal";
 
 interface ImprovedAddOrderFormProps {
   onSuccess: () => void;
@@ -76,9 +81,18 @@ const ImprovedAddOrderForm = ({
   editingOrder,
 }: ImprovedAddOrderFormProps) => {
   const [loading, setLoading] = useState(false);
+  const [pendingCancelSubmit, setPendingCancelSubmit] = useState<{
+    restaurantId: string;
+    resolvedOrderId: string | null;
+    resolvedKitchenOrderId: string | null;
+    orderData: Record<string, any>;
+    kitchenItems: any[];
+  } | null>(null);
+  const cancelSucceededRef = useRef(false);
   const { toast } = useToast();
   const { symbol: currencySymbol } = useCurrencyContext();
   const { user } = useAuth();
+  const { restaurantId: activeRestaurantId } = useRestaurantId();
   const queryClient = useQueryClient();
 
   // Get attendant name from logged-in user
@@ -401,6 +415,48 @@ const ImprovedAddOrderForm = ({
       }));
 
       if (editingOrder) {
+        // Guard status -> "cancelled" with Manager PIN + full soft-cancel across orders/kitchen_orders/pos_transactions
+        if (
+          !isSubmitNC &&
+          values.orderStatus === "cancelled" &&
+          editingOrder.status !== "cancelled"
+        ) {
+          const [{ data: directOrder }, { data: directKitchen }] = await Promise.all([
+            supabase
+              .from("orders")
+              .select("id")
+              .eq("id", editingOrder.id)
+              .maybeSingle(),
+            supabase
+              .from("kitchen_orders")
+              .select("id, order_id")
+              .eq("id", editingOrder.id)
+              .maybeSingle(),
+          ]);
+
+          const resolvedOrderId = directOrder?.id || directKitchen?.order_id || null;
+          let resolvedKitchenOrderId = directKitchen?.id || null;
+          if (!resolvedKitchenOrderId && resolvedOrderId) {
+            const { data: linkedKitchen } = await supabase
+              .from("kitchen_orders")
+              .select("id")
+              .eq("order_id", resolvedOrderId)
+              .maybeSingle();
+            resolvedKitchenOrderId = linkedKitchen?.id || null;
+          }
+
+          cancelSucceededRef.current = false;
+          setPendingCancelSubmit({
+            restaurantId: activeRestaurantId || profile.restaurant_id,
+            resolvedOrderId,
+            resolvedKitchenOrderId,
+            orderData,
+            kitchenItems,
+          });
+          setLoading(false);
+          return;
+        }
+
         const { error: orderError } = await supabase
           .from("orders")
           .update(orderData)
@@ -421,7 +477,7 @@ const ImprovedAddOrderForm = ({
               items: kitchenItems,
               source: orderData.customer_name,
               ...(isSubmitNC && {
-                order_type: "non-chargeable",
+                order_type: "nc",
                 nc_reason: values.ncReason?.trim() || null,
               }),
             })
@@ -459,7 +515,7 @@ const ImprovedAddOrderForm = ({
               status: "new",
               items: kitchenItems,
               order_id: newOrder.id,
-              order_type: orderData.order_type,
+              order_type: toKitchenOrderType(orderData.order_type),
               customer_name: values.customerName,
               ...(isSubmitNC && { nc_reason: values.ncReason?.trim() || null }),
             });
@@ -500,6 +556,108 @@ const ImprovedAddOrderForm = ({
       });
     } finally {
       setLoading(false);
+    }
+  };
+
+  const executeAuthorizedFormCancel = async (
+    reason: string,
+    approvedByRole: ApprovedByRole,
+  ) => {
+    if (!editingOrder || !pendingCancelSubmit) return;
+    const nowIso = new Date().toISOString();
+    const staffName =
+      [user?.first_name, user?.last_name].filter(Boolean).join(" ") ||
+      user?.email ||
+      "Staff";
+
+    try {
+      const { resolvedOrderId, resolvedKitchenOrderId } = pendingCancelSubmit;
+
+      if (resolvedOrderId) {
+        const { error: orderError } = await supabase
+          .from("orders")
+          .update({
+            status: "cancelled",
+            cancellation_reason: reason,
+            cancelled_at: nowIso,
+            cancelled_by: user?.id || null,
+            cancelled_by_name: staffName,
+            cancel_approved_by: approvedByRole,
+            updated_at: nowIso,
+          } as any)
+          .eq("id", resolvedOrderId);
+
+        if (orderError) throw orderError;
+
+        const { error: txnError } = await supabase
+          .from("pos_transactions")
+          .update({ status: "cancelled" })
+          .eq("order_id", resolvedOrderId);
+
+        if (txnError) throw txnError;
+      }
+
+      if (resolvedKitchenOrderId) {
+        const { error: kitchenError } = await supabase
+          .from("kitchen_orders")
+          .update({
+            status: "cancelled",
+            bumped_at: nowIso,
+            updated_at: nowIso,
+          })
+          .eq("id", resolvedKitchenOrderId);
+
+        if (kitchenError) throw kitchenError;
+      } else if (resolvedOrderId) {
+        const { error: kitchenError } = await supabase
+          .from("kitchen_orders")
+          .update({
+            status: "cancelled",
+            bumped_at: nowIso,
+            updated_at: nowIso,
+          })
+          .eq("order_id", resolvedOrderId);
+
+        if (kitchenError) throw kitchenError;
+      }
+
+      if (!resolvedOrderId && resolvedKitchenOrderId) {
+        const { error: txnError } = await supabase
+          .from("pos_transactions")
+          .update({ status: "cancelled" })
+          .eq("kitchen_order_id", resolvedKitchenOrderId);
+
+        if (txnError) throw txnError;
+      }
+
+      toast({
+        title: "Order Cancelled",
+        description:
+          approvedByRole === "manager_pin"
+            ? "Order has been cancelled and logged (Manager PIN verified)."
+            : "Order has been cancelled and logged.",
+      });
+
+      queryClient.invalidateQueries({ queryKey: ["active-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["active-kitchen-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["qs-active-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["all-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["orders"] });
+      queryClient.invalidateQueries({ queryKey: ["quickserve-todays-count"] });
+      queryClient.invalidateQueries({
+        queryKey: ["quickserve-todays-revenue"],
+      });
+      queryClient.invalidateQueries({ queryKey: ["qsr-todays-revenue"] });
+
+      cancelSucceededRef.current = true;
+    } catch (error) {
+      console.error("Error cancelling order:", error);
+      toast({
+        variant: "destructive",
+        title: "Cancellation Failed",
+        description: "Failed to cancel order. Please try again.",
+      });
+      throw error;
     }
   };
 
@@ -1214,6 +1372,35 @@ const ImprovedAddOrderForm = ({
           )}
         </button>
       </div>
+
+      <ManagerPinCancelModal
+        open={pendingCancelSubmit !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setPendingCancelSubmit(null);
+            if (cancelSucceededRef.current) {
+              cancelSucceededRef.current = false;
+              onSuccess();
+            }
+          }
+        }}
+        restaurantId={pendingCancelSubmit?.restaurantId || activeRestaurantId || null}
+        target={
+          editingOrder && pendingCancelSubmit
+            ? {
+                orderId: pendingCancelSubmit.resolvedOrderId,
+                kitchenOrderId: pendingCancelSubmit.resolvedKitchenOrderId,
+                billNumber: editingOrder.customer_name || `#${editingOrder.id.slice(0, 6)}`,
+                customerName: editingOrder.customer_name,
+                amount: Number(editingOrder.total) || Number(orderTotal) || 0,
+                paymentMethod: editingOrder.payment_method || null,
+                orderStatus: editingOrder.status,
+                source: "orders",
+              }
+            : null
+        }
+        onAuthorizedCancel={executeAuthorizedFormCancel}
+      />
     </div>
   );
 };

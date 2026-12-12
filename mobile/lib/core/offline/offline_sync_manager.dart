@@ -331,6 +331,31 @@ class OfflineSyncManager {
     return clean;
   }
 
+  static String? _normalizeKitchenOrderType(dynamic raw) {
+    if (raw == null) return null;
+    final norm = raw.toString().trim().toLowerCase();
+    switch (norm) {
+      case 'non-chargeable':
+      case 'non_chargeable':
+      case 'nc':
+        return 'nc';
+      case 'dine-in':
+      case 'dine in':
+      case 'dine_in':
+        return 'dine_in';
+      case 'take-away':
+      case 'take_away':
+      case 'takeaway':
+        return 'takeaway';
+      case 'room-service':
+      case 'room service':
+      case 'room_service':
+        return 'room_service';
+      default:
+        return norm.isEmpty ? null : norm;
+    }
+  }
+
   Future<void> _replayItem(Map<String, dynamic> item) async {
     final type = item['type']?.toString() ?? '';
     final operation = item['operation']?.toString() ?? 'upsert';
@@ -350,6 +375,9 @@ class OfflineSyncManager {
         break;
 
       case 'kitchen_order':
+        if (clean.containsKey('order_type') && clean['order_type'] != null) {
+          clean['order_type'] = _normalizeKitchenOrderType(clean['order_type']);
+        }
         if (rawPayload['_updateByOrderId'] != null) {
           final orderId = rawPayload['_updateByOrderId'].toString();
           await client
@@ -377,7 +405,35 @@ class OfflineSyncManager {
         break;
 
       case 'pos_transaction':
-        await client.from('pos_transactions').upsert(clean, onConflict: 'id');
+        if (rawPayload['_updateByOrderId'] != null) {
+          final orderId = rawPayload['_updateByOrderId'].toString();
+          final updateFields = Map<String, dynamic>.from(clean)
+            ..remove('id')
+            ..remove('order_id');
+          await client
+              .from('pos_transactions')
+              .update(updateFields)
+              .eq('order_id', orderId);
+        } else if (operation == 'update' && clean['id'] != null) {
+          final id = clean['id'].toString();
+          final updateFields = Map<String, dynamic>.from(clean)..remove('id');
+          await client
+              .from('pos_transactions')
+              .update(updateFields)
+              .eq('id', id);
+        } else {
+          await client.from('pos_transactions').upsert(clean, onConflict: 'id');
+        }
+        break;
+
+      case 'bill_cancellation_log':
+        if (clean['id'] != null) {
+          await client
+              .from('bill_cancellation_logs')
+              .upsert(clean, onConflict: 'id');
+        } else {
+          await client.from('bill_cancellation_logs').insert(clean);
+        }
         break;
 
       case 'restaurant_table':

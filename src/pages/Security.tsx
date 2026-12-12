@@ -21,6 +21,7 @@ import {
 import { AuditTrail } from "@/components/Security/AuditTrail";
 import { GDPRCompliance } from "@/components/Security/GDPRCompliance";
 import { BackupRecovery } from "@/components/Security/BackupRecovery";
+import { BillCancellationReport } from "@/components/Reporting/BillCancellationReport";
 import { RoleBadge } from "@/components/ui/role-badge";
 import { useAuth } from "@/hooks/useAuth";
 import { Permission, UserRole, rolePermissions } from "@/types/auth";
@@ -415,13 +416,20 @@ const Security = () => {
           onValueChange={setActiveTab}
           className="space-y-6"
         >
-          <TabsList className="grid w-full grid-cols-4 bg-white/70 dark:bg-gray-800/70 backdrop-blur-xl border border-white/20 dark:border-gray-700/50 p-1 rounded-xl shadow-lg">
+          <TabsList className="grid w-full grid-cols-5 bg-white/70 dark:bg-gray-800/70 backdrop-blur-xl border border-white/20 dark:border-gray-700/50 p-1 rounded-xl shadow-lg">
             <TabsTrigger
               value="overview"
               className="flex items-center gap-2 data-[state=active]:bg-gradient-to-r data-[state=active]:from-indigo-500 data-[state=active]:to-purple-600 data-[state=active]:text-white rounded-lg transition-all"
             >
               <Shield className="h-4 w-4" />
               Overview
+            </TabsTrigger>
+            <TabsTrigger
+              value="cancel-prevention"
+              className="flex items-center gap-2 data-[state=active]:bg-gradient-to-r data-[state=active]:from-red-500 data-[state=active]:to-orange-600 data-[state=active]:text-white rounded-lg transition-all"
+            >
+              <AlertTriangle className="h-4 w-4" />
+              Cancel Audit
             </TabsTrigger>
             <TabsTrigger
               value="audit"
@@ -639,6 +647,10 @@ const Security = () => {
                 </div>
               </CardContent>
             </Card>
+          </TabsContent>
+
+          <TabsContent value="cancel-prevention">
+            <BillCancellationReport />
           </TabsContent>
 
           <TabsContent value="audit">

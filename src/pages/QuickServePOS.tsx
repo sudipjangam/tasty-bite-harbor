@@ -295,6 +295,7 @@ const QuickServePOS: React.FC = () => {
           const targetId = lo.orderId || lo.id;
           if (
             lo.status === "deleted" ||
+            lo.status === "cancelled" ||
             lo.status === "held" ||
             lo.status === "new" ||
             lo.orderType === "nc" ||
@@ -327,6 +328,7 @@ const QuickServePOS: React.FC = () => {
             .filter(
               (lo) =>
                 lo.status !== "deleted" &&
+                lo.status !== "cancelled" &&
                 lo.status !== "held" &&
                 lo.status !== "new" &&
                 lo.orderType !== "nc" &&
@@ -420,6 +422,7 @@ const QuickServePOS: React.FC = () => {
           const targetId = lo.orderId || lo.id;
           if (
             lo.status === "deleted" ||
+            lo.status === "cancelled" ||
             lo.status === "held" ||
             lo.status === "new" ||
             lo.orderType === "nc" ||
@@ -447,6 +450,7 @@ const QuickServePOS: React.FC = () => {
           const activeLocal = localOrders.filter(
             (lo) =>
               lo.status !== "deleted" &&
+              lo.status !== "cancelled" &&
               lo.status !== "held" &&
               lo.status !== "new" &&
               lo.orderType !== "nc" &&

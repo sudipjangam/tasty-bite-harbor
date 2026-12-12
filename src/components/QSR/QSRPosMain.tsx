@@ -71,15 +71,9 @@ import {
 import { Button } from "@/components/ui/button";
 import HelpProvider from "@/components/Help/HelpProvider";
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+  ManagerPinCancelModal,
+  type ApprovedByRole,
+} from "@/components/Orders/ManagerPinCancelModal";
 import AdaptivePaymentDialog from "@/components/Orders/POS/AdaptivePaymentDialog";
 
 // Helper: only prepend "Table " if name doesn't already start with "table"
@@ -354,7 +348,7 @@ export const QSRPosMain: React.FC = () => {
       const localOrders = await getLocalOrdersByRestaurant(restaurantId);
       const deletedServerIds = new Set(
         localOrders
-          .filter((lo) => lo.status === "deleted" && lo.orderId)
+          .filter((lo) => (lo.status === "deleted" || lo.status === "cancelled") && lo.orderId)
           .map((lo) => lo.orderId as string),
       );
       const offlineRevenue = localOrders
@@ -380,7 +374,7 @@ export const QSRPosMain: React.FC = () => {
             }
             for (const lo of localOrders) {
               const targetId = lo.orderId || lo.id;
-              if (lo.status === "deleted" || lo.orderType === "nc" || lo.paymentStatus === "nc") {
+              if (lo.status === "deleted" || lo.status === "cancelled" || lo.orderType === "nc" || lo.paymentStatus === "nc") {
                 totalsById.delete(targetId);
                 totalsById.delete(lo.id);
                 continue;
@@ -619,7 +613,9 @@ export const QSRPosMain: React.FC = () => {
           if (tableSelectReqRef.current !== reqId) return;
           if (
             localOrder &&
-            (localOrder.status === "deleted" || localOrder.status === "completed")
+            (localOrder.status === "deleted" ||
+              localOrder.status === "completed" ||
+              localOrder.status === "cancelled")
           ) {
             refetchTables();
             throw new Error("Active table order is no longer active");
@@ -646,7 +642,8 @@ export const QSRPosMain: React.FC = () => {
               (o) =>
                 o.id === table.activeOrderId &&
                 o.status !== "deleted" &&
-                o.status !== "completed",
+                o.status !== "completed" &&
+                o.status !== "cancelled",
             );
             if (cachedActive) {
               restoreRecalledOrder(
@@ -2346,7 +2343,7 @@ export const QSRPosMain: React.FC = () => {
               source: `QSR-${orderSource}`,
               status: "completed",
               items: kitchenItems,
-              order_type: isNC ? "non-chargeable" : currentMode,
+              order_type: isNC ? "nc" : currentMode,
               nc_reason: isNC ? effectiveNcReason : null,
               customer_name: paymentCustomerName,
               customer_phone: finalCustomerPhone,
@@ -2584,7 +2581,7 @@ export const QSRPosMain: React.FC = () => {
                 bumped_at: new Date().toISOString(),
                 status: "completed",
                 ...(isNC && {
-                  order_type: "non-chargeable",
+                  order_type: "nc",
                   nc_reason: effectiveNcReason,
                 }),
                 ...(finalCustomerName && { customer_name: finalCustomerName }),
@@ -2681,7 +2678,7 @@ export const QSRPosMain: React.FC = () => {
                 bumped_at: nowIso,
                 status: "completed",
                 ...(isNC && {
-                  order_type: "non-chargeable",
+                  order_type: "nc",
                   nc_reason: effectiveNcReason,
                 }),
                 ...(finalCustomerName && { customer_name: finalCustomerName }),
@@ -2855,7 +2852,7 @@ export const QSRPosMain: React.FC = () => {
                   source: `QSR-${orderSource}`,
                   status: "completed",
                   items: kitchenItems,
-                  order_type: isNC ? "non-chargeable" : currentMode,
+                  order_type: isNC ? "nc" : currentMode,
                   nc_reason: isNC ? effectiveNcReason : null,
                   customer_name: paymentCustomerName,
                   server_name: attendantName,
@@ -3068,26 +3065,28 @@ export const QSRPosMain: React.FC = () => {
     setOrderToDelete({ order, type: "past" });
   }, []);
 
-  // Execute the actual deletion after confirmation (supports offline queue)
-  const executeDeleteOrder = useCallback(async () => {
-    const { order, type } = orderToDelete;
-    if (!order) return;
+  // Execute soft-cancellation after Manager PIN authorization (preserves audit trail)
+  const executeDeleteOrder = useCallback(
+    async (reason: string, approvedByRole: ApprovedByRole) => {
+      const { order, type } = orderToDelete;
+      if (!order) return;
 
-    try {
-      const offline = isOfflineNow();
-      const localExisting = await getLocalOrder(order.id).catch(() => undefined);
+      const nowIso = new Date().toISOString();
+      const staffName =
+        [user?.first_name, user?.last_name].filter(Boolean).join(" ") ||
+        user?.email ||
+        "Staff";
 
-      if (offline || localExisting) {
-        const removedCount = await removeQueuedWritesForOrder(
-          order.id,
-          order.orderId,
-        );
+      try {
+        const offline = isOfflineNow();
+        const localExisting = await getLocalOrder(order.id).catch(() => undefined);
 
-        if (removedCount > 0 && localExisting && !localExisting.synced) {
-          // Purely local unsynced order — removing from queue & localOrders leaves no server footprint
-          await deleteLocalOrder(order.id);
-        } else {
-          // Order already existed on server — store local tombstone and queue deletes
+        if (offline || (localExisting && localExisting.synced !== true)) {
+          const removedInserts = await removeQueuedWritesForOrder(
+            order.id,
+            order.orderId,
+          );
+
           if (restaurantId) {
             await saveLocalOrder({
               ...(localExisting || {
@@ -3101,24 +3100,125 @@ export const QSRPosMain: React.FC = () => {
                 total: order.total || 0,
                 createdAt: order.createdAt,
               }),
-              status: "deleted",
-              updatedAt: new Date().toISOString(),
+              status: "cancelled",
+              updatedAt: nowIso,
             });
           }
-          await enqueueWrite(
-            "kitchen_order_delete",
-            { id: order.id },
-            "delete",
-          );
-          if (order.orderId) {
+
+          if (removedInserts === 0) {
             await enqueueWrite(
-              "order_delete",
-              { id: order.orderId },
-              "delete",
+              "kitchen_order",
+              {
+                id: order.id,
+                status: "cancelled",
+                bumped_at: nowIso,
+                updated_at: nowIso,
+              },
+              "update",
             );
+            if (order.orderId) {
+              await enqueueWrite(
+                "order",
+                {
+                  id: order.orderId,
+                  status: "cancelled",
+                  cancellation_reason: reason,
+                  cancelled_at: nowIso,
+                  cancelled_by: user?.id || null,
+                  cancelled_by_name: staffName,
+                  cancel_approved_by: approvedByRole,
+                  updated_at: nowIso,
+                },
+                "update",
+              );
+              await enqueueWrite(
+                "pos_transaction_cancel",
+                { order_id: order.orderId, kitchen_order_id: order.id },
+                "update",
+              );
+            } else {
+              await enqueueWrite(
+                "pos_transaction_cancel",
+                { kitchen_order_id: order.id },
+                "update",
+              );
+            }
           }
+
+          if (type === "active") {
+            queryClient.invalidateQueries({
+              queryKey: ["active-kitchen-orders", restaurantId],
+            });
+          } else {
+            queryClient.invalidateQueries({
+              queryKey: ["past-orders", restaurantId],
+            });
+          }
+          queryClient.invalidateQueries({ queryKey: ["qsr-tables"] });
+          queryClient.invalidateQueries({ queryKey: ["qsr-todays-revenue"] });
+
+          toast({
+            title: offline ? "Bill Cancelled (Offline)" : "Bill Cancelled",
+            description:
+              removedInserts > 0
+                ? `Unsynced order from ${order.source} cancelled locally and audit logged`
+                : offline
+                  ? `Order from ${order.source} cancelled locally and queued for audit sync`
+                  : `Order from ${order.source} has been cancelled and logged`,
+          });
+          return removedInserts > 0 ? { clearOrderIdInLog: true } : undefined;
         }
 
+        // Soft-cancel kitchen_orders (preserves record for audit trail)
+        const { error: kitchenError } = await supabase
+          .from("kitchen_orders")
+          .update({ status: "cancelled", bumped_at: nowIso, updated_at: nowIso })
+          .eq("id", order.id);
+
+        if (kitchenError) throw kitchenError;
+
+        // Soft-cancel linked order in orders table (never hard-delete)
+        if (order.orderId) {
+          const { error: orderError } = await supabase
+            .from("orders")
+            .update({
+              status: "cancelled",
+              cancellation_reason: reason,
+              cancelled_at: nowIso,
+              cancelled_by: user?.id || null,
+              cancelled_by_name: staffName,
+              cancel_approved_by: approvedByRole,
+              updated_at: nowIso,
+            } as any)
+            .eq("id", order.orderId);
+
+          if (orderError) throw orderError;
+
+          // Also mark pos_transactions cancelled so revenue & cash reports exclude it
+          const { error: txnError } = await supabase
+            .from("pos_transactions")
+            .update({ status: "cancelled" })
+            .eq("order_id", order.orderId);
+
+          if (txnError) throw txnError;
+        } else {
+          const { error: txnError } = await supabase
+            .from("pos_transactions")
+            .update({ status: "cancelled" })
+            .eq("kitchen_order_id", order.id);
+
+          if (txnError) throw txnError;
+        }
+
+        if (localExisting && restaurantId) {
+          await saveLocalOrder({
+            ...localExisting,
+            status: "cancelled",
+            updatedAt: nowIso,
+          });
+        }
+
+        // Invalidate queries to refresh data
         if (type === "active") {
           queryClient.invalidateQueries({
             queryKey: ["active-kitchen-orders", restaurantId],
@@ -3130,66 +3230,29 @@ export const QSRPosMain: React.FC = () => {
         }
         queryClient.invalidateQueries({ queryKey: ["qsr-tables"] });
         queryClient.invalidateQueries({ queryKey: ["qsr-todays-revenue"] });
+        queryClient.invalidateQueries({ queryKey: ["all-orders"] });
+        queryClient.invalidateQueries({ queryKey: ["orders"] });
+        queryClient.invalidateQueries({ queryKey: ["qs-active-orders"] });
 
         toast({
-          title: offline ? "Order Deleted (Offline)" : "Order Deleted",
-          description: offline
-            ? `Order from ${order.source} removed locally and queued for sync`
-            : `Order from ${order.source} has been deleted`,
+          title: "Bill Cancelled",
+          description:
+            approvedByRole === "manager_pin"
+              ? `Order from ${order.source} cancelled (Manager PIN verified)`
+              : `Order from ${order.source} cancelled and logged`,
         });
-        return;
-      }
-
-      // Delete from kitchen_orders
-      const { error: kitchenError } = await supabase
-        .from("kitchen_orders")
-        .delete()
-        .eq("id", order.id);
-
-      if (kitchenError) throw kitchenError;
-
-      // If there's a linked order in orders table, delete it too
-      if (order.orderId) {
-        const { error: orderError } = await supabase
-          .from("orders")
-          .delete()
-          .eq("id", order.orderId);
-
-        if (orderError) {
-          console.error("Error deleting linked order:", orderError);
-        }
-      }
-
-      // Invalidate queries to refresh data
-      if (type === "active") {
-        queryClient.invalidateQueries({
-          queryKey: ["active-kitchen-orders", restaurantId],
+      } catch (error) {
+        console.error("Error cancelling order:", error);
+        toast({
+          variant: "destructive",
+          title: "Error",
+          description: "Failed to cancel order",
         });
-      } else {
-        queryClient.invalidateQueries({
-          queryKey: ["past-orders", restaurantId],
-        });
+        throw error;
       }
-      // Always invalidate Orders Management and QSR caches
-      queryClient.invalidateQueries({ queryKey: ["all-orders"] });
-      queryClient.invalidateQueries({ queryKey: ["orders"] });
-      queryClient.invalidateQueries({ queryKey: ["qs-active-orders"] });
-
-      toast({
-        title: "Order Deleted",
-        description: `Order from ${order.source} has been deleted`,
-      });
-    } catch (error) {
-      console.error("Error deleting order:", error);
-      toast({
-        variant: "destructive",
-        title: "Error",
-        description: "Failed to delete order",
-      });
-    } finally {
-      setOrderToDelete({ order: null, type: null });
-    }
-  }, [orderToDelete, restaurantId, isOfflineNow, queryClient, toast]);
+    },
+    [orderToDelete, restaurantId, user, isOfflineNow, queryClient, toast],
+  );
 
   // Determine what to show in main area
   const showTableSelection = orderMode === "dine_in" && !selectedTable;
@@ -3591,41 +3654,31 @@ export const QSRPosMain: React.FC = () => {
         initialCustomerMobile={customerPhone}
       />
 
-      {/* Delete Order Confirmation Dialog */}
-      <AlertDialog
+      {/* Manager PIN Bill Cancellation Modal */}
+      <ManagerPinCancelModal
         open={orderToDelete.order !== null}
         onOpenChange={(open) => {
           if (!open) {
             setOrderToDelete({ order: null, type: null });
           }
         }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2">
-              <Trash2 className="w-5 h-5 text-red-500" />
-              Delete Order
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              Are you sure you want to delete this{" "}
-              {orderToDelete.type === "past" ? "completed " : ""}order from{" "}
-              <span className="font-semibold">
-                {orderToDelete.order?.source}
-              </span>
-              ? This action cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={executeDeleteOrder}
-              className="bg-red-500 hover:bg-red-600 text-white"
-            >
-              Delete Order
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        restaurantId={restaurantId}
+        target={
+          orderToDelete.order
+            ? {
+                orderId: orderToDelete.order.orderId || null,
+                kitchenOrderId: orderToDelete.order.id,
+                billNumber: orderToDelete.order.source,
+                customerName: orderToDelete.order.customerName || orderToDelete.order.source,
+                amount: Number(orderToDelete.order.total) || 0,
+                paymentMethod: (orderToDelete.order as any).paymentMethod || null,
+                orderStatus: orderToDelete.order.status,
+                source: "qsr_pos",
+              }
+            : null
+        }
+        onAuthorizedCancel={executeDeleteOrder}
+      />
       {/* Printer Setup Dialog */}
       <QSRPrinterDialog
         isOpen={showPrinterDialog}

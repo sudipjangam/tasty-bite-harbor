@@ -991,7 +991,7 @@ class CartDrawer extends StatelessWidget {
           ? 'takeaway'
           : (cleanTable == 'DELIVERY'
               ? 'delivery'
-              : (cleanTable == 'NC' ? 'non-chargeable' : 'dine_in'));
+              : (cleanTable == 'NC' ? 'nc' : 'dine_in'));
       final sourceLabel = isDirect ? 'QSR-$tableName' : 'QSR-${tableNum ?? tableName}';
       final nowIso = DateTime.now().toUtc().toIso8601String();
       final kotItems = OrderPayloadHelper.buildKitchenItemsJson(state.items);

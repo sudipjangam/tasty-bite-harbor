@@ -172,9 +172,14 @@ export const QSOrderHistory: React.FC<QSOrderHistoryProps> = ({
           }
           if (
             lo.status === "deleted" ||
+            lo.status === "cancelled" ||
             !["paid", "nc"].includes(lo.paymentStatus || "")
           ) {
-            if (!serverSucceeded || !lo.synced || lo.status !== "deleted") {
+            if (
+              !serverSucceeded ||
+              !lo.synced ||
+              (lo.status !== "deleted" && lo.status !== "cancelled")
+            ) {
               mergedMap.delete(lo.orderId || lo.id);
               mergedMap.delete(lo.id);
             }
@@ -233,7 +238,12 @@ export const QSOrderHistory: React.FC<QSOrderHistoryProps> = ({
         return mergeOrders(rows, true);
       } catch (err) {
         const snap = loadSnapshot();
-        if (snap.length > 0 || localOrders.some((lo) => lo.status !== "deleted")) {
+        if (
+          snap.length > 0 ||
+          localOrders.some(
+            (lo) => lo.status !== "deleted" && lo.status !== "cancelled",
+          )
+        ) {
           return mergeOrders(snap, false);
         }
         throw err;

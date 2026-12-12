@@ -24,6 +24,26 @@ import {
   SYNC_COMPLETED_EVENT,
 } from "./offlineDB";
 import { supabase } from "@/integrations/supabase/client";
+import { KitchenOrderType, toKitchenOrderType } from "@/lib/order-utils";
+
+function normalizeKitchenOrderTypeForSync(
+  orderType?: string | null,
+): KitchenOrderType {
+  const normalized = (orderType || "dine_in").toLowerCase().trim();
+  if (normalized === "non chargeable" || normalized === "nonchargeable") {
+    return "nc";
+  }
+  if (normalized === "take away") {
+    return "takeaway";
+  }
+  if (normalized === "dinein") {
+    return "dine_in";
+  }
+  if (normalized === "roomservice") {
+    return "room_service";
+  }
+  return toKitchenOrderType(normalized);
+}
 
 // BUG-03 fix: Maximum retries before moving item to dead letter queue
 const MAX_RETRIES = 10;
@@ -48,13 +68,20 @@ export async function enqueueWrite(
   if (typeof ensureQueueSeqFloor === "function") {
     await ensureQueueSeqFloor();
   }
+  const normalizedPayload =
+    type === "kitchen_order" && typeof payload.order_type === "string"
+      ? {
+          ...payload,
+          order_type: normalizeKitchenOrderTypeForSync(payload.order_type),
+        }
+      : payload;
   const db = await getDB();
   const id = uuidv4();
   const item: QueuedWrite = {
     id,
     type,
     operation,
-    payload,
+    payload: normalizedPayload,
     timestamp: Date.now(),
     seq: allocateQueueSeq(),
     retries: 0,
@@ -496,28 +523,36 @@ async function replayWrite(item: QueuedWrite): Promise<void> {
   const { type, payload, timestamp, operation } = item;
 
   switch (type) {
-    case "kitchen_order":
-      if (typeof payload._updateByOrderId === "string") {
-        const cleanPayload = stripInternalKeys(payload);
+    case "kitchen_order": {
+      const normalizedKitchenPayload =
+        typeof payload.order_type === "string"
+          ? {
+              ...payload,
+              order_type: normalizeKitchenOrderTypeForSync(payload.order_type),
+            }
+          : payload;
+      if (typeof normalizedKitchenPayload._updateByOrderId === "string") {
+        const cleanPayload = stripInternalKeys(normalizedKitchenPayload);
         const { error } = await supabase
           .from("kitchen_orders")
           .update({
             ...cleanPayload,
             updated_at: new Date().toISOString(),
           } as never)
-          .eq("order_id", payload._updateByOrderId);
+          .eq("order_id", normalizedKitchenPayload._updateByOrderId);
         if (error) throw error;
         break;
       }
       await replayWithConflictCheck(
         "kitchen_orders",
-        payload,
+        normalizedKitchenPayload,
         timestamp,
         item.id,
         type,
         operation,
       );
       break;
+    }
 
     case "order": {
       const resolvedPayload = { ...payload };
@@ -747,6 +782,66 @@ async function replayWrite(item: QueuedWrite): Promise<void> {
           .from("orders")
           .delete()
           .eq("id", String(payload.id));
+        if (error) throw error;
+      }
+      break;
+    }
+
+    case "bill_cancellation_log": {
+      const cleanPayload = stripInternalKeys(payload);
+      const { error } = await supabase
+        .from("bill_cancellation_logs" as any)
+        .insert(cleanPayload as any);
+      if (error) {
+        if ((error as any).code === "23505") {
+          break;
+        }
+        const isFkError =
+          (error as any).code === "23503" ||
+          /foreign key|23503/i.test(String(error.message || ""));
+        if (isFkError && cleanPayload.order_id) {
+          const db = await getDB();
+          const pendingWrites = await db.getAll("writeQueue");
+          const hasPendingOrderCreate = pendingWrites.some(
+            (w) =>
+              w.type === "order" &&
+              w.operation !== "update" &&
+              w.payload?.id === cleanPayload.order_id,
+          );
+          if (!hasPendingOrderCreate) {
+            const { error: fallbackError } = await supabase
+              .from("bill_cancellation_logs" as any)
+              .insert({ ...cleanPayload, order_id: null } as any);
+            if (!fallbackError || (fallbackError as any).code === "23505") {
+              break;
+            }
+            throw fallbackError;
+          }
+        }
+        throw error;
+      }
+      break;
+    }
+
+    case "pos_transaction_cancel": {
+      const targetOrderId =
+        typeof payload.order_id === "string"
+          ? payload.order_id
+          : typeof payload._resolveOrderIdFromKitchenOrderId === "string"
+            ? await resolveLinkedOrderId(payload._resolveOrderIdFromKitchenOrderId)
+            : null;
+      if (targetOrderId) {
+        const { error } = await supabase
+          .from("pos_transactions")
+          .update({ status: "cancelled" })
+          .eq("order_id", targetOrderId);
+        if (error) throw error;
+      }
+      if (typeof payload.kitchen_order_id === "string" && payload.kitchen_order_id) {
+        const { error } = await supabase
+          .from("pos_transactions")
+          .update({ status: "cancelled" })
+          .eq("kitchen_order_id", payload.kitchen_order_id);
         if (error) throw error;
       }
       break;

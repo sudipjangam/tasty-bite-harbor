@@ -34,6 +34,8 @@ import {
 } from 'lucide-react';
 import { useCurrencyContext } from '@/contexts/CurrencyContext';
 import { sanitizeOrderItemDisplay, formatOrderItemString } from '@/lib/order-utils';
+import { useAuth } from '@/hooks/useAuth';
+import { ManagerPinCancelModal, type ApprovedByRole } from '@/components/Orders/ManagerPinCancelModal';
 
 interface RoomOrdersDialogProps {
   roomId: string;
@@ -63,6 +65,8 @@ const RoomOrdersDialog: React.FC<RoomOrdersDialogProps> = ({
   const [activeTab, setActiveTab] = useState<'history' | 'newOrder'>('history');
   const { toast } = useToast();
   const { symbol: currencySymbol } = useCurrencyContext();
+  const { user } = useAuth();
+  const [orderToCancel, setOrderToCancel] = useState<any | null>(null);
   const queryClient = useQueryClient();
 
   // Fetch existing orders for this reservation
@@ -251,24 +255,57 @@ const RoomOrdersDialog: React.FC<RoomOrdersDialogProps> = ({
     }
   }, [orderItems, roomId, roomName, restaurantId, customerName, reservationId, calculateTotal, toast, queryClient, onSuccess]);
 
-  // Cancel an order
-  const handleCancelOrder = async (orderId: string) => {
-    if (!window.confirm('Are you sure you want to cancel this order?')) return;
+  // Cancel an order (triggered after Manager PIN authorization)
+  const handleCancelOrder = (order: any) => {
+    setOrderToCancel(order);
+  };
+
+  const executeRoomOrderCancel = async (
+    reason: string,
+    approvedByRole: ApprovedByRole,
+  ) => {
+    if (!orderToCancel) return;
+    const orderId = orderToCancel.id;
+    const nowIso = new Date().toISOString();
+    const staffName =
+      [user?.first_name, user?.last_name].filter(Boolean).join(" ") ||
+      user?.email ||
+      "Staff";
 
     try {
-      await supabase
+      const { error: orderError } = await supabase
         .from('orders')
-        .update({ status: 'cancelled', payment_status: 'Cancelled' })
+        .update({
+          status: 'cancelled',
+          payment_status: 'Cancelled',
+          cancellation_reason: reason,
+          cancelled_at: nowIso,
+          cancelled_by: user?.id || null,
+          cancelled_by_name: staffName,
+          cancel_approved_by: approvedByRole,
+          updated_at: nowIso,
+        } as any)
         .eq('id', orderId);
 
-      await supabase
+      if (orderError) throw orderError;
+
+      const { error: kitchenError } = await supabase
         .from('kitchen_orders')
+        .update({ status: 'cancelled', bumped_at: nowIso, updated_at: nowIso })
+        .eq('order_id', orderId);
+
+      if (kitchenError) throw kitchenError;
+
+      const { error: txnError } = await supabase
+        .from('pos_transactions')
         .update({ status: 'cancelled' })
         .eq('order_id', orderId);
 
+      if (txnError) throw txnError;
+
       toast({
         title: "Order Cancelled",
-        description: "The order has been cancelled.",
+        description: "The order has been cancelled and logged.",
       });
 
       queryClient.invalidateQueries({ queryKey: ['room-orders', reservationId] });
@@ -280,6 +317,7 @@ const RoomOrdersDialog: React.FC<RoomOrdersDialogProps> = ({
         title: "Error",
         description: "Failed to cancel order.",
       });
+      throw error;
     }
   };
 
@@ -445,7 +483,7 @@ const RoomOrdersDialog: React.FC<RoomOrdersDialogProps> = ({
                           <span className="text-2xl font-bold text-gray-800 dark:text-white">{currencySymbol}{(order.total || 0).toFixed(2)}</span>
                           {order.status !== 'completed' && order.status !== 'cancelled' && (
                             <button 
-                              onClick={() => handleCancelOrder(order.id)}
+                              onClick={() => handleCancelOrder(order)}
                               className="text-red-500 hover:text-red-600 flex items-center gap-1 text-sm font-medium"
                             >
                               <Trash2 className="w-4 h-4" /> Cancel
@@ -623,6 +661,27 @@ const RoomOrdersDialog: React.FC<RoomOrdersDialogProps> = ({
           </div>
         </div>
       </DialogContent>
+      <ManagerPinCancelModal
+        open={orderToCancel !== null}
+        onOpenChange={(open) => {
+          if (!open) setOrderToCancel(null);
+        }}
+        restaurantId={restaurantId}
+        target={
+          orderToCancel
+            ? {
+                orderId: orderToCancel.id,
+                billNumber: `${roomName} Order`,
+                customerName: customerName || roomName,
+                amount: Number(orderToCancel.total) || 0,
+                paymentMethod: orderToCancel.payment_method || "room",
+                orderStatus: orderToCancel.status,
+                source: "rooms",
+              }
+            : null
+        }
+        onAuthorizedCancel={executeRoomOrderCancel}
+      />
     </Dialog>
   );
 };

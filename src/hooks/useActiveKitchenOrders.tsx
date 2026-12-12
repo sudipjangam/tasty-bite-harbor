@@ -318,7 +318,7 @@ export const useActiveKitchenOrders = (
         if (lo.synced === true) {
           continue;
         }
-        if (lo.status === "deleted") {
+        if (lo.status === "deleted" || lo.status === "cancelled") {
           mergedMap.delete(lo.id);
         } else if (lo.status === "completed") {
           if (statusFilter === "unpaid") {
@@ -446,7 +446,9 @@ export const useActiveKitchenOrders = (
     const existing = await getLocalOrder(orderId);
     const fromList = orders.find((o) => o.id === orderId);
     if (existing) {
-      if (existing.status === "deleted") return null;
+      if (existing.status === "deleted" || existing.status === "cancelled") {
+        return null;
+      }
       const resolvedPatch = typeof patch === "function" ? patch(existing) : patch;
       return {
         ...existing,
@@ -525,14 +527,17 @@ export const useActiveKitchenOrders = (
     const matchesRestaurant =
       !restaurantId || !local?.restaurant_id || local.restaurant_id === restaurantId;
     if (local && matchesRestaurant) {
-      if (local.status === "deleted") return null;
+      if (local.status === "deleted" || local.status === "cancelled") return null;
       if (local.synced !== true) return mapLocalToActiveOrder(local);
     }
 
     if (isOfflineNow()) {
       const fromList = orders.find((o) => o.id === orderId);
       if (fromList) return fromList;
-      return local && matchesRestaurant && local.status !== "deleted"
+      return local &&
+        matchesRestaurant &&
+        local.status !== "deleted" &&
+        local.status !== "cancelled"
         ? mapLocalToActiveOrder(local)
         : null;
     }

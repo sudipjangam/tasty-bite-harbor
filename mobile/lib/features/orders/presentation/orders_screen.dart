@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:lucide_icons/lucide_icons.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:uuid/uuid.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/network/supabase_config.dart';
 import '../../../core/access/access_controller.dart';
@@ -1038,7 +1042,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
                 child: TextButton.icon(
                   onPressed: () {
                     Navigator.pop(context);
-                    _confirmCancelOrder(rawId, existingNotes: order['notes']?.toString());
+                    _confirmCancelOrder(order);
                   },
                   icon: const Icon(LucideIcons.xCircle, size: 15, color: AppColors.destructive),
                   label: const Text('Cancel / Void Order', style: TextStyle(color: AppColors.destructive, fontWeight: FontWeight.bold)),
@@ -1051,109 +1055,731 @@ class _OrdersScreenState extends State<OrdersScreen> {
     );
   }
 
-  Future<void> _confirmCancelOrder(String orderId, {String? existingNotes}) async {
-    final reasonController = TextEditingController();
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Cancel / Void Order', style: TextStyle(fontWeight: FontWeight.bold)),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Enter reason for cancelling this order (mandatory for audit):'),
-            const SizedBox(height: 10),
-            TextField(
-              controller: reasonController,
-              decoration: const InputDecoration(
-                hintText: 'e.g. Guest changed mind, Entered by mistake',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Back')),
-          ElevatedButton(
-            onPressed: () {
-              if (reasonController.text.trim().isEmpty) {
-                ScaffoldMessenger.of(ctx).showSnackBar(
-                  const SnackBar(content: Text('Please enter a cancellation reason'), backgroundColor: AppColors.destructive),
-                );
-                return;
-              }
-              Navigator.pop(ctx, true);
-            },
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.destructive),
-            child: const Text('Void Order', style: TextStyle(color: Colors.white)),
-          ),
-        ],
-      ),
-    );
+  static const FlutterSecureStorage _pinStorage = FlutterSecureStorage();
+  static const Uuid _cancelUuid = Uuid();
 
-    if (confirm == true) {
-      final reason = reasonController.text.trim();
-      if (reason.isEmpty) return;
+  static bool _isNetworkError(Object err) {
+    if (err is PostgrestException) return false;
+    if (err is TimeoutException) return true;
+    final msg = err.toString().toLowerCase();
+    return msg.contains('socketexception') ||
+        msg.contains('clientexception') ||
+        msg.contains('failed host lookup') ||
+        msg.contains('connection') ||
+        msg.contains('network') ||
+        msg.contains('timed out');
+  }
 
-      final nowIso = DateTime.now().toUtc().toIso8601String();
-      final rid = AccessController().restaurantId;
-      var cancelledOnline = false;
+  static String _hashPin(String restaurantId, String pin) {
+    final input = utf8.encode('$restaurantId:${pin.trim()}');
+    var s0 = 0x6a09e667;
+    var s1 = 0xbb67ae85;
+    var s2 = 0x3c6ef372;
+    var s3 = 0xa54ff53a;
+    for (var round = 0; round < 5000; round++) {
+      for (final b in input) {
+        s0 = ((s0 ^ b) * 0x9e3779b9) & 0xFFFFFFFF;
+        s1 = (((s1 << 5) | (s1 >> 27)) ^ s0) & 0xFFFFFFFF;
+        s2 = ((s2 + s1 + round) * 0x85ebca6b) & 0xFFFFFFFF;
+        s3 = (((s3 << 7) | (s3 >> 25)) ^ s2) & 0xFFFFFFFF;
+      }
+      s0 = (s0 ^ s3) & 0xFFFFFFFF;
+    }
+    return [s0, s1, s2, s3]
+        .map((v) => v.toRadixString(16).padLeft(8, '0'))
+        .join();
+  }
 
-      if (ConnectivityService().isOnline.value) {
-        try {
-          await SupabaseConfig.client.from('orders').update({
-            'status': 'cancelled',
-            'nc_reason': reason,
-            'updated_at': nowIso,
-          }).eq('id', orderId);
+  Future<({bool hasPin, bool requirePin})> _loadManagerCancelSettings(
+    String rid,
+  ) async {
+    final reqKey = 'mgr_pin_require_$rid';
+    final digestKey = 'mgr_pin_digest_$rid';
 
-          await SupabaseConfig.client.from('kitchen_orders').update({
-            'status': 'cancelled',
-            'bumped_at': nowIso,
-          }).eq('order_id', orderId);
-          ConnectivityService().reportNetworkSuccess();
-          cancelledOnline = true;
-        } catch (e) {
-          debugPrint('[OrdersScreen] Cancel offline fallback: $e');
+    if (ConnectivityService().isOnline.value) {
+      try {
+        final hasPinRes = await SupabaseConfig.client.rpc(
+          'check_manager_pin_exists',
+          params: {'p_restaurant_id': rid},
+        );
+        final settingsRow = await SupabaseConfig.client
+            .from('restaurant_settings')
+            .select('require_manager_pin_for_cancel')
+            .eq('restaurant_id', rid)
+            .maybeSingle();
+
+        final hasPin = hasPinRes == true;
+        final requirePin =
+            (settingsRow?['require_manager_pin_for_cancel'] as bool?) ?? true;
+        await _pinStorage.write(key: reqKey, value: requirePin.toString());
+        ConnectivityService().reportNetworkSuccess();
+        return (hasPin: hasPin, requirePin: requirePin);
+      } catch (e) {
+        if (_isNetworkError(e)) {
           ConnectivityService().reportNetworkFailure();
         }
       }
+    }
 
-      if (!cancelledOnline) {
-        await OfflineSyncManager().enqueueWrite(
-          type: 'order',
-          operation: 'update',
-          payload: {
-            'id': orderId,
-            'status': 'cancelled',
-            'nc_reason': reason,
-            'updated_at': nowIso,
-          },
+    final cachedReq = await _pinStorage.read(key: reqKey);
+    final cachedDigest = await _pinStorage.read(key: digestKey);
+    return (
+      hasPin: cachedDigest != null && cachedDigest.isNotEmpty,
+      requirePin: cachedReq != 'false',
+    );
+  }
+
+  Future<
+      ({
+        bool valid,
+        bool lockedOut,
+        bool offlineUnavailable,
+        String? errorMessage,
+      })> _verifyManagerCancelPin(String rid, String pin) async {
+    final cleanPin = pin.trim();
+    if (cleanPin.isEmpty) {
+      return (
+        valid: false,
+        lockedOut: false,
+        offlineUnavailable: false,
+        errorMessage: 'Manager PIN is required to cancel a bill.',
+      );
+    }
+
+    final digestKey = 'mgr_pin_digest_$rid';
+    final attemptsKey = 'mgr_pin_offline_attempts_$rid';
+    final lockoutKey = 'mgr_pin_offline_lockout_$rid';
+
+    if (ConnectivityService().isOnline.value) {
+      try {
+        final res = await SupabaseConfig.client.rpc(
+          'verify_manager_pin',
+          params: {'p_restaurant_id': rid, 'p_pin': cleanPin},
         );
-        await OfflineSyncManager().enqueueWrite(
-          type: 'kitchen_order',
-          operation: 'update',
-          payload: {
-            '_updateByOrderId': orderId,
-            'status': 'cancelled',
-            'bumped_at': nowIso,
-          },
+        ConnectivityService().reportNetworkSuccess();
+        final valid = res == true;
+        if (valid) {
+          await _pinStorage.write(key: digestKey, value: _hashPin(rid, cleanPin));
+          await _pinStorage.delete(key: attemptsKey);
+          await _pinStorage.delete(key: lockoutKey);
+        }
+        return (
+          valid: valid,
+          lockedOut: false,
+          offlineUnavailable: false,
+          errorMessage: null,
         );
-        if (rid != null && rid.isNotEmpty) {
-          await OfflineSyncManager().upsertLocalMirror(
-            'orders',
-            rid,
-            {'id': orderId, 'status': 'cancelled', 'updated_at': nowIso},
+      } catch (e) {
+        final msg = e.toString();
+        if (msg.contains('LOCKED_OUT')) {
+          return (
+            valid: false,
+            lockedOut: true,
+            offlineUnavailable: false,
+            errorMessage: null,
           );
         }
+        if (!_isNetworkError(e)) {
+          return (
+            valid: false,
+            lockedOut: false,
+            offlineUnavailable: false,
+            errorMessage: e is PostgrestException ? e.message : msg,
+          );
+        }
+        ConnectivityService().reportNetworkFailure();
       }
+    }
 
+    // Offline verification with persistent 5-attempt / 5-minute lockout
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final lockoutRaw = await _pinStorage.read(key: lockoutKey);
+    final lockoutMs = int.tryParse(lockoutRaw ?? '') ?? 0;
+    if (lockoutMs > nowMs) {
+      return (
+        valid: false,
+        lockedOut: true,
+        offlineUnavailable: false,
+        errorMessage: null,
+      );
+    }
+
+    final cachedDigest = await _pinStorage.read(key: digestKey);
+    if (cachedDigest == null || cachedDigest.isEmpty) {
+      return (
+        valid: false,
+        lockedOut: false,
+        offlineUnavailable: true,
+        errorMessage: null,
+      );
+    }
+
+    if (_hashPin(rid, cleanPin) == cachedDigest) {
+      await _pinStorage.delete(key: attemptsKey);
+      await _pinStorage.delete(key: lockoutKey);
+      return (
+        valid: true,
+        lockedOut: false,
+        offlineUnavailable: false,
+        errorMessage: null,
+      );
+    }
+
+    final attempts = (int.tryParse((await _pinStorage.read(key: attemptsKey)) ?? '') ?? 0) + 1;
+    await _pinStorage.write(key: attemptsKey, value: attempts.toString());
+    if (attempts >= 5) {
+      await _pinStorage.write(
+        key: lockoutKey,
+        value: (nowMs + const Duration(minutes: 5).inMilliseconds).toString(),
+      );
+      return (
+        valid: false,
+        lockedOut: true,
+        offlineUnavailable: false,
+        errorMessage: null,
+      );
+    }
+
+    return (
+      valid: false,
+      lockedOut: false,
+      offlineUnavailable: false,
+      errorMessage: null,
+    );
+  }
+
+  Future<void> _logBillCancellation({
+    required String rid,
+    required String? orderId,
+    required String billNumber,
+    required String? customerName,
+    required double billAmount,
+    required String? paymentMethod,
+    required String? orderStatusBefore,
+    required String attemptStatus,
+    required String? staffId,
+    required String staffName,
+    String? approvedByRole,
+    required String reason,
+    required bool isOffline,
+  }) async {
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final logRow = <String, dynamic>{
+      'id': _cancelUuid.v4(),
+      'restaurant_id': rid,
+      'order_id': orderId,
+      'bill_number': billNumber,
+      'customer_name': customerName,
+      'bill_amount': billAmount,
+      'payment_method': paymentMethod,
+      'order_status_before': orderStatusBefore,
+      'attempt_status': attemptStatus,
+      if (staffId != null && staffId.isNotEmpty) 'attempted_by': staffId,
+      'attempted_by_name': staffName,
+      'approved_by_role': attemptStatus == 'approved' ? approvedByRole : null,
+      'reason': reason,
+      'source': 'orders',
+      'created_at': nowIso,
+    };
+
+    if (isOffline || !ConnectivityService().isOnline.value) {
+      await OfflineSyncManager().enqueueWrite(
+        type: 'bill_cancellation_log',
+        operation: 'insert',
+        payload: logRow,
+      );
+      return;
+    }
+
+    try {
+      await SupabaseConfig.client.from('bill_cancellation_logs').insert(logRow);
+      ConnectivityService().reportNetworkSuccess();
+    } on PostgrestException catch (e) {
+      if (e.code == '23503' && logRow['order_id'] != null) {
+        final fallbackRow = Map<String, dynamic>.from(logRow)..['order_id'] = null;
+        try {
+          await SupabaseConfig.client
+              .from('bill_cancellation_logs')
+              .insert(fallbackRow);
+          return;
+        } catch (_) {}
+      }
+      debugPrint('[OrdersScreen] Log insert PostgrestException, queueing: $e');
+      await OfflineSyncManager().enqueueWrite(
+        type: 'bill_cancellation_log',
+        operation: 'insert',
+        payload: logRow,
+      );
+    } catch (e) {
+      debugPrint('[OrdersScreen] Log insert network error, queueing: $e');
+      if (_isNetworkError(e)) {
+        ConnectivityService().reportNetworkFailure();
+      }
+      await OfflineSyncManager().enqueueWrite(
+        type: 'bill_cancellation_log',
+        operation: 'insert',
+        payload: logRow,
+      );
+    }
+
+    try {
+      await SupabaseConfig.client.functions.invoke(
+        'notify-bill-cancel',
+        body: {
+          'restaurantId': rid,
+          'eventType': 'bill_cancel_attempt',
+          'attemptStatus': attemptStatus,
+          'staffName': staffName,
+          'billNumber': billNumber,
+          if (customerName != null && customerName.isNotEmpty)
+            'customerName': customerName,
+          'billAmount': billAmount,
+          if (paymentMethod != null && paymentMethod.isNotEmpty)
+            'paymentMethod': paymentMethod,
+          'reason': reason,
+          'timestamp': nowIso,
+        },
+      );
+    } catch (e) {
+      debugPrint('[OrdersScreen] WhatsApp edge alert skipped: $e');
+    }
+  }
+
+  Future<void> _confirmCancelOrder(Map<String, dynamic> order) async {
+    final orderId = order['id']?.toString() ?? '';
+    final rid = AccessController().restaurantId;
+    if (orderId.isEmpty || rid == null || rid.isEmpty) return;
+
+    final shortBillNum = (order['order_number'] != null &&
+            order['order_number'].toString().trim().isNotEmpty)
+        ? '#${order['order_number']}'
+        : (orderId.length > 8 ? '#${orderId.substring(0, 8)}' : '#$orderId');
+    final customerName = order['customer_name']?.toString();
+    final billAmount = (order['total'] is num)
+        ? (order['total'] as num).toDouble()
+        : double.tryParse(order['total']?.toString() ?? '0') ?? 0.0;
+    final paymentMethod = order['payment_method']?.toString();
+    final statusBefore = order['status']?.toString();
+    final isLocalOnlyOrder = order['_offline'] == true;
+    final staffId = AccessController().userId;
+    final staffName = AccessController().serverName ?? 'Staff';
+
+    final reasonController = TextEditingController();
+    final pinController = TextEditingController();
+    var initStarted = false;
+    var loadingSettings = true;
+    var hasPin = true;
+    var requirePin = true;
+    var submitting = false;
+    String? accessDeniedMsg;
+    var cancelledOnlineResult = false;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          if (!initStarted) {
+            initStarted = true;
+            _loadManagerCancelSettings(rid).then((settings) {
+              if (!ctx.mounted) return;
+              setDialogState(() {
+                hasPin = settings.hasPin;
+                requirePin = settings.requirePin;
+                loadingSettings = false;
+              });
+            });
+          }
+
+          return AlertDialog(
+            title: const Row(
+              children: [
+                Icon(LucideIcons.shieldAlert, color: AppColors.destructive, size: 20),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Cancel / Void Order',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
+                  ),
+                ),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.grey.withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      '$shortBillNum • ${customerName ?? 'Guest'} • ${currencyFormatter.format(billAmount)}',
+                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Cancellation reason (mandatory for audit):',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: reasonController,
+                    enabled: !submitting,
+                    decoration: const InputDecoration(
+                      hintText: 'e.g. Guest changed mind, Entered by mistake',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  if (loadingSettings)
+                    const Row(
+                      children: [
+                        SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                        SizedBox(width: 8),
+                        Text('Checking Manager PIN policy...', style: TextStyle(fontSize: 12)),
+                      ],
+                    )
+                  else if (requirePin) ...[
+                    TextField(
+                      controller: pinController,
+                      enabled: !submitting && hasPin,
+                      obscureText: true,
+                      keyboardType: TextInputType.number,
+                      maxLength: 6,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      decoration: const InputDecoration(
+                        labelText: 'Manager PIN (4–6 digits)',
+                        hintText: 'Enter Manager PIN',
+                        prefixIcon: Icon(LucideIcons.lock, size: 18),
+                        border: OutlineInputBorder(),
+                        counterText: '',
+                        isDense: true,
+                      ),
+                    ),
+                    if (!hasPin)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          'ACCESS DENIED: Manager Cancel PIN is not configured yet. Ask Owner/Admin to set it.',
+                          style: TextStyle(
+                            color: AppColors.destructive,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                  ] else
+                    const Text(
+                      'Manager PIN not required by current restaurant policy.',
+                      style: TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                  if (accessDeniedMsg != null) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: AppColors.destructive.withOpacity(0.1),
+                        border: Border.all(color: AppColors.destructive.withOpacity(0.5)),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        accessDeniedMsg!,
+                        style: const TextStyle(
+                          color: AppColors.destructive,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: submitting ? null : () => Navigator.pop(ctx, false),
+                child: const Text('Back'),
+              ),
+              ElevatedButton(
+                onPressed: (loadingSettings || submitting || (requirePin && !hasPin))
+                    ? null
+                    : () async {
+                        final reason = reasonController.text.trim();
+                        if (reason.isEmpty) {
+                          setDialogState(() {
+                            accessDeniedMsg = 'Please enter a cancellation reason.';
+                          });
+                          return;
+                        }
+
+                        if (requirePin && pinController.text.trim().isEmpty) {
+                          setDialogState(() {
+                            accessDeniedMsg =
+                                'ACCESS DENIED: Manager PIN is required to cancel a bill.';
+                          });
+                          return;
+                        }
+
+                        setDialogState(() {
+                          submitting = true;
+                          accessDeniedMsg = null;
+                        });
+
+                        if (requirePin) {
+                          final verifyRes = await _verifyManagerCancelPin(
+                            rid,
+                            pinController.text,
+                          );
+
+                          if (verifyRes.lockedOut) {
+                            await _logBillCancellation(
+                              rid: rid,
+                              orderId: isLocalOnlyOrder ? null : orderId,
+                              billNumber: shortBillNum,
+                              customerName: customerName,
+                              billAmount: billAmount,
+                              paymentMethod: paymentMethod,
+                              orderStatusBefore: statusBefore,
+                              attemptStatus: 'denied',
+                              staffId: staffId,
+                              staffName: staffName,
+                              reason: '$reason (PIN locked out)',
+                              isOffline: !ConnectivityService().isOnline.value,
+                            );
+                            if (!ctx.mounted) return;
+                            setDialogState(() {
+                              submitting = false;
+                              pinController.clear();
+                              accessDeniedMsg =
+                                  'ACCESS DENIED: Too many wrong PIN attempts. Locked for 5 minutes. Owner has been alerted.';
+                            });
+                            return;
+                          }
+
+                          if (verifyRes.offlineUnavailable) {
+                            if (!ctx.mounted) return;
+                            setDialogState(() {
+                              submitting = false;
+                              accessDeniedMsg =
+                                  'ACCESS DENIED: Connect to the internet or verify Manager PIN once online before cancelling offline.';
+                            });
+                            return;
+                          }
+
+                          if (verifyRes.errorMessage != null) {
+                            if (!ctx.mounted) return;
+                            setDialogState(() {
+                              submitting = false;
+                              accessDeniedMsg =
+                                  'ACCESS DENIED: ${verifyRes.errorMessage}';
+                            });
+                            return;
+                          }
+
+                          if (!verifyRes.valid) {
+                            await _logBillCancellation(
+                              rid: rid,
+                              orderId: isLocalOnlyOrder ? null : orderId,
+                              billNumber: shortBillNum,
+                              customerName: customerName,
+                              billAmount: billAmount,
+                              paymentMethod: paymentMethod,
+                              orderStatusBefore: statusBefore,
+                              attemptStatus: 'denied',
+                              staffId: staffId,
+                              staffName: staffName,
+                              reason: reason,
+                              isOffline: !ConnectivityService().isOnline.value,
+                            );
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'ACCESS DENIED: Invalid Manager PIN. Attempt logged.',
+                                  ),
+                                  backgroundColor: AppColors.destructive,
+                                ),
+                              );
+                            }
+                            if (!ctx.mounted) return;
+                            setDialogState(() {
+                              submitting = false;
+                              pinController.clear();
+                              accessDeniedMsg =
+                                  'ACCESS DENIED: Invalid Manager PIN. This attempt has been logged and sent to the owner.';
+                            });
+                            return;
+                          }
+                        }
+
+                        // PIN verified (or PIN policy disabled): execute soft-cancel
+                        final nowIso = DateTime.now().toUtc().toIso8601String();
+                        final approvedByRole =
+                            requirePin ? 'manager_pin' : 'no_pin_policy';
+                        var cancelledOnline = false;
+                        String? dbErrorMsg;
+
+                        if (!isLocalOnlyOrder && ConnectivityService().isOnline.value) {
+                          try {
+                            await SupabaseConfig.client.from('orders').update({
+                              'status': 'cancelled',
+                              'nc_reason': reason,
+                              'cancellation_reason': reason,
+                              'cancelled_at': nowIso,
+                              if (staffId != null && staffId.isNotEmpty)
+                                'cancelled_by': staffId,
+                              'cancelled_by_name': staffName,
+                              'cancel_approved_by': approvedByRole,
+                              'updated_at': nowIso,
+                            }).eq('id', orderId);
+
+                            await SupabaseConfig.client
+                                .from('kitchen_orders')
+                                .update({
+                              'status': 'cancelled',
+                              'bumped_at': nowIso,
+                              'updated_at': nowIso,
+                            }).eq('order_id', orderId);
+
+                            await SupabaseConfig.client
+                                .from('pos_transactions')
+                                .update({
+                              'status': 'cancelled',
+                            }).eq('order_id', orderId);
+
+                            ConnectivityService().reportNetworkSuccess();
+                            cancelledOnline = true;
+                          } catch (e) {
+                            debugPrint('[OrdersScreen] Cancel error: $e');
+                            if (_isNetworkError(e)) {
+                              ConnectivityService().reportNetworkFailure();
+                            } else {
+                              dbErrorMsg = e is PostgrestException
+                                  ? e.message
+                                  : e.toString();
+                            }
+                          }
+                        }
+
+                        if (dbErrorMsg != null) {
+                          if (!ctx.mounted) return;
+                          setDialogState(() {
+                            submitting = false;
+                            accessDeniedMsg = 'Cancellation failed: $dbErrorMsg';
+                          });
+                          return;
+                        }
+
+                        if (!cancelledOnline) {
+                          await OfflineSyncManager().enqueueWrite(
+                            type: 'order',
+                            operation: 'update',
+                            payload: {
+                              'id': orderId,
+                              'status': 'cancelled',
+                              'nc_reason': reason,
+                              'cancellation_reason': reason,
+                              'cancelled_at': nowIso,
+                              if (staffId != null && staffId.isNotEmpty)
+                                'cancelled_by': staffId,
+                              'cancelled_by_name': staffName,
+                              'cancel_approved_by': approvedByRole,
+                              'updated_at': nowIso,
+                            },
+                          );
+                          await OfflineSyncManager().enqueueWrite(
+                            type: 'kitchen_order',
+                            operation: 'update',
+                            payload: {
+                              '_updateByOrderId': orderId,
+                              'status': 'cancelled',
+                              'bumped_at': nowIso,
+                              'updated_at': nowIso,
+                            },
+                          );
+                          await OfflineSyncManager().enqueueWrite(
+                            type: 'pos_transaction',
+                            operation: 'update',
+                            payload: {
+                              '_updateByOrderId': orderId,
+                              'status': 'cancelled',
+                            },
+                          );
+                          await OfflineSyncManager().upsertLocalMirror(
+                            'orders',
+                            rid,
+                            {
+                              'id': orderId,
+                              'status': 'cancelled',
+                              'nc_reason': reason,
+                              'cancellation_reason': reason,
+                              'cancelled_at': nowIso,
+                              'cancel_approved_by': approvedByRole,
+                              'updated_at': nowIso,
+                            },
+                          );
+                        }
+
+                        await _logBillCancellation(
+                          rid: rid,
+                          orderId: orderId,
+                          billNumber: shortBillNum,
+                          customerName: customerName,
+                          billAmount: billAmount,
+                          paymentMethod: paymentMethod,
+                          orderStatusBefore: statusBefore,
+                          attemptStatus: 'approved',
+                          staffId: staffId,
+                          staffName: staffName,
+                          approvedByRole: approvedByRole,
+                          reason: reason,
+                          isOffline: !cancelledOnline,
+                        );
+
+                        cancelledOnlineResult = cancelledOnline;
+                        if (ctx.mounted) {
+                          Navigator.pop(ctx, true);
+                        }
+                      },
+                style: ElevatedButton.styleFrom(backgroundColor: AppColors.destructive),
+                child: submitting
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Text('Void Order', style: TextStyle(color: Colors.white)),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    reasonController.dispose();
+    pinController.dispose();
+
+    if (confirmed == true) {
       _loadOrders(silent: true);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            cancelledOnline
+            cancelledOnlineResult
                 ? 'Order has been cancelled / voided'
                 : 'Cancellation queued offline',
           ),

@@ -12,19 +12,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Receipt, Printer, Trash2, X, Check } from "lucide-react";
 import type { OrderItem } from "@/types/orders";
 import type { ConfirmStepProps } from "../types";
+import { useRestaurantId } from "@/hooks/useRestaurantId";
+import { ManagerPinCancelModal } from "@/components/Orders/ManagerPinCancelModal";
 
 export const ConfirmStep: React.FC<ConfirmStepProps> = ({
   orderItems,
@@ -65,8 +57,10 @@ export const ConfirmStep: React.FC<ConfirmStepProps> = ({
   // State
   isSaving,
   detectedReservation,
+  orderId,
 }) => {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const { restaurantId } = useRestaurantId();
 
   return (
     <div className="space-y-6 p-2">
@@ -359,30 +353,24 @@ export const ConfirmStep: React.FC<ConfirmStepProps> = ({
         Delete Order
       </Button>
 
-      {/* Delete Confirmation Dialog */}
-      <AlertDialog open={showDeleteConfirm} onOpenChange={setShowDeleteConfirm}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete Order</AlertDialogTitle>
-            <AlertDialogDescription>
-              Are you sure you want to delete this order permanently? This
-              action cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                setShowDeleteConfirm(false);
-                onDeleteOrder();
-              }}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {/* Manager PIN Bill Cancellation Modal */}
+      <ManagerPinCancelModal
+        open={showDeleteConfirm}
+        onOpenChange={setShowDeleteConfirm}
+        restaurantId={restaurantId}
+        target={{
+          orderId: orderId || null,
+          billNumber: tableNumber ? `Table ${tableNumber}` : "POS Order",
+          customerName:
+            customerName || (tableNumber ? `Table ${tableNumber}` : "POS Order"),
+          amount: Number(total) || 0,
+          orderStatus: "active",
+          source: "pos",
+        }}
+        onAuthorizedCancel={async () => {
+          await Promise.resolve(onDeleteOrder());
+        }}
+      />
 
       {/* Send Bill Checkbox + Mobile Input */}
       <Card className="p-4 bg-muted/30 border-2 border-primary/20">

@@ -24,7 +24,9 @@ export interface QueuedWrite {
     | "order_delete"
     | "deduct_inventory"
     | "loyalty_redemption"
-    | "room_food_order";
+    | "room_food_order"
+    | "bill_cancellation_log"
+    | "pos_transaction_cancel";
   operation?: "insert" | "upsert" | "update" | "delete";
   payload: Record<string, unknown>;
   timestamp: number; // ms epoch — used for last-write-wins
@@ -108,7 +110,7 @@ export interface OfflineQsrOrder {
   tableId?: string | null;
   tableName?: string | null;
   orderType: "dine_in" | "takeaway" | "delivery" | "nc";
-  status: "new" | "preparing" | "ready" | "served" | "held" | "completed" | "deleted";
+  status: "new" | "preparing" | "ready" | "served" | "held" | "completed" | "deleted" | "cancelled";
   priority: "normal" | "rush" | "vip";
   roundNumber?: number;
   orderNumber?: number | null;

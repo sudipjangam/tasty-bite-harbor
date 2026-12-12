@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
@@ -15,6 +15,8 @@ import {
 import { Receipt, Printer, Trash2, X, Check } from "lucide-react";
 import type { OrderConfirmationProps } from "./types";
 import { useCurrencyContext } from "@/contexts/CurrencyContext";
+import { useRestaurantId } from "@/hooks/useRestaurantId";
+import { ManagerPinCancelModal } from "@/components/Orders/ManagerPinCancelModal";
 
 const OrderConfirmation: React.FC<OrderConfirmationProps> = ({
   orderItems,
@@ -49,6 +51,8 @@ const OrderConfirmation: React.FC<OrderConfirmationProps> = ({
   onCheckReservation,
 }) => {
   const { symbol: currencySymbol } = useCurrencyContext();
+  const { restaurantId } = useRestaurantId();
+  const [showCancelModal, setShowCancelModal] = useState(false);
   return (
     <div className="space-y-6 p-2">
       <div className="text-center">
@@ -313,10 +317,32 @@ const OrderConfirmation: React.FC<OrderConfirmationProps> = ({
         </Button>
       </div>
 
-      <Button variant="destructive" onClick={onDeleteOrder} className="w-full">
+      <Button
+        variant="destructive"
+        onClick={() => setShowCancelModal(true)}
+        className="w-full"
+      >
         <Trash2 className="w-4 h-4 mr-2" />
         Delete Order
       </Button>
+
+      <ManagerPinCancelModal
+        open={showCancelModal}
+        onOpenChange={setShowCancelModal}
+        restaurantId={restaurantId}
+        target={{
+          orderId: null,
+          billNumber: tableNumber ? `Table ${tableNumber}` : "POS Order",
+          customerName:
+            customerName || (tableNumber ? `Table ${tableNumber}` : "POS Order"),
+          amount: Number(total) || 0,
+          orderStatus: "active",
+          source: "pos",
+        }}
+        onAuthorizedCancel={async () => {
+          await Promise.resolve(onDeleteOrder());
+        }}
+      />
 
       {/* Send Bill Checkbox + Mobile Input */}
       <Card className="p-4 bg-muted/30 border-2 border-primary/20">

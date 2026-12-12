@@ -176,7 +176,7 @@ export const useQSRTables = () => {
           // M-5: Ignore already-synced mirrors once a fresh live fetch succeeded
           continue;
         }
-        if (lo.status === "completed" || lo.status === "deleted") {
+        if (lo.status === "completed" || lo.status === "deleted" || lo.status === "cancelled") {
           if (!serverFetchSucceeded || !lo.synced) {
             orderMap.delete(lo.id);
           }

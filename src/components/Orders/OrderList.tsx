@@ -9,6 +9,8 @@ import { EnhancedSkeleton } from "@/components/ui/enhanced-skeleton";
 import { AlertCircle, Trash2, CreditCard, Banknote, Smartphone, Clock } from "lucide-react";
 import AdaptivePaymentDialog from "@/components/Orders/POS/AdaptivePaymentDialog";
 import { useRestaurantId } from "@/hooks/useRestaurantId";
+import { useAuth } from "@/hooks/useAuth";
+import { ManagerPinCancelModal, type ApprovedByRole } from "@/components/Orders/ManagerPinCancelModal";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -41,9 +43,15 @@ const OrderList: React.FC<OrderListProps> = ({
   const [pendingCompleteOrder, setPendingCompleteOrder] = useState<Order | null>(null);
   const { toast } = useToast();
   const { restaurantId } = useRestaurantId();
+  const { user } = useAuth();
   const queryClient = useQueryClient();
 
   const handleStatusChange = async (orderId: string, newStatus: string) => {
+    if (newStatus === "cancelled") {
+      setOrderToDelete(orderId);
+      return;
+    }
+
     // When completing an order that has no payment_method, prompt for it
     if (newStatus === "completed") {
       const order = orders.find(o => o.id === orderId);
@@ -195,46 +203,73 @@ const OrderList: React.FC<OrderListProps> = ({
     setOrderToDelete(orderId);
   };
 
-  const executeDeleteOrder = async () => {
+  const executeDeleteOrder = async (
+    reason: string,
+    approvedByRole: ApprovedByRole,
+  ) => {
     if (!orderToDelete) return;
 
+    const nowIso = new Date().toISOString();
+    const staffName =
+      [user?.first_name, user?.last_name].filter(Boolean).join(" ") ||
+      user?.email ||
+      "Staff";
+
     try {
-      // First delete related kitchen_orders to satisfy foreign key constraints
+      // Soft-cancel related kitchen_orders (preserve audit trail)
       const { error: kitchenError } = await supabase
         .from("kitchen_orders" as any)
-        .delete()
+        .update({ status: "cancelled", bumped_at: nowIso, updated_at: nowIso })
         .eq("order_id", orderToDelete);
 
-      if (kitchenError) {
-        console.error("Error deleting kitchen orders:", kitchenError);
-      }
+      if (kitchenError) throw kitchenError;
 
+      // Soft-cancel order in orders table (never hard-delete)
       const { error } = await supabase
         .from("orders")
-        .delete()
+        .update({
+          status: "cancelled",
+          cancellation_reason: reason,
+          cancelled_at: nowIso,
+          cancelled_by: user?.id || null,
+          cancelled_by_name: staffName,
+          cancel_approved_by: approvedByRole,
+          updated_at: nowIso,
+        } as any)
         .eq("id", orderToDelete);
 
       if (error) throw error;
 
+      // Also mark pos_transactions cancelled
+      const { error: txnError } = await supabase
+        .from("pos_transactions")
+        .update({ status: "cancelled" })
+        .eq("order_id", orderToDelete);
+
+      if (txnError) throw txnError;
+
       toast({
-        title: "Order Deleted",
-        description: "Order has been successfully deleted.",
+        title: "Bill Cancelled",
+        description:
+          approvedByRole === "manager_pin"
+            ? "Order has been cancelled and logged (Manager PIN verified)."
+            : "Order has been cancelled and logged.",
       });
 
       onOrdersChange();
-      // Invalidate KDS and QSR caches
       queryClient.invalidateQueries({ queryKey: ["active-kitchen-orders"] });
       queryClient.invalidateQueries({ queryKey: ["qs-active-orders"] });
       queryClient.invalidateQueries({ queryKey: ["all-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["orders"] });
+      queryClient.invalidateQueries({ queryKey: ["qsr-todays-revenue"] });
     } catch (error) {
-      console.error("Error deleting order:", error);
+      console.error("Error cancelling order:", error);
       toast({
         variant: "destructive",
-        title: "Delete Failed",
-        description: "Could not delete the order. Please try again.",
+        title: "Cancellation Failed",
+        description: "Could not cancel the order. Please try again.",
       });
-    } finally {
-      setOrderToDelete(null);
+      throw error;
     }
   };
 
@@ -465,34 +500,35 @@ const OrderList: React.FC<OrderListProps> = ({
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Delete Confirmation Dialog */}
-      <AlertDialog
-        open={orderToDelete !== null}
-        onOpenChange={(open) => {
-          if (!open) setOrderToDelete(null);
-        }}
-      >
-        <AlertDialogContent className="rounded-2xl">
-          <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2">
-              <Trash2 className="w-5 h-5 text-red-500" />
-              Delete Order
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              Are you sure you want to delete this order? This action cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel className="rounded-xl">Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={executeDeleteOrder}
-              className="bg-red-500 hover:bg-red-600 text-white rounded-xl"
-            >
-              Delete Order
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {/* Manager PIN Bill Cancellation Modal */}
+      {(() => {
+        const targetOrder = orderToDelete
+          ? orders.find((o) => o.id === orderToDelete) || null
+          : null;
+        return (
+          <ManagerPinCancelModal
+            open={orderToDelete !== null}
+            onOpenChange={(open) => {
+              if (!open) setOrderToDelete(null);
+            }}
+            restaurantId={restaurantId}
+            target={
+              targetOrder
+                ? {
+                    orderId: targetOrder.id,
+                    billNumber: targetOrder.customer_name || `#${targetOrder.id.slice(0, 6)}`,
+                    customerName: targetOrder.customer_name,
+                    amount: Number(targetOrder.total) || 0,
+                    paymentMethod: targetOrder.payment_method || null,
+                    orderStatus: targetOrder.status,
+                    source: "orders",
+                  }
+                : null
+            }
+            onAuthorizedCancel={executeDeleteOrder}
+          />
+        );
+      })()}
     </div>
   );
 };

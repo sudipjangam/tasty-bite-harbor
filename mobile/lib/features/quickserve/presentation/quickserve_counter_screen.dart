@@ -277,7 +277,7 @@ class _QuickServeCounterScreenState extends State<QuickServeCounterScreen> {
       'order_id': orderId,
       'source': 'QuickServe',
       'order_type': isNc
-          ? 'non-chargeable'
+          ? 'nc'
           : (_orderType == 'delivery' ? 'delivery' : 'takeaway'),
       'status': 'preparing',
       'customer_name': '$custName (#$tokenNumber)',

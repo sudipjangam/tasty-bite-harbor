@@ -1603,7 +1603,7 @@ const PaymentDialog = ({
                   ...(customerName.trim() && { customer_name: customerName.trim() }),
                   ...(customerMobile.trim() && { customer_phone: customerMobile.trim() }),
                   ...(method === "nc" && {
-                    order_type: "non-chargeable",
+                    order_type: "nc",
                     nc_reason: ncReason,
                   }),
                 },
@@ -1620,7 +1620,7 @@ const PaymentDialog = ({
                   ...(customerName.trim() && { customer_name: customerName.trim() }),
                   ...(customerMobile.trim() && { customer_phone: customerMobile.trim() }),
                   ...(method === "nc" && {
-                    order_type: "non-chargeable",
+                    order_type: "nc",
                     nc_reason: ncReason,
                   }),
                 },
@@ -1872,7 +1872,7 @@ const PaymentDialog = ({
                     ...(customerName.trim() && { customer_name: customerName.trim() }),
                     ...(customerMobile.trim() && { customer_phone: customerMobile.trim() }),
                     ...(isNC && {
-                      order_type: "non-chargeable",
+                      order_type: "nc",
                       nc_reason: ncReason,
                     }),
                   })
@@ -1888,7 +1888,7 @@ const PaymentDialog = ({
                     ...(customerName.trim() && { customer_name: customerName.trim() }),
                     ...(customerMobile.trim() && { customer_phone: customerMobile.trim() }),
                     ...(isNC && {
-                      order_type: "non-chargeable",
+                      order_type: "nc",
                       nc_reason: ncReason,
                     }),
                   })

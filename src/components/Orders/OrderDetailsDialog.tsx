@@ -36,6 +36,12 @@ import {
 import { useForm } from "react-hook-form";
 import PaymentMethodSelector from "../Shared/PaymentMethodSelector";
 import { useCurrencyContext } from "@/contexts/CurrencyContext";
+import { useRestaurantId } from "@/hooks/useRestaurantId";
+import { useAuth } from "@/hooks/useAuth";
+import {
+  ManagerPinCancelModal,
+  type ApprovedByRole,
+} from "@/components/Orders/ManagerPinCancelModal";
 
 interface OrderItem {
   name: string;
@@ -68,7 +74,10 @@ const OrderDetailsDialog = ({
 }: OrderDetailsDialogProps) => {
   const { toast } = useToast();
   const { symbol: currencySymbol } = useCurrencyContext();
+  const { restaurantId } = useRestaurantId();
+  const { user } = useAuth();
   const queryClient = useQueryClient();
+  const [showCancelModal, setShowCancelModal] = useState(false);
   const [showEditForm, setShowEditForm] = useState(false);
   const [showPaymentDialog, setShowPaymentDialog] = useState(false);
   const [promotionCode, setPromotionCode] = useState("");
@@ -122,6 +131,7 @@ const OrderDetailsDialog = ({
       setShowPaymentDialog(false);
       setPaymentMethod("cash");
       setShowQRPayment(false);
+      setShowCancelModal(false);
     }
   }, [isOpen]);
 
@@ -233,10 +243,15 @@ const OrderDetailsDialog = ({
   const handleUpdateStatus = async (
     newStatus: "completed" | "pending" | "preparing" | "ready" | "cancelled",
   ) => {
+    if (newStatus === "cancelled") {
+      setShowCancelModal(true);
+      return;
+    }
+
     try {
       // Update kitchen_orders status and set bumped_at for terminal states
       const kitchenUpdate: Record<string, any> = { status: newStatus };
-      if (newStatus === "completed" || newStatus === "cancelled") {
+      if (newStatus === "completed") {
         kitchenUpdate.bumped_at = new Date().toISOString();
       }
 
@@ -288,6 +303,95 @@ const OrderDetailsDialog = ({
         title: "Update Failed",
         description: "Failed to update order status",
       });
+    }
+  };
+
+  const executeAuthorizedCancel = async (
+    reason: string,
+    approvedByRole: ApprovedByRole,
+  ) => {
+    const nowIso = new Date().toISOString();
+    const staffName =
+      [user?.first_name, user?.last_name].filter(Boolean).join(" ") ||
+      user?.email ||
+      "Staff";
+
+    try {
+      const { error: kitchenError } = await supabase
+        .from("kitchen_orders")
+        .update({ status: "cancelled", bumped_at: nowIso, updated_at: nowIso })
+        .eq("id", order.id);
+
+      if (kitchenError) throw kitchenError;
+
+      let linkedOrderId = (orderDetails as any)?.order_id ?? null;
+      if (!linkedOrderId) {
+        const { data: kitchenRow } = await supabase
+          .from("kitchen_orders")
+          .select("order_id")
+          .eq("id", order.id)
+          .maybeSingle();
+        linkedOrderId = kitchenRow?.order_id ?? null;
+      }
+      if (linkedOrderId) {
+        const { error: orderError } = await supabase
+          .from("orders")
+          .update({
+            status: "cancelled",
+            cancellation_reason: reason,
+            cancelled_at: nowIso,
+            cancelled_by: user?.id || null,
+            cancelled_by_name: staffName,
+            cancel_approved_by: approvedByRole,
+            updated_at: nowIso,
+          } as any)
+          .eq("id", linkedOrderId);
+
+        if (orderError) throw orderError;
+
+        const { error: txnError } = await supabase
+          .from("pos_transactions")
+          .update({ status: "cancelled" })
+          .eq("order_id", linkedOrderId);
+
+        if (txnError) throw txnError;
+      } else {
+        const { error: txnError } = await supabase
+          .from("pos_transactions")
+          .update({ status: "cancelled" })
+          .eq("kitchen_order_id", order.id);
+
+        if (txnError) throw txnError;
+      }
+
+      toast({
+        title: "Order Cancelled",
+        description:
+          approvedByRole === "manager_pin"
+            ? "Order has been cancelled and logged (Manager PIN verified)."
+            : "Order has been cancelled and logged.",
+      });
+
+      queryClient.invalidateQueries({ queryKey: ["active-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["active-kitchen-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["qs-active-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["all-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["orders"] });
+      queryClient.invalidateQueries({ queryKey: ["quickserve-todays-count"] });
+      queryClient.invalidateQueries({
+        queryKey: ["quickserve-todays-revenue"],
+      });
+      queryClient.invalidateQueries({ queryKey: ["qsr-todays-revenue"] });
+
+      onClose();
+    } catch (error) {
+      console.error("Error cancelling order:", error);
+      toast({
+        variant: "destructive",
+        title: "Cancellation Failed",
+        description: "Failed to cancel order",
+      });
+      throw error;
     }
   };
 
@@ -919,6 +1023,22 @@ const OrderDetailsDialog = ({
           <Button onClick={onClose}>Close</Button>
         </div>
       </DialogContent>
+      <ManagerPinCancelModal
+        open={showCancelModal}
+        onOpenChange={setShowCancelModal}
+        restaurantId={restaurantId}
+        target={{
+          orderId: (orderDetails as any)?.order_id || null,
+          kitchenOrderId: order.id,
+          billNumber: order.source,
+          customerName: orderDetails?.customer_name || order.source,
+          amount: Number(grandTotal) || 0,
+          paymentMethod: orderDetails?.payment_method || null,
+          orderStatus: order.status,
+          source: "orders",
+        }}
+        onAuthorizedCancel={executeAuthorizedCancel}
+      />
     </Dialog>
   );
 };

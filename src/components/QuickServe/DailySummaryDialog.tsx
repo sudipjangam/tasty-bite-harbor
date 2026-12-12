@@ -41,6 +41,7 @@ import {
   Trash2,
   Receipt,
 } from "lucide-react";
+import { CashDrawerReconciliation } from "@/components/Reporting/CashDrawerReconciliation";
 
 export interface PaymentBreakdown {
   cash: number;
@@ -187,7 +188,12 @@ export const DailySummaryDialog: React.FC<DailySummaryDialogProps> = ({
         const allLocalOrders = await getLocalOrdersByRestaurant(restaurantId!);
         const deletedSyncedIds = new Set(
           allLocalOrders
-            .filter((lo) => lo.status === "deleted" && lo.orderId && syncedIds.has(lo.orderId))
+            .filter(
+              (lo) =>
+                (lo.status === "deleted" || lo.status === "cancelled") &&
+                lo.orderId &&
+                syncedIds.has(lo.orderId),
+            )
             .map((lo) => lo.orderId as string),
         );
         const localOrders = allLocalOrders.filter((lo) => {
@@ -1459,6 +1465,11 @@ ${extrasSection}${plSection}${notesSection}
                     ))}
                 </div>
               </div>
+
+              {/* Shift-End Cash Drawer Match */}
+              {!initialData && (
+                <CashDrawerReconciliation reportDate={displayDate} compact />
+              )}
 
               {/* Top Items */}
               {summary.topItems.length > 0 && (

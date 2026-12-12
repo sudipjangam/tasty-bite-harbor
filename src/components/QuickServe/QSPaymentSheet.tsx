@@ -894,7 +894,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
           "kitchen_order",
           {
             _updateByOrderId: existingOrder.id,
-            order_type: "non-chargeable",
+            order_type: "nc",
             nc_reason: ncReason || null,
             updated_at: nowIso,
           },
@@ -964,7 +964,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
               source: "QuickServe",
               status: "preparing",
               items: newKitchenItems,
-              order_type: isNC ? "non-chargeable" : "takeaway",
+              order_type: isNC ? "nc" : "takeaway",
               customer_name: finalCustomerName,
               server_name: attendantName,
               priority: "normal",
@@ -1131,7 +1131,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
             source: "QuickServe",
             status: "preparing",
             items: kitchenItems,
-            order_type: isNC ? "non-chargeable" : "takeaway",
+            order_type: isNC ? "nc" : "takeaway",
             customer_name: finalCustomerName,
             server_name: attendantName,
             priority: "normal",
@@ -1437,7 +1437,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
           await supabase
             .from("kitchen_orders")
             .update({
-              order_type: "non-chargeable",
+              order_type: "nc",
               nc_reason: ncReason,
             })
             .eq("order_id", existingOrder.id);
@@ -1489,7 +1489,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
                 source: "QuickServe",
                 status: "preparing",
                 items: newKitchenItems,
-                order_type: isNC ? "non-chargeable" : "takeaway",
+                order_type: isNC ? "nc" : "takeaway",
                 customer_name: finalCustomerName,
                 server_name: attendantName,
                 priority: "normal",
@@ -1625,7 +1625,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
             source: `QuickServe`,
             status: "preparing",
             items: kitchenItems,
-            order_type: isNC ? "non-chargeable" : "takeaway",
+            order_type: isNC ? "nc" : "takeaway",
             customer_name: finalCustomerName,
             server_name: attendantName,
             priority: "normal",

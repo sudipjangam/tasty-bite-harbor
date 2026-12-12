@@ -302,7 +302,7 @@ export const QSActiveOrders: React.FC<QSActiveOrdersProps> = ({
         }
         for (const lo of localOrders) {
           const targetId = lo.orderId || lo.id;
-          if (lo.status === "deleted") {
+          if (lo.status === "deleted" || lo.status === "cancelled") {
             if (!serverSucceeded || !lo.synced) {
               merged.delete(targetId);
               merged.delete(lo.id);
@@ -384,7 +384,12 @@ export const QSActiveOrders: React.FC<QSActiveOrdersProps> = ({
       } catch (err) {
         const snapRows = loadSnapshot();
         const localSnap = await readLocalSnapshot();
-        if (snapRows.length > 0 || localSnap.localOrders.some((lo) => lo.status !== "deleted")) {
+        if (
+          snapRows.length > 0 ||
+          localSnap.localOrders.some(
+            (lo) => lo.status !== "deleted" && lo.status !== "cancelled",
+          )
+        ) {
           return mergeOrders(snapRows, localSnap.localOrders, localSnap.queuedPaymentTsById, false);
         }
         throw err;
@@ -507,7 +512,9 @@ export const QSActiveOrders: React.FC<QSActiveOrdersProps> = ({
     if (!restaurantId) return null;
     const existing = await findLocalMirror(orderId);
     if (existing) {
-      if (existing.status === "deleted") return null;
+      if (existing.status === "deleted" || existing.status === "cancelled") {
+        return null;
+      }
       const updated: OfflineQsrOrder = {
         ...existing,
         ...patch,

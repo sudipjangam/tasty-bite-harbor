@@ -1490,7 +1490,7 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
                 ...(customerName.trim() && { customer_name: customerName.trim() }),
                 ...(customerMobile && { customer_phone: customerMobile }),
                 ...(effectiveIsNC && {
-                  order_type: "non-chargeable",
+                  order_type: "nc",
                   nc_reason: trimmedNcReason,
                 }),
               },
@@ -1507,7 +1507,7 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
                 ...(customerName.trim() && { customer_name: customerName.trim() }),
                 ...(customerMobile && { customer_phone: customerMobile }),
                 ...(effectiveIsNC && {
-                  order_type: "non-chargeable",
+                  order_type: "nc",
                   nc_reason: trimmedNcReason,
                 }),
               },
@@ -1716,7 +1716,7 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
                 ...(customerName.trim() && { customer_name: customerName.trim() }),
                 ...(customerMobile && { customer_phone: customerMobile }),
                 ...(effectiveIsNC && {
-                  order_type: "non-chargeable",
+                  order_type: "nc",
                   nc_reason: trimmedNcReason,
                 }),
               }).eq("id", orderId);
@@ -1729,7 +1729,7 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
                 ...(customerName.trim() && { customer_name: customerName.trim() }),
                 ...(customerMobile && { customer_phone: customerMobile }),
                 ...(effectiveIsNC && {
-                  order_type: "non-chargeable",
+                  order_type: "nc",
                   nc_reason: trimmedNcReason,
                 }),
               }).eq("order_id", orderId);
