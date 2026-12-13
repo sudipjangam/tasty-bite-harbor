@@ -23,6 +23,7 @@ const Orders = () => {
           filterTrigger={filterTrigger}
           exportTrigger={exportTrigger}
           refreshTrigger={refreshTrigger}
+          showQRApprovalQueue={true}
         />
       </FeatureLock>
     </div>

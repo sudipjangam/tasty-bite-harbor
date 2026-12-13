@@ -1,39 +1,66 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Card, CardContent } from "@/components/ui/card";
-import { Loader2, CheckCircle2, ChefHat, ShoppingBag, Clock } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  Loader2,
+  CheckCircle2,
+  ChefHat,
+  ShoppingBag,
+  Clock,
+  XCircle,
+  AlertTriangle,
+} from "lucide-react";
+import { VenueThemeTokens, resolveVenueTheme } from "./venueTheme";
+import { GuestLang, getGuestTranslations } from "./venueI18n";
 
 interface OrderTrackerProps {
   orderId: string;
+  sessionId?: string;
+  theme?: VenueThemeTokens;
+  lang?: GuestLang;
+  onCancelled?: () => void;
 }
 
-export const OrderTracker = ({ orderId }: OrderTrackerProps) => {
-  const [status, setStatus] = useState<string>("pending");
+export const OrderTracker = ({
+  orderId,
+  sessionId,
+  theme: providedTheme,
+  lang = "en",
+  onCancelled,
+}: OrderTrackerProps) => {
+  const theme = providedTheme || resolveVenueTheme("classic_amber");
+  const t = getGuestTranslations(lang);
+
+  const [status, setStatus] = useState<string>("pending_approval");
+  const [rejectedReason, setRejectedReason] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+
+  const fetchStatus = useCallback(async () => {
+    try {
+      const { data: fnData, error: fnError } = await supabase.functions.invoke(
+        "get-order-status",
+        { body: { orderId } },
+      );
+
+      if (fnError) throw fnError;
+      if (fnData?.order) {
+        setStatus(fnData.order.status || "pending_approval");
+        setRejectedReason(fnData.order.rejected_reason || null);
+      }
+    } catch (err) {
+      console.error("Error fetching order status:", err);
+    } finally {
+      setLoading(false);
+    }
+  }, [orderId]);
 
   useEffect(() => {
-    // Fetch initial order status via edge function (bypasses RLS for anonymous users)
-    const fetchInitialStatus = async () => {
-      try {
-        const { data: fnData, error: fnError } = await supabase.functions.invoke(
-          "get-order-status",
-          { body: { orderId } }
-        );
+    fetchStatus();
 
-        if (fnError) throw fnError;
-        if (fnData?.order) {
-          setStatus(fnData.order.status);
-        }
-      } catch (err) {
-        console.error("Error fetching order status:", err);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchInitialStatus();
-
-    // Subscribe to real-time status updates for this order
     const channel = supabase
       .channel(`order-status-${orderId}`)
       .on(
@@ -45,35 +72,100 @@ export const OrderTracker = ({ orderId }: OrderTrackerProps) => {
           filter: `id=eq.${orderId}`,
         },
         (payload: any) => {
-          setStatus(payload.new.status);
-        }
+          if (payload?.new?.status) {
+            setStatus(payload.new.status);
+          }
+          if ("rejected_reason" in (payload?.new || {})) {
+            setRejectedReason(payload.new.rejected_reason || null);
+          }
+        },
       )
       .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [orderId]);
+  }, [orderId, fetchStatus]);
+
+  // Fallback poll every 9s while order is active (in case anon RLS blocks Realtime SELECT)
+  useEffect(() => {
+    const normalized = status?.toLowerCase();
+    if (
+      normalized === "completed" ||
+      normalized === "served" ||
+      normalized === "cancelled"
+    ) {
+      return;
+    }
+
+    const timer = setInterval(() => {
+      fetchStatus();
+    }, 9000);
+
+    return () => clearInterval(timer);
+  }, [status, fetchStatus]);
+
+  const handleGuestCancel = async () => {
+    if (!sessionId) return;
+    setCancelling(true);
+    setCancelError(null);
+    try {
+      const { data, error: fnErr } = await supabase.functions.invoke(
+        "manage-qr-order",
+        {
+          body: {
+            action: "cancel",
+            orderId,
+            order_id: orderId,
+            sessionId,
+            session_id: sessionId,
+          },
+        },
+      );
+
+      if (fnErr) throw fnErr;
+      if (data?.error) throw new Error(data.error);
+
+      setStatus("cancelled");
+      setConfirmingCancel(false);
+      onCancelled?.();
+    } catch (err: any) {
+      setCancelError(
+        err?.message || "Unable to cancel order. Staff may have already confirmed it.",
+      );
+      setConfirmingCancel(false);
+      fetchStatus();
+    } finally {
+      setCancelling(false);
+    }
+  };
 
   if (loading) {
     return (
       <div className="flex items-center justify-center py-6">
-        <Loader2 className="w-6 h-6 animate-spin text-orange-500" />
-        <span className="ml-2 text-sm text-gray-500">Connecting to kitchen...</span>
+        <Loader2 className={`w-6 h-6 animate-spin ${theme.accentText}`} />
+        <span className={`ml-2 text-sm ${theme.textMuted}`}>
+          Connecting to kitchen...
+        </span>
       </div>
     );
   }
 
-  // Map database status to step index
-  // Database status: 'completed' | 'pending' | 'preparing' | 'ready' | 'cancelled' | 'held'
+  const normalizedStatus = status?.toLowerCase() || "pending_approval";
+
   const getStepIndex = (currentStatus: string): number => {
     switch (currentStatus) {
+      case "pending_approval":
       case "pending":
+      case "new":
+      case "held":
         return 0;
+      case "confirmed":
       case "preparing":
         return 1;
       case "ready":
         return 2;
+      case "served":
       case "completed":
         return 3;
       case "cancelled":
@@ -83,78 +175,106 @@ export const OrderTracker = ({ orderId }: OrderTrackerProps) => {
     }
   };
 
-  const currentStep = getStepIndex(status);
+  const currentStep = getStepIndex(normalizedStatus);
 
   const steps = [
-    { label: "Received", desc: "Order sent to kitchen", icon: Clock },
-    { label: "Preparing", desc: "Chef is preparing your meal", icon: ChefHat },
-    { label: "Ready", desc: "Your food is ready!", icon: ShoppingBag },
-    { label: "Served", desc: "Served & enjoyed", icon: CheckCircle2 },
+    {
+      label: t.stepPendingApproval,
+      desc: t.stepPendingApprovalDesc,
+      icon: Clock,
+    },
+    {
+      label: t.stepPreparing,
+      desc: t.stepPreparingDesc,
+      icon: ChefHat,
+    },
+    {
+      label: t.stepReady,
+      desc: t.stepReadyDesc,
+      icon: ShoppingBag,
+    },
+    {
+      label: t.stepServed,
+      desc: t.stepServedDesc,
+      icon: CheckCircle2,
+    },
   ];
 
-  if (status === "cancelled") {
+  if (normalizedStatus === "cancelled") {
     return (
-      <Card className="border-red-200 bg-red-50/50 backdrop-blur-sm shadow-md rounded-2xl p-6">
-        <CardContent className="flex flex-col items-center justify-center text-center space-y-2 py-4">
-          <div className="w-12 h-12 rounded-full bg-red-100 flex items-center justify-center text-red-600 font-bold text-xl">
-            ✕
+      <Card className="border border-rose-500/35 bg-rose-500/10 rounded-3xl shadow-sm">
+        <CardContent className="flex flex-col items-center justify-center text-center space-y-2.5 p-6">
+          <div className="w-12 h-12 rounded-full bg-rose-500/20 flex items-center justify-center text-rose-500">
+            <XCircle className="w-7 h-7" />
           </div>
-          <h4 className="font-bold text-red-900 text-lg">Order Cancelled</h4>
-          <p className="text-sm text-red-700">
-            This order has been cancelled by the restaurant staff. Please contact the counter for details.
-          </p>
+          <h4 className={`font-black text-base ${theme.textPrimary}`}>
+            {t.orderCancelled}
+          </h4>
+          {rejectedReason ? (
+            <div className={`text-xs ${theme.textSecondary} bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2 max-w-sm`}>
+              <span className="font-bold">{t.rejectionReasonLabel}: </span>
+              {rejectedReason}
+            </div>
+          ) : (
+            <p className={`text-xs ${theme.textMuted} max-w-xs`}>
+              {t.orderCancelledDefault}
+            </p>
+          )}
         </CardContent>
       </Card>
     );
   }
 
+  const canGuestCancel =
+    normalizedStatus === "pending_approval" && Boolean(sessionId);
+
   return (
-    <Card className="border border-orange-100/50 bg-white/70 backdrop-blur-md shadow-xl rounded-2xl overflow-hidden">
-      <CardContent className="p-6 space-y-6">
-        <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-          <h4 className="font-bold text-gray-800">Live Kitchen Tracker</h4>
-          <div className="flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-orange-100 text-orange-700 animate-pulse">
-            <span className="w-2 h-2 rounded-full bg-orange-600" />
-            Live Updates
+    <Card className={`border ${theme.border} ${theme.surface} shadow-lg rounded-3xl overflow-hidden`}>
+      <CardContent className="p-5 space-y-5">
+        <div className={`flex items-center justify-between border-b ${theme.border} pb-3`}>
+          <h4 className={`font-black text-sm ${theme.textPrimary}`}>
+            {t.liveOrderTracker}
+          </h4>
+          <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold ${theme.accentSoftBg} ${theme.accentText}`}>
+            <span className="w-2 h-2 rounded-full bg-current animate-pulse" />
+            {t.liveUpdates}
           </div>
         </div>
 
-        {/* Timeline */}
-        <div className="relative pl-8 space-y-8 before:absolute before:left-[15px] before:top-2 before:bottom-2 before:w-0.5 before:bg-gray-100">
+        {/* 4-Step Timeline */}
+        <div className="relative pl-9 space-y-6 before:absolute before:left-[15px] before:top-3 before:bottom-3 before:w-0.5 before:bg-current before:opacity-15">
           {steps.map((step, idx) => {
             const StepIcon = step.icon;
             const isCompleted = idx <= currentStep;
             const isCurrent = idx === currentStep;
 
             return (
-              <div key={idx} className="relative flex gap-4 transition-all duration-300">
-                {/* Node Bullet */}
+              <div key={idx} className="relative flex gap-3 transition-all duration-300">
                 <div
-                  className={`absolute -left-[33px] w-8 h-8 rounded-full flex items-center justify-center border-2 transition-all duration-300 ${
+                  className={`absolute -left-[36px] w-8 h-8 rounded-full flex items-center justify-center border-2 transition-all duration-300 ${
                     isCompleted
-                      ? "bg-gradient-to-br from-orange-500 to-blue-600 border-transparent text-white shadow-md shadow-orange-200"
-                      : "bg-white border-gray-200 text-gray-400"
-                  } ${isCurrent ? "scale-110 ring-4 ring-orange-100" : ""}`}
+                      ? `${theme.ctaGradient} border-transparent shadow-sm`
+                      : `${theme.surface} ${theme.border} ${theme.textMuted}`
+                  } ${isCurrent ? "scale-110 ring-4 ring-current/15" : ""}`}
                 >
                   {isCompleted && idx < currentStep ? (
-                    <span className="text-xs font-bold">✓</span>
+                    <span className="text-xs font-black">✓</span>
                   ) : (
                     <StepIcon className="w-4 h-4" />
                   )}
                 </div>
 
-                {/* Content */}
-                <div className="flex-1 space-y-1">
+                <div className="flex-1 min-w-0 space-y-0.5">
                   <h5
-                    className={`font-bold text-sm transition-colors duration-300 ${
-                      isCompleted ? "text-orange-900" : "text-gray-400"
+                    className={`font-extrabold text-xs sm:text-sm leading-snug ${
+                      isCompleted ? theme.textPrimary : theme.textMuted
                     }`}
                   >
                     {step.label}
                   </h5>
                   <p
-                    className={`text-xs transition-colors duration-300 ${
-                      isCompleted ? "text-gray-600" : "text-gray-400"
+                    className={`text-[11px] leading-snug ${
+                      isCompleted ? theme.textSecondary : `${theme.textMuted} opacity-70`
                     }`}
                   >
                     {step.desc}
@@ -164,6 +284,60 @@ export const OrderTracker = ({ orderId }: OrderTrackerProps) => {
             );
           })}
         </div>
+
+        {/* Guest Cancel while pending_approval */}
+        {canGuestCancel && (
+          <div className={`pt-3 border-t ${theme.border} space-y-2`}>
+            {cancelError && (
+              <div className="flex items-start gap-2 text-xs text-rose-500 bg-rose-500/10 border border-rose-500/25 rounded-xl p-2.5">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{cancelError}</span>
+              </div>
+            )}
+
+            {confirmingCancel ? (
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  disabled={cancelling}
+                  onClick={handleGuestCancel}
+                  className="flex-1 rounded-xl text-xs font-bold h-9"
+                >
+                  {cancelling ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                      {t.cancelling}
+                    </>
+                  ) : (
+                    t.confirmCancel
+                  )}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={cancelling}
+                  onClick={() => setConfirmingCancel(false)}
+                  className={`flex-1 rounded-xl text-xs font-bold h-9 ${theme.border} ${theme.surfaceElevated}`}
+                >
+                  {t.keepOrder}
+                </Button>
+              </div>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setConfirmingCancel(true)}
+                className="w-full rounded-xl text-xs font-bold text-rose-500 border-rose-500/30 hover:bg-rose-500/10 h-9"
+              >
+                {t.cancelOrder}
+              </Button>
+            )}
+          </div>
+        )}
       </CardContent>
     </Card>
   );

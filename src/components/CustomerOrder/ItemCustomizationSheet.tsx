@@ -4,44 +4,55 @@ import {
   SheetContent,
   SheetHeader,
   SheetTitle,
-  SheetFooter,
 } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import {
   Plus,
   Minus,
-  Sparkles,
-  Flame,
   Check,
-  X,
   MessageSquare,
 } from "lucide-react";
 import { CustomerMenuItem, isVegItem } from "./MenuItemCard";
+import { VenueThemeTokens, resolveVenueTheme } from "./venueTheme";
+import {
+  GuestLang,
+  getGuestTranslations,
+  getLocalizedItemText,
+} from "./venueI18n";
+import type { CartItem } from "@/contexts/CartContext";
 
 interface ItemCustomizationSheetProps {
   item: CustomerMenuItem | null;
+  editingCartItem?: CartItem | null;
   isOpen: boolean;
+  theme?: VenueThemeTokens;
+  lang?: GuestLang;
   onClose: () => void;
   onAddToCart: (customizedItem: {
     menuItemId: string;
     name: string;
     price: number;
     quantity: number;
+    image?: string;
     modifiers: string[];
     specialInstructions?: string;
-  }) => void;
+  }, replaceCartItemId?: string) => void;
 }
 
 export const ItemCustomizationSheet: React.FC<ItemCustomizationSheetProps> = ({
   item,
+  editingCartItem,
   isOpen,
+  theme: providedTheme,
+  lang = "en",
   onClose,
   onAddToCart,
 }) => {
-  // Hooks must be called before any early return (Rules of Hooks)
+  const theme = providedTheme || resolveVenueTheme("classic_amber");
+  const t = getGuestTranslations(lang);
+
   const [quantity, setQuantity] = useState(1);
   const [portion, setPortion] = useState<string>("Regular");
   const [spiceLevel, setSpiceLevel] = useState<string>("Medium");
@@ -49,27 +60,38 @@ export const ItemCustomizationSheet: React.FC<ItemCustomizationSheetProps> = ({
   const [kitchenNote, setKitchenNote] = useState<string>("");
 
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) return;
+    if (editingCartItem) {
+      setQuantity(editingCartItem.quantity || 1);
+      const mods = editingCartItem.modifiers || [];
+      const portionMod = mods.find((m) => m.startsWith("Portion: "));
+      setPortion(portionMod ? portionMod.replace("Portion: ", "") : "Regular");
+      const spiceMod = mods.find((m) => m.startsWith("Spice: "));
+      setSpiceLevel(spiceMod ? spiceMod.replace("Spice: ", "") : "Medium");
+      setSelectedAddons(
+        mods.filter((m) => m.startsWith("+ ")).map((m) => m.replace("+ ", "")),
+      );
+      setKitchenNote(editingCartItem.specialInstructions || "");
+    } else {
       setQuantity(1);
       setPortion("Regular");
       setSpiceLevel("Medium");
       setSelectedAddons([]);
       setKitchenNote("");
     }
-  }, [isOpen, item]);
+  }, [isOpen, item, editingCartItem]);
 
   if (!item) return null;
 
   const isVeg = isVegItem(item);
+  const localized = getLocalizedItemText(item, lang);
 
-  // Determine if item category supports portion options or add-ons
   const isBeverageOrDessert =
     item.category?.toLowerCase().includes("beverage") ||
     item.category?.toLowerCase().includes("drink") ||
     item.category?.toLowerCase().includes("dessert") ||
     item.category?.toLowerCase().includes("sweet");
 
-  // Portion options
   const portionOptions = isBeverageOrDessert
     ? [{ label: "Regular", extraPrice: 0 }]
     : [
@@ -77,14 +99,12 @@ export const ItemCustomizationSheet: React.FC<ItemCustomizationSheetProps> = ({
         { label: "Full / Large", extraPrice: Math.round(item.price * 0.4) },
       ];
 
-  // Spice level options
   const spiceOptions = [
     { label: "Mild", icon: "🌱" },
     { label: "Medium", icon: "🌶️" },
     { label: "Spicy", icon: "🔥" },
   ];
 
-  // Common Add-on extras
   const addonOptions = [
     { label: "Extra Cheese", price: 40 },
     { label: "Extra Garlic Dip", price: 25 },
@@ -117,14 +137,18 @@ export const ItemCustomizationSheet: React.FC<ItemCustomizationSheetProps> = ({
     if (spiceLevel) modifiers.push(`Spice: ${spiceLevel}`);
     selectedAddons.forEach((a) => modifiers.push(`+ ${a}`));
 
-    onAddToCart({
-      menuItemId: item.id,
-      name: `${item.name}${portion !== "Regular" ? ` (${portion})` : ""}`,
-      price: unitPrice,
-      quantity,
-      modifiers,
-      specialInstructions: kitchenNote.trim() || undefined,
-    });
+    onAddToCart(
+      {
+        menuItemId: item.id,
+        name: `${localized.name}${portion !== "Regular" ? ` (${portion})` : ""}`,
+        price: unitPrice,
+        quantity,
+        image: item.image,
+        modifiers,
+        specialInstructions: kitchenNote.trim() || undefined,
+      },
+      editingCartItem?.id,
+    );
     onClose();
   };
 
@@ -132,205 +156,218 @@ export const ItemCustomizationSheet: React.FC<ItemCustomizationSheetProps> = ({
     <Sheet open={isOpen} onOpenChange={onClose}>
       <SheetContent
         side="bottom"
-        className="max-h-[90vh] overflow-y-auto rounded-t-3xl border-t p-0 bg-white dark:bg-stone-900"
+        className={`max-h-[90vh] flex flex-col rounded-t-3xl border-t p-0 ${theme.surface} ${theme.border} transition-transform duration-300`}
       >
-        {/* Handle */}
-        <div className="flex justify-center pt-3 pb-1">
-          <div className="w-10 h-1 bg-stone-300 dark:bg-stone-700 rounded-full" />
+        {/* Pull Handle */}
+        <div className="flex justify-center pt-3 pb-1 shrink-0">
+          <div className="w-10 h-1.5 bg-current opacity-20 rounded-full" />
         </div>
 
-        {/* Item Header Banner */}
-        <div className="p-5 pb-3">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2 mb-1">
-                <span
-                  className={`w-3.5 h-3.5 rounded-sm border-2 flex items-center justify-center ${
-                    isVeg ? "border-emerald-600" : "border-rose-600"
-                  }`}
-                >
+        <SheetHeader className="sr-only">
+          <SheetTitle>{localized.name}</SheetTitle>
+        </SheetHeader>
+
+        {/* Scrollable Content */}
+        <div className="flex-1 overflow-y-auto">
+          {/* Item Header Banner */}
+          <div className="p-5 pb-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 mb-1">
                   <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      isVeg ? "bg-emerald-600" : "bg-rose-600"
+                    className={`w-3.5 h-3.5 rounded-sm border-2 flex items-center justify-center ${
+                      isVeg ? "border-emerald-600" : "border-rose-600"
                     }`}
-                  />
-                </span>
-                <span className="text-xs font-semibold text-stone-500 uppercase tracking-wider">
-                  {item.category}
-                </span>
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        isVeg ? "bg-emerald-600" : "bg-rose-600"
+                      }`}
+                    />
+                  </span>
+                  <span className={`text-xs font-semibold ${theme.textMuted} uppercase tracking-wider`}>
+                    {item.category}
+                  </span>
+                </div>
+                <h3 className={`text-lg font-black ${theme.textPrimary}`}>
+                  {localized.name}
+                </h3>
+                <p className={`text-sm font-bold ${theme.accentText} mt-0.5`}>
+                  ₹{unitPrice}
+                </p>
               </div>
-              <h3 className="text-lg font-black text-stone-900 dark:text-white">
-                {item.name}
-              </h3>
-              <p className="text-sm font-bold text-amber-600 dark:text-amber-400 mt-0.5">
-                ₹{unitPrice}
-              </p>
+
+              {item.image && (
+                <img
+                  src={item.image}
+                  alt={localized.name}
+                  className={`w-20 h-20 rounded-2xl object-cover border ${theme.border} shadow-sm shrink-0`}
+                />
+              )}
             </div>
 
-            {item.image && (
-              <img
-                src={item.image}
-                alt={item.name}
-                className="w-20 h-20 rounded-2xl object-cover border border-stone-200 dark:border-stone-800 shadow-sm"
-              />
+            {localized.description && (
+              <p className={`text-xs ${theme.textMuted} mt-2 line-clamp-2`}>
+                {localized.description}
+              </p>
             )}
           </div>
 
-          {item.description && (
-            <p className="text-xs text-stone-500 mt-2 line-clamp-2">
-              {item.description}
-            </p>
-          )}
-        </div>
+          <Separator className={theme.border} />
 
-        <Separator />
-
-        <div className="p-5 space-y-5">
-          {/* Portion Size */}
-          <div>
-            <h4 className="text-xs font-black uppercase tracking-wider text-stone-500 mb-2">
-              Choose Portion
-            </h4>
-            <div className="grid grid-cols-2 gap-2">
-              {portionOptions.map((opt) => (
-                <button
-                  key={opt.label}
-                  type="button"
-                  onClick={() => setPortion(opt.label)}
-                  className={`p-3 rounded-2xl border text-xs font-bold flex items-center justify-between transition-all ${
-                    portion === opt.label
-                      ? "border-amber-500 bg-amber-500/10 text-amber-900 dark:text-amber-300 ring-2 ring-amber-500/20"
-                      : "border-stone-200 dark:border-stone-800 text-stone-700 dark:text-stone-300"
-                  }`}
-                >
-                  <span>{opt.label}</span>
-                  {opt.extraPrice > 0 ? (
-                    <span className="text-[11px] font-semibold text-stone-500">
-                      +₹{opt.extraPrice}
-                    </span>
-                  ) : (
-                    <span className="text-[11px] text-emerald-600 font-semibold">
-                      Base
-                    </span>
-                  )}
-                </button>
-              ))}
+          <div className="p-5 space-y-5">
+            {/* Portion Size */}
+            <div>
+              <h4 className={`text-xs font-black uppercase tracking-wider ${theme.textMuted} mb-2`}>
+                {t.choosePortion}
+              </h4>
+              <div className="grid grid-cols-2 gap-2">
+                {portionOptions.map((opt) => {
+                  const selected = portion === opt.label;
+                  return (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => setPortion(opt.label)}
+                      className={`p-3 rounded-2xl border text-xs font-bold flex items-center justify-between transition-all ${
+                        selected
+                          ? `${theme.accentBorder} ${theme.accentSoftBg} ${theme.textPrimary} ring-2 ring-current/15`
+                          : `${theme.border} ${theme.surfaceElevated} ${theme.textSecondary}`
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      {opt.extraPrice > 0 ? (
+                        <span className={`text-[11px] font-semibold ${theme.textMuted}`}>
+                          +₹{opt.extraPrice}
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-emerald-500 font-semibold">
+                          {t.base}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
 
-          {/* Spice Level */}
-          <div>
-            <h4 className="text-xs font-black uppercase tracking-wider text-stone-500 mb-2">
-              Spice Level
-            </h4>
-            <div className="grid grid-cols-3 gap-2">
-              {spiceOptions.map((opt) => (
-                <button
-                  key={opt.label}
-                  type="button"
-                  onClick={() => setSpiceLevel(opt.label)}
-                  className={`p-2.5 rounded-2xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
-                    spiceLevel === opt.label
-                      ? "border-amber-500 bg-amber-500/10 text-amber-900 dark:text-amber-300 ring-2 ring-amber-500/20"
-                      : "border-stone-200 dark:border-stone-800 text-stone-700 dark:text-stone-300"
-                  }`}
-                >
-                  <span>{opt.icon}</span>
-                  <span>{opt.label}</span>
-                </button>
-              ))}
+            {/* Spice Level */}
+            <div>
+              <h4 className={`text-xs font-black uppercase tracking-wider ${theme.textMuted} mb-2`}>
+                {t.spiceLevel}
+              </h4>
+              <div className="grid grid-cols-3 gap-2">
+                {spiceOptions.map((opt) => {
+                  const selected = spiceLevel === opt.label;
+                  return (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => setSpiceLevel(opt.label)}
+                      className={`p-2.5 rounded-2xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                        selected
+                          ? `${theme.accentBorder} ${theme.accentSoftBg} ${theme.textPrimary}`
+                          : `${theme.border} ${theme.surfaceElevated} ${theme.textSecondary}`
+                      }`}
+                    >
+                      <span>{opt.icon}</span>
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
 
-          {/* Addons */}
-          <div>
-            <h4 className="text-xs font-black uppercase tracking-wider text-stone-500 mb-2">
-              Add-ons / Extras
-            </h4>
-            <div className="space-y-2">
-              {addonOptions.map((addon) => {
-                const isChecked = selectedAddons.includes(addon.label);
-                return (
-                  <button
-                    key={addon.label}
-                    type="button"
-                    onClick={() => toggleAddon(addon.label)}
-                    className={`w-full p-3 rounded-2xl border text-xs font-semibold flex items-center justify-between transition-all ${
-                      isChecked
-                        ? "border-amber-500 bg-amber-500/10 text-amber-900 dark:text-amber-300 ring-2 ring-amber-500/20"
-                        : "border-stone-200 dark:border-stone-800 text-stone-700 dark:text-stone-300"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <div
-                        className={`w-4 h-4 rounded-md border flex items-center justify-center ${
-                          isChecked
-                            ? "bg-amber-500 border-amber-500 text-white"
-                            : "border-stone-300 dark:border-stone-700"
-                        }`}
-                      >
-                        {isChecked && <Check className="w-3 h-3 stroke-[3]" />}
+            {/* Addons */}
+            <div>
+              <h4 className={`text-xs font-black uppercase tracking-wider ${theme.textMuted} mb-2`}>
+                {t.addonsExtras}
+              </h4>
+              <div className="space-y-2">
+                {addonOptions.map((addon) => {
+                  const isChecked = selectedAddons.includes(addon.label);
+                  return (
+                    <button
+                      key={addon.label}
+                      type="button"
+                      onClick={() => toggleAddon(addon.label)}
+                      className={`w-full p-3 rounded-2xl border text-xs font-semibold flex items-center justify-between transition-all ${
+                        isChecked
+                          ? `${theme.accentBorder} ${theme.accentSoftBg} ${theme.textPrimary}`
+                          : `${theme.border} ${theme.surfaceElevated} ${theme.textSecondary}`
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <div
+                          className={`w-4 h-4 rounded-md border flex items-center justify-center ${
+                            isChecked
+                              ? `${theme.accentBg} border-transparent`
+                              : theme.border
+                          }`}
+                        >
+                          {isChecked && <Check className="w-3 h-3 stroke-[3]" />}
+                        </div>
+                        <span>{addon.label}</span>
                       </div>
-                      <span>{addon.label}</span>
-                    </div>
-                    <span className="text-stone-500 font-bold">
-                      +₹{addon.price}
-                    </span>
-                  </button>
-                );
-              })}
+                      <span className={`${theme.textMuted} font-bold`}>
+                        +₹{addon.price}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
 
-          {/* Cooking Instructions */}
-          <div>
-            <div className="flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-stone-500 mb-1.5">
-              <MessageSquare className="w-3.5 h-3.5 text-amber-500" />
-              <span>Cooking Note for Chef</span>
+            {/* Item-level Cooking Instructions */}
+            <div>
+              <div className={`flex items-center gap-1.5 text-xs font-black uppercase tracking-wider ${theme.textMuted} mb-1.5`}>
+                <MessageSquare className={`w-3.5 h-3.5 ${theme.accentText}`} />
+                <span>{t.cookingNoteChef}</span>
+              </div>
+              <Input
+                type="text"
+                placeholder={t.cookingNotePlaceholder}
+                value={kitchenNote}
+                onChange={(e) => setKitchenNote(e.target.value)}
+                className={`rounded-2xl text-xs h-10 ${theme.inputBg}`}
+                maxLength={100}
+              />
             </div>
-            <Input
-              type="text"
-              placeholder="e.g. Less oil, extra crispy, no garlic, etc."
-              value={kitchenNote}
-              onChange={(e) => setKitchenNote(e.target.value)}
-              className="rounded-2xl text-xs bg-stone-50 dark:bg-stone-800/50 border-stone-200 dark:border-stone-800 h-10"
-              maxLength={80}
-            />
           </div>
         </div>
 
-        {/* Sticky Bottom Actions */}
-        <div className="p-4 bg-stone-50 dark:bg-stone-900/90 border-t flex items-center justify-between gap-4 sticky bottom-0">
-          {/* Quantity Stepper */}
-          <div className="flex items-center gap-3 bg-white dark:bg-stone-800 border rounded-2xl p-1 shadow-sm">
+        {/* Sticky Bottom Actions with Safe Area */}
+        <div
+          className={`p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] ${theme.surfaceElevated} border-t ${theme.border} flex items-center justify-between gap-4 shrink-0`}
+        >
+          <div className={`flex items-center gap-2.5 ${theme.surface} border ${theme.border} rounded-2xl p-1 shadow-sm`}>
             <Button
               size="icon"
               variant="ghost"
               disabled={quantity <= 1}
               onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-              className="h-8 w-8 rounded-xl"
+              className={`h-8 w-8 rounded-xl ${theme.textPrimary}`}
             >
               <Minus className="w-3.5 h-3.5" />
             </Button>
-            <span className="font-black text-sm w-4 text-center">
+            <span className={`font-black text-sm w-5 text-center ${theme.textPrimary}`}>
               {quantity}
             </span>
             <Button
               size="icon"
               variant="ghost"
               onClick={() => setQuantity((q) => q + 1)}
-              className="h-8 w-8 rounded-xl"
+              className={`h-8 w-8 rounded-xl ${theme.textPrimary}`}
             >
               <Plus className="w-3.5 h-3.5" />
             </Button>
           </div>
 
-          {/* Add to Cart CTA */}
           <Button
             onClick={handleConfirm}
-            className="flex-1 bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 hover:from-amber-600 hover:to-orange-600 text-white font-extrabold py-5 rounded-2xl shadow-lg shadow-orange-900/20 text-xs flex items-center justify-between px-5"
+            className={`flex-1 ${theme.ctaGradient} font-extrabold py-5 rounded-2xl text-xs flex items-center justify-between px-5`}
           >
-            <span>Add Item</span>
+            <span>{editingCartItem ? t.updateItem : t.addItem}</span>
             <span>₹{totalPrice}</span>
           </Button>
         </div>

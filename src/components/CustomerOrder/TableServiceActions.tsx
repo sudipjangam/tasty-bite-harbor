@@ -23,12 +23,16 @@ import {
   Loader2,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { VenueThemeTokens, resolveVenueTheme } from "./venueTheme";
+import { GuestLang, getGuestTranslations } from "./venueI18n";
 
 interface TableServiceActionsProps {
   restaurantId: string;
   tableName: string;
   entityType?: "table" | "room";
   entityId?: string;
+  theme?: VenueThemeTokens;
+  lang?: GuestLang;
   isCallWaiterOpen: boolean;
   onCallWaiterClose: () => void;
   isRequestBillOpen: boolean;
@@ -40,11 +44,16 @@ export const TableServiceActions: React.FC<TableServiceActionsProps> = ({
   tableName,
   entityType = "table",
   entityId,
+  theme: providedTheme,
+  lang = "en",
   isCallWaiterOpen,
   onCallWaiterClose,
   isRequestBillOpen,
   onRequestBillClose,
 }) => {
+  const theme = providedTheme || resolveVenueTheme("classic_amber");
+  const t = getGuestTranslations(lang);
+
   const [selectedReason, setSelectedReason] = useState<string>("Water");
   const [customNote, setCustomNote] = useState<string>("");
   const [selectedPayment, setSelectedPayment] = useState<string>("UPI");
@@ -128,17 +137,18 @@ export const TableServiceActions: React.FC<TableServiceActionsProps> = ({
 
   return (
     <>
-      {/* Call Waiter Dialog */}
       <Dialog open={isCallWaiterOpen} onOpenChange={onCallWaiterClose}>
-        <DialogContent className="max-w-sm rounded-3xl p-6 bg-white dark:bg-stone-900 border-0 shadow-2xl">
+        <DialogContent className={`max-w-sm rounded-3xl p-6 ${theme.surface} border ${theme.border} shadow-2xl`}>
           <DialogHeader>
             <div className="flex items-center gap-2 mb-1">
-              <div className="w-8 h-8 rounded-xl bg-amber-500/10 flex items-center justify-center text-amber-500">
+              <div className={`w-8 h-8 rounded-xl ${theme.accentSoftBg} flex items-center justify-center ${theme.accentText}`}>
                 <BellRing className="w-4 h-4" />
               </div>
-              <DialogTitle className="text-lg font-bold">Call Waiter</DialogTitle>
+              <DialogTitle className={`text-lg font-bold ${theme.textPrimary}`}>
+                {t.callWaiter}
+              </DialogTitle>
             </div>
-            <DialogDescription className="text-xs text-stone-500">
+            <DialogDescription className={`text-xs ${theme.textMuted}`}>
               Select what you need at {entityType} {tableName}. Staff will be notified immediately.
             </DialogDescription>
           </DialogHeader>
@@ -146,16 +156,13 @@ export const TableServiceActions: React.FC<TableServiceActionsProps> = ({
           {submittedType === "waiter" ? (
             <div className="py-8 text-center space-y-2">
               <CheckCircle2 className="w-12 h-12 text-emerald-500 mx-auto animate-bounce" />
-              <h4 className="font-bold text-stone-900 dark:text-white">
-                Waiter Called!
-              </h4>
-              <p className="text-xs text-stone-500">
+              <h4 className={`font-bold ${theme.textPrimary}`}>Waiter Called!</h4>
+              <p className={`text-xs ${theme.textMuted}`}>
                 Staff has been alerted and will arrive at your table shortly.
               </p>
             </div>
           ) : (
             <div className="space-y-4 pt-2">
-              {/* Quick Options */}
               <div className="grid grid-cols-2 gap-2">
                 {waiterOptions.map((opt) => {
                   const Icon = opt.icon;
@@ -167,33 +174,32 @@ export const TableServiceActions: React.FC<TableServiceActionsProps> = ({
                       onClick={() => setSelectedReason(opt.key)}
                       className={`p-3 rounded-2xl border text-left text-xs font-semibold flex flex-col gap-2 transition-all ${
                         isSelected
-                          ? "border-amber-500 bg-amber-500/10 text-amber-900 dark:text-amber-300 ring-2 ring-amber-500/20"
-                          : "border-stone-200 dark:border-stone-800 hover:bg-stone-50 dark:hover:bg-stone-800/50 text-stone-700 dark:text-stone-300"
+                          ? `${theme.accentBorder} ${theme.accentSoftBg} ${theme.textPrimary}`
+                          : `${theme.border} ${theme.surfaceElevated} ${theme.textSecondary}`
                       }`}
                     >
-                      <Icon className={`w-4 h-4 ${isSelected ? "text-amber-500" : "text-stone-400"}`} />
+                      <Icon className={`w-4 h-4 ${isSelected ? theme.accentText : theme.textMuted}`} />
                       <span>{opt.label}</span>
                     </button>
                   );
                 })}
               </div>
 
-              {/* Custom Note */}
               <div>
-                <label className="text-[11px] font-bold text-stone-500 mb-1 block">
+                <label className={`text-[11px] font-bold ${theme.textMuted} mb-1 block`}>
                   Add Note (Optional)
                 </label>
                 <Textarea
                   placeholder="e.g. Extra ice, warm water, extra tissues..."
                   value={customNote}
                   onChange={(e) => setCustomNote(e.target.value)}
-                  className="rounded-xl text-xs resize-none h-18 bg-stone-50 dark:bg-stone-800/50 border-stone-200 dark:border-stone-800"
+                  className={`rounded-xl text-xs resize-none h-18 ${theme.inputBg}`}
                   maxLength={100}
                 />
               </div>
 
               {errorMessage && (
-                <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold">
+                <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-500 text-xs font-semibold">
                   {errorMessage}
                 </div>
               )}
@@ -201,14 +207,14 @@ export const TableServiceActions: React.FC<TableServiceActionsProps> = ({
               <Button
                 onClick={handleSendWaiterCall}
                 disabled={submitting}
-                className="w-full bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-bold py-5 rounded-2xl shadow-lg shadow-orange-900/20 text-xs"
+                className={`w-full ${theme.ctaGradient} font-bold py-5 rounded-2xl text-xs`}
               >
                 {submitting ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <>
                     <BellRing className="w-3.5 h-3.5 mr-2" />
-                    Call Waiter to Table {tableName}
+                    {t.callWaiter} ({tableName})
                   </>
                 )}
               </Button>
@@ -217,17 +223,18 @@ export const TableServiceActions: React.FC<TableServiceActionsProps> = ({
         </DialogContent>
       </Dialog>
 
-      {/* Request Bill Dialog */}
       <Dialog open={isRequestBillOpen} onOpenChange={onRequestBillClose}>
-        <DialogContent className="max-w-sm rounded-3xl p-6 bg-white dark:bg-stone-900 border-0 shadow-2xl">
+        <DialogContent className={`max-w-sm rounded-3xl p-6 ${theme.surface} border ${theme.border} shadow-2xl`}>
           <DialogHeader>
             <div className="flex items-center gap-2 mb-1">
               <div className="w-8 h-8 rounded-xl bg-emerald-500/10 flex items-center justify-center text-emerald-500">
                 <Receipt className="w-4 h-4" />
               </div>
-              <DialogTitle className="text-lg font-bold">Request Bill</DialogTitle>
+              <DialogTitle className={`text-lg font-bold ${theme.textPrimary}`}>
+                Request Bill
+              </DialogTitle>
             </div>
-            <DialogDescription className="text-xs text-stone-500">
+            <DialogDescription className={`text-xs ${theme.textMuted}`}>
               Ready to wrap up? Choose your preferred payment method.
             </DialogDescription>
           </DialogHeader>
@@ -235,11 +242,9 @@ export const TableServiceActions: React.FC<TableServiceActionsProps> = ({
           {submittedType === "bill" ? (
             <div className="py-8 text-center space-y-2">
               <CheckCircle2 className="w-12 h-12 text-emerald-500 mx-auto animate-bounce" />
-              <h4 className="font-bold text-stone-900 dark:text-white">
-                Bill Requested!
-              </h4>
-              <p className="text-xs text-stone-500">
-                Staff has printed your invoice and is bringing it to your table.
+              <h4 className={`font-bold ${theme.textPrimary}`}>Bill Requested!</h4>
+              <p className={`text-xs ${theme.textMuted}`}>
+                Staff has been alerted and is bringing your bill.
               </p>
             </div>
           ) : (
@@ -255,22 +260,22 @@ export const TableServiceActions: React.FC<TableServiceActionsProps> = ({
                       onClick={() => setSelectedPayment(opt.key)}
                       className={`w-full p-3.5 rounded-2xl border text-left text-xs font-semibold flex items-center justify-between transition-all ${
                         isSelected
-                          ? "border-emerald-500 bg-emerald-500/10 text-emerald-900 dark:text-emerald-300 ring-2 ring-emerald-500/20"
-                          : "border-stone-200 dark:border-stone-800 hover:bg-stone-50 dark:hover:bg-stone-800/50 text-stone-700 dark:text-stone-300"
+                          ? "border-emerald-500 bg-emerald-500/10 text-emerald-500"
+                          : `${theme.border} ${theme.surfaceElevated} ${theme.textSecondary}`
                       }`}
                     >
                       <div className="flex items-center gap-3">
-                        <Icon className={`w-4 h-4 ${isSelected ? "text-emerald-500" : "text-stone-400"}`} />
+                        <Icon className={`w-4 h-4 ${isSelected ? "text-emerald-500" : theme.textMuted}`} />
                         <span>{opt.label}</span>
                       </div>
-                      {isSelected && <Badge className="bg-emerald-600 text-[10px]">Selected</Badge>}
+                      {isSelected && <Badge className="bg-emerald-600 text-white text-[10px]">Selected</Badge>}
                     </button>
                   );
                 })}
               </div>
 
               {errorMessage && (
-                <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold">
+                <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-500 text-xs font-semibold">
                   {errorMessage}
                 </div>
               )}
@@ -285,7 +290,7 @@ export const TableServiceActions: React.FC<TableServiceActionsProps> = ({
                 ) : (
                   <>
                     <Receipt className="w-3.5 h-3.5 mr-2" />
-                    Request Bill for Table {tableName}
+                    Request Bill ({tableName})
                   </>
                 )}
               </Button>

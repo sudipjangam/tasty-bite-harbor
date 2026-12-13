@@ -1,5 +1,5 @@
-import { useParams, useNavigate } from "react-router-dom";
-import { useEffect, useState, useCallback } from "react";
+import { useParams } from "react-router-dom";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -8,11 +8,11 @@ import {
   ShoppingCart,
   CheckCircle2,
   ArrowRight,
-  BellRing,
   Receipt,
   UtensilsCrossed,
+  Clock,
 } from "lucide-react";
-import { CartProvider, useCart } from "@/contexts/CartContext";
+import { CartProvider, useCart, CartItem } from "@/contexts/CartContext";
 import { MenuBrowser } from "@/components/CustomerOrder/MenuBrowser";
 import { CartDrawer } from "@/components/CustomerOrder/CartDrawer";
 import { CheckoutForm } from "@/components/CustomerOrder/CheckoutForm";
@@ -27,8 +27,19 @@ import {
 } from "@/components/CustomerOrder/RunningBillModal";
 import { ItemCustomizationSheet } from "@/components/CustomerOrder/ItemCustomizationSheet";
 import { CustomerMenuItem } from "@/components/CustomerOrder/MenuItemCard";
+import {
+  VenueCategory,
+  VenueConfig,
+  VenueRestaurantInfo,
+  resolveVenueTheme,
+} from "@/components/CustomerOrder/venueTheme";
+import {
+  GuestLang,
+  getGuestTranslations,
+} from "@/components/CustomerOrder/venueI18n";
+import { fireVenueEvent } from "@/components/CustomerOrder/venueAnalytics";
 
-type OrderStep = "welcome" | "menu" | "checkout" | "payment" | "success";
+type OrderStep = "welcome" | "menu" | "checkout" | "success";
 
 interface OrderData {
   restaurantId: string;
@@ -36,20 +47,10 @@ interface OrderData {
   entityId: string;
   entityName: string;
   token?: string;
+  encodedData?: string;
   restaurantLogo?: string;
   sessionId?: string;
-}
-
-interface MenuItem {
-  id: string;
-  name: string;
-  description?: string;
-  price: number;
-  category: string;
-  image?: string;
-  is_available: boolean;
-  dietary?: "veg" | "non_veg" | "egg";
-  is_bestseller?: boolean;
+  qrCodeId?: string;
 }
 
 interface CustomerInfo {
@@ -58,21 +59,105 @@ interface CustomerInfo {
   specialInstructions?: string;
 }
 
-const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
-  const [currentStep, setCurrentStep] = useState<OrderStep>("welcome");
-  const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
-  const [restaurantName, setRestaurantName] = useState("");
-  const [restaurantLogo, setRestaurantLogo] = useState<string | undefined>(
-    orderData.restaurantLogo,
+const VALID_LANGS: GuestLang[] = ["en", "hi", "mr"];
+
+function normalizeEnabledLanguages(raw?: unknown): GuestLang[] {
+  if (!Array.isArray(raw)) return ["en", "hi", "mr"];
+  const filtered = raw.filter(
+    (code): code is GuestLang =>
+      typeof code === "string" && VALID_LANGS.includes(code as GuestLang),
   );
-  // Tracks the authoritative session ID (may be updated from server response)
+  return filtered.length > 0 ? filtered : ["en", "hi", "mr"];
+}
+
+function mapRawMenuItem(item: any): CustomerMenuItem {
+  let dietary: "veg" | "non_veg" | "egg" | undefined;
+  if (item.is_veg === true) dietary = "veg";
+  else if (item.is_veg === false) dietary = "non_veg";
+  else if (item.is_vegetarian === true) dietary = "veg";
+  else if (item.is_vegetarian === false) dietary = "non_veg";
+
+  const tags: string[] = Array.isArray(item.dietary_tags)
+    ? item.dietary_tags.filter((t: unknown): t is string => typeof t === "string")
+    : [];
+
+  return {
+    id: item.id,
+    name: item.name,
+    description: item.description || "",
+    price: Number(item.price) || 0,
+    category: item.category || "Other",
+    image: item.image_url || undefined,
+    is_available: item.is_available !== false,
+    dietary,
+    is_bestseller: Boolean(
+      item.is_bestseller ||
+        tags.some((t) => t.toLowerCase() === "bestseller"),
+    ),
+    is_special: Boolean(item.is_special),
+    dietary_tags: tags,
+    translations:
+      item.translations && typeof item.translations === "object"
+        ? item.translations
+        : null,
+  };
+}
+
+const CustomerOrderContent = ({
+  orderData,
+  onServiceChargeChange,
+}: {
+  orderData: OrderData;
+  onServiceChargeChange: (pct: number) => void;
+}) => {
+  const [currentStep, setCurrentStep] = useState<OrderStep>("welcome");
+  const [menuItems, setMenuItems] = useState<CustomerMenuItem[]>([]);
+  const [categoriesMeta, setCategoriesMeta] = useState<VenueCategory[]>([]);
+  const [restaurantInfo, setRestaurantInfo] = useState<VenueRestaurantInfo>({
+    id: orderData.restaurantId,
+    name: "Restaurant",
+    logo_url: orderData.restaurantLogo || null,
+  });
+  const [venueConfig, setVenueConfig] = useState<VenueConfig>({});
+  const [qrCodeId, setQrCodeId] = useState<string | undefined>(orderData.qrCodeId);
+
+  // Language state (persisted per restaurant)
+  const enabledLanguages = normalizeEnabledLanguages(venueConfig.enabled_languages);
+  const [lang, setLang] = useState<GuestLang>(() => {
+    if (typeof window !== "undefined") {
+      const saved = localStorage.getItem(`guest_lang_${orderData.restaurantId}`);
+      if (saved && VALID_LANGS.includes(saved as GuestLang)) {
+        return saved as GuestLang;
+      }
+    }
+    return "en";
+  });
+
+  useEffect(() => {
+    if (!enabledLanguages.includes(lang)) {
+      setLang(enabledLanguages[0] || "en");
+    }
+  }, [enabledLanguages, lang]);
+
+  const handleChangeLang = (nextLang: GuestLang) => {
+    setLang(nextLang);
+    try {
+      localStorage.setItem(`guest_lang_${orderData.restaurantId}`, nextLang);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const theme = resolveVenueTheme(venueConfig.theme_preset);
+  const t = getGuestTranslations(lang);
+
+  // Tracks authoritative session ID
   const [effectiveSessionId, setEffectiveSessionId] = useState<string | undefined>(
     orderData.sessionId ||
       (typeof window !== "undefined"
         ? sessionStorage.getItem(`table_session_${orderData.entityId}`) || undefined
         : undefined),
   );
-  const [serviceChargePercent, setServiceChargePercent] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -84,9 +169,12 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
   const [customizingItem, setCustomizingItem] = useState<CustomerMenuItem | null>(
     null,
   );
+  const [editingCartItem, setEditingCartItem] = useState<CartItem | null>(null);
+  const [orderNote, setOrderNote] = useState("");
 
   // Active Table Orders & Running Tab
   const [activeTableOrders, setActiveTableOrders] = useState<ActiveTableOrder[]>([]);
+  const [activeOrdersLoaded, setActiveOrdersLoaded] = useState(false);
   const [runningTotal, setRunningTotal] = useState(0);
   const [upiPaymentData, setUpiPaymentData] = useState<{
     upiId: string;
@@ -101,7 +189,8 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
     total: number;
   } | null>(null);
 
-  const { itemCount, clearCart, items, total, addItem } = useCart();
+  const initialLandingEvaluatedRef = useRef(false);
+  const { itemCount, clearCart, items, total, addItem, removeItem } = useCart();
 
   // Clear cart when switching to a different table/room
   useEffect(() => {
@@ -119,18 +208,18 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
     clearCart,
   ]);
 
-  // Fetch active orders for this table to maintain running tab (restricted by table session)
+  // Fetch active orders for this table/room to maintain running tab
   const fetchActiveTableOrders = useCallback(async () => {
     if (!orderData.entityId) return;
 
+    const entityCol = orderData.entityType === "room" ? "room_id" : "table_id";
+
     try {
-      // Include all unpaid orders for this table session until settled (payment_status not paid, not cancelled)
       let ordersQuery = supabase
         .from("orders")
         .select("id, status, total, items, created_at, payment_status, qr_session_id")
-        .eq("table_id", orderData.entityId);
+        .eq(entityCol, orderData.entityId);
 
-      // Prefer server-authoritative effectiveSessionId over orderData.sessionId
       const sessionIdentifier =
         effectiveSessionId ||
         orderData.sessionId ||
@@ -138,14 +227,12 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
           ? sessionStorage.getItem(`table_session_${orderData.entityId}`)
           : null);
 
-      // Get order IDs explicitly associated with the current bill/session (scoped by session)
       const currentBillOrderIds: string[] = [];
       if (orderId) {
         currentBillOrderIds.push(orderId);
       }
       if (typeof window !== "undefined") {
         try {
-          // Use session-scoped key so prior-session IDs are excluded
           const scopedKey = sessionIdentifier
             ? `table_bill_orders_${orderData.entityId}_${sessionIdentifier}`
             : `table_bill_orders_${orderData.entityId}`;
@@ -159,22 +246,16 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
             }
           }
 
-          // Migrate eligible IDs from legacy unscoped key into the session-scoped key
           if (sessionIdentifier) {
             const legacyKey = `table_bill_orders_${orderData.entityId}`;
             const legacyStored = sessionStorage.getItem(legacyKey);
             if (legacyStored) {
               const legacyParsed = JSON.parse(legacyStored);
               if (Array.isArray(legacyParsed) && legacyParsed.length > 0) {
-                // Verify each legacy ID against the current table's unpaid orders
-                // before migrating — only include IDs already tracked by the server
-                // for this table (the ordersQuery will confirm payment status).
-                // We check via a quick Supabase call restricted to this table so
-                // we don't migrate orders belonging to a different table's session.
                 const { data: legacyRows } = await supabase
                   .from("orders")
                   .select("id")
-                  .eq("table_id", orderData.entityId)
+                  .eq(entityCol, orderData.entityId)
                   .in("id", legacyParsed)
                   .or("payment_status.eq.pending,payment_status.eq.unpaid,payment_status.is.null")
                   .neq("status", "cancelled");
@@ -182,13 +263,10 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
                 if (legacyRows && legacyRows.length > 0) {
                   const eligibleIds = legacyRows.map((r: { id: string }) => r.id);
                   const merged = Array.from(new Set([...scopedIds, ...eligibleIds]));
-                  // Write migrated IDs back to the scoped key
                   sessionStorage.setItem(scopedKey, JSON.stringify(merged));
-                  // Add to current query set (dedup handled later)
                   currentBillOrderIds.push(...eligibleIds);
                 }
 
-                // Remove legacy key to avoid re-migrating on next load
                 sessionStorage.removeItem(legacyKey);
               }
             }
@@ -200,10 +278,9 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
       const uniqueBillOrderIds = Array.from(new Set(currentBillOrderIds)).filter(Boolean);
 
       if (sessionIdentifier) {
-        // Match current session orders, or recorded orders belonging to current bill regardless of qr_session_id
         if (uniqueBillOrderIds.length > 0) {
           ordersQuery = ordersQuery.or(
-            `qr_session_id.eq.${sessionIdentifier},id.in.(${uniqueBillOrderIds.join(",")})`
+            `qr_session_id.eq.${sessionIdentifier},id.in.(${uniqueBillOrderIds.join(",")})`,
           );
         } else {
           ordersQuery = ordersQuery.eq("qr_session_id", sessionIdentifier);
@@ -232,24 +309,28 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
       }
     } catch (e) {
       console.warn("Could not fetch table active orders:", e);
+    } finally {
+      setActiveOrdersLoaded(true);
     }
-  }, [orderData.entityId, orderData.sessionId, orderId, effectiveSessionId]);
+  }, [orderData.entityId, orderData.entityType, orderData.sessionId, orderId, effectiveSessionId]);
 
-  // Subscribe to table orders via Supabase Realtime
+  // Subscribe to table/room orders via Supabase Realtime
   useEffect(() => {
     fetchActiveTableOrders();
 
     if (!orderData.entityId) return;
 
+    const entityCol = orderData.entityType === "room" ? "room_id" : "table_id";
+
     const channel = supabase
-      .channel(`table-orders-${orderData.entityId}`)
+      .channel(`entity-orders-${orderData.entityType}-${orderData.entityId}`)
       .on(
         "postgres_changes",
         {
           event: "*",
           schema: "public",
           table: "orders",
-          filter: `table_id=eq.${orderData.entityId}`,
+          filter: `${entityCol}=eq.${orderData.entityId}`,
         },
         () => {
           fetchActiveTableOrders();
@@ -260,84 +341,312 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [orderData.entityId, fetchActiveTableOrders]);
+  }, [orderData.entityId, orderData.entityType, fetchActiveTableOrders]);
 
-  // Fetch menu and restaurant data
+  // Fetch venue profile, venue_config, categories, menu items, and payment settings
   useEffect(() => {
-    const fetchMenuData = async () => {
+    let cancelled = false;
+
+    const fetchMenuAndVenue = async () => {
       try {
-        // Fetch restaurant details
-        const { data: restaurant, error: restaurantError } = await supabase
+        let apiPayload: any = null;
+
+        // 1. Fetch from customer-menu-api (GET ?token= for /order/:encodedData, POST for /qr/:slug/:table)
+        if (orderData.encodedData) {
+          try {
+            const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
+            const anonKey =
+              import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+              import.meta.env.VITE_SUPABASE_ANON_KEY;
+            if (supabaseUrl) {
+              const res = await fetch(
+                `${supabaseUrl}/functions/v1/customer-menu-api?token=${encodeURIComponent(orderData.encodedData)}`,
+                {
+                  headers: anonKey
+                    ? { apikey: anonKey, Authorization: `Bearer ${anonKey}` }
+                    : undefined,
+                },
+              );
+              if (res.ok) {
+                const json = await res.json();
+                if (json?.success) {
+                  apiPayload = json;
+                }
+              }
+            }
+          } catch {
+            // Fallback seamlessly to direct public Supabase queries below
+          }
+        } else {
+          try {
+            const { data: fnPayload } = await supabase.functions.invoke(
+              "customer-menu-api",
+              {
+                body: {
+                  restaurantId: orderData.restaurantId,
+                  entityType: orderData.entityType,
+                  entityId: orderData.entityId,
+                  entityName: orderData.entityName,
+                },
+              },
+            );
+            if (fnPayload?.success) {
+              apiPayload = fnPayload;
+            }
+          } catch {
+            // Fallback seamlessly to direct public Supabase queries below
+          }
+        }
+
+        // 2. Fetch full public restaurant profile via Supabase
+        const { data: restaurant, error: restaurantError } = await (supabase as any)
           .from("restaurants")
           .select(
-            "id, name, logo_url, qr_ordering_enabled, qr_service_charge_percent",
+            "id, name, logo_url, description, phone, whatsapp_phone_number, address, website, current_location_link, operating_hours, weekly_schedule, social_media, rating, total_reviews, cuisine_types, qr_ordering_enabled, qr_service_charge_percent, qr_payment_required",
           )
           .eq("id", orderData.restaurantId)
-          .single();
+          .maybeSingle();
 
-        if (restaurantError || !restaurant) {
+        const resolvedRest = restaurant || apiPayload?.restaurant;
+        if ((restaurantError && !apiPayload?.restaurant) || !resolvedRest) {
           throw new Error("Restaurant not found");
         }
 
-        // Fetch payment settings for UPI details (gracefully handles anonymous RLS restriction)
-        try {
-          const { data: paymentSettings, error: payError } = await supabase
-            .from("payment_settings")
-            .select("upi_id, upi_name")
-            .eq("restaurant_id", orderData.restaurantId)
-            .eq("is_active", true)
-            .maybeSingle();
+        if (cancelled) return;
 
-          if (!payError && paymentSettings?.upi_id) {
-            setUpiPaymentData({
-              upiId: paymentSettings.upi_id,
-              payeeName: paymentSettings.upi_name || restaurant.name,
-            });
+        const mergedRest: VenueRestaurantInfo = {
+          ...(apiPayload?.restaurant || {}),
+          ...(restaurant || {}),
+        };
+        setRestaurantInfo(mergedRest);
+        onServiceChargeChange(Number(mergedRest.qr_service_charge_percent) || 0);
+
+        // 3. Venue Config (from customer-menu-api or restaurant_settings.venue_config)
+        let resolvedVenueConfig: VenueConfig =
+          apiPayload?.venue_config || apiPayload?.restaurant?.venue_config || {};
+
+        if (!resolvedVenueConfig || Object.keys(resolvedVenueConfig).length === 0) {
+          try {
+            const { data: settingsRow, error: settingsErr } = await (supabase as any)
+              .from("restaurant_settings")
+              .select("venue_config")
+              .eq("restaurant_id", orderData.restaurantId)
+              .maybeSingle();
+            if (!settingsErr && settingsRow?.venue_config) {
+              resolvedVenueConfig = settingsRow.venue_config;
+            }
+          } catch {
+            // Gracefully continue with default empty venueConfig
           }
-        } catch {
-          // Anonymous read may be blocked by RLS; fallback to paymentData from submit-qr-order
+        }
+        if (!cancelled) {
+          setVenueConfig(resolvedVenueConfig || {});
         }
 
-        // Fetch menu items
-        const { data: menuData, error: menuError } = await supabase
-          .from("menu_items")
-          .select(
-            "id, name, description, price, category, image_url, is_available",
-          )
-          .eq("restaurant_id", orderData.restaurantId)
-          .eq("is_available", true)
-          .order("category")
-          .order("name");
+        // 4. Payment settings
+        if (apiPayload?.payment?.upi_id) {
+          setUpiPaymentData({
+            upiId: apiPayload.payment.upi_id,
+            payeeName: apiPayload.payment.upi_name || mergedRest.name,
+          });
+        } else {
+          try {
+            const { data: paymentSettings, error: payError } = await supabase
+              .from("payment_settings")
+              .select("upi_id, upi_name")
+              .eq("restaurant_id", orderData.restaurantId)
+              .eq("is_active", true)
+              .maybeSingle();
 
-        if (menuError) {
-          throw new Error("Failed to fetch menu items");
+            if (!payError && paymentSettings?.upi_id && !cancelled) {
+              setUpiPaymentData({
+                upiId: paymentSettings.upi_id,
+                payeeName: paymentSettings.upi_name || mergedRest.name,
+              });
+            }
+          } catch {
+            // Anonymous read may be blocked by RLS
+          }
         }
 
-        // Transform menu items
-        const transformedItems: MenuItem[] = (menuData || []).map((item) => ({
-          id: item.id,
-          name: item.name,
-          description: item.description || "",
-          price: item.price,
-          category: item.category || "Other",
-          image: item.image_url || undefined,
-          is_available: item.is_available,
-        }));
+        // 5. Categories (with menu_type, active_start_time, active_end_time)
+        let resolvedCategories: VenueCategory[] = [];
+        if (Array.isArray(apiPayload?.categories)) {
+          resolvedCategories = apiPayload.categories;
+        } else if (Array.isArray(apiPayload?.menu?.categoryDetails)) {
+          resolvedCategories = apiPayload.menu.categoryDetails;
+        } else if (Array.isArray(apiPayload?.menu?.categories_meta)) {
+          resolvedCategories = apiPayload.menu.categories_meta;
+        } else if (
+          Array.isArray(apiPayload?.menu?.categories) &&
+          typeof apiPayload.menu.categories[0] === "object"
+        ) {
+          resolvedCategories = apiPayload.menu.categories;
+        } else {
+          const { data: catData, error: catErr } = await (supabase as any)
+            .from("categories")
+            .select("id, name, menu_type, active_start_time, active_end_time")
+            .eq("restaurant_id", orderData.restaurantId);
+          if (!catErr && Array.isArray(catData)) {
+            resolvedCategories = catData;
+          } else {
+            const { data: fallbackCats } = await supabase
+              .from("categories")
+              .select("id, name")
+              .eq("restaurant_id", orderData.restaurantId);
+            if (Array.isArray(fallbackCats)) {
+              resolvedCategories = fallbackCats;
+            }
+          }
+        }
+        if (!cancelled) setCategoriesMeta(resolvedCategories);
 
-        setMenuItems(transformedItems);
-        setRestaurantName(restaurant.name || "Restaurant");
-        if (restaurant.logo_url) setRestaurantLogo(restaurant.logo_url);
-        setServiceChargePercent(restaurant.qr_service_charge_percent || 0);
-        setLoading(false);
+        // 6. Menu Items (with dietary_tags & translations, safe fallback)
+        let rawItems: any[] = [];
+        if (Array.isArray(apiPayload?.menu?.items) && apiPayload.menu.items.length > 0) {
+          rawItems = apiPayload.menu.items;
+        } else {
+          const { data: extMenuData, error: extMenuErr } = await (supabase as any)
+            .from("menu_items")
+            .select(
+              "id, name, description, price, category, image_url, is_available, is_veg, is_special, dietary_tags, translations",
+            )
+            .eq("restaurant_id", orderData.restaurantId)
+            .eq("is_available", true)
+            .order("category")
+            .order("name");
+
+          if (!extMenuErr && extMenuData) {
+            rawItems = extMenuData;
+          } else {
+            const { data: baseMenuData, error: baseMenuErr } = await supabase
+              .from("menu_items")
+              .select(
+                "id, name, description, price, category, image_url, is_available, is_veg, is_special",
+              )
+              .eq("restaurant_id", orderData.restaurantId)
+              .eq("is_available", true)
+              .order("category")
+              .order("name");
+
+            if (baseMenuErr) {
+              throw new Error("Failed to fetch menu items");
+            }
+            rawItems = baseMenuData || [];
+          }
+        }
+
+        if (!cancelled) {
+          setMenuItems(rawItems.map(mapRawMenuItem));
+        }
+
+        // 7. Resolve qr_code_id for analytics tracking if not already present
+        const apiQrCodeId =
+          apiPayload?.entity?.qr_code_id || apiPayload?.qr_code_id;
+        if (apiQrCodeId && !cancelled) {
+          setQrCodeId(apiQrCodeId);
+        } else if (!orderData.qrCodeId) {
+          try {
+            const { data: qrRow } = await supabase
+              .from("qr_codes")
+              .select("id")
+              .eq("restaurant_id", orderData.restaurantId)
+              .eq("entity_type", orderData.entityType)
+              .eq("entity_id", orderData.entityId)
+              .eq("is_active", true)
+              .maybeSingle();
+            if (qrRow?.id && !cancelled) {
+              setQrCodeId(qrRow.id);
+            }
+          } catch {
+            // Non-critical if blocked
+          }
+        }
+
+        if (!cancelled) setLoading(false);
       } catch (err: any) {
         console.error("Error fetching menu:", err);
-        setError(err.message || "Failed to load menu. Please try again.");
-        setLoading(false);
+        if (!cancelled) {
+          setError(err.message || "Failed to load menu. Please try again.");
+          setLoading(false);
+        }
       }
     };
 
-    fetchMenuData();
-  }, [orderData.restaurantId]);
+    fetchMenuAndVenue();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    orderData.restaurantId,
+    orderData.entityType,
+    orderData.entityId,
+    orderData.encodedData,
+    orderData.qrCodeId,
+    onServiceChargeChange,
+  ]);
+
+  // Respect venue_config.venue_landing_first (default true) once data & active orders settle
+  useEffect(() => {
+    if (loading || !activeOrdersLoaded || initialLandingEvaluatedRef.current) return;
+    initialLandingEvaluatedRef.current = true;
+
+    if (
+      venueConfig.venue_landing_first === false &&
+      activeTableOrders.length === 0 &&
+      !orderId
+    ) {
+      setCurrentStep("menu");
+    }
+  }, [loading, activeOrdersLoaded, venueConfig.venue_landing_first, activeTableOrders.length, orderId]);
+
+  // Fire non-blocking page_view once per session
+  useEffect(() => {
+    if (loading || error) return;
+    fireVenueEvent({
+      restaurantId: orderData.restaurantId,
+      entityType: orderData.entityType,
+      entityId: orderData.entityId,
+      qrCodeId,
+      eventType: "page_view",
+      onceKey: "page_view",
+    });
+  }, [loading, error, orderData.restaurantId, orderData.entityType, orderData.entityId, qrCodeId]);
+
+  // Fire non-blocking menu_view once per session when entering menu
+  useEffect(() => {
+    if (loading || error || currentStep !== "menu") return;
+    fireVenueEvent({
+      restaurantId: orderData.restaurantId,
+      entityType: orderData.entityType,
+      entityId: orderData.entityId,
+      qrCodeId,
+      eventType: "menu_view",
+      onceKey: "menu_view",
+    });
+  }, [loading, error, currentStep, orderData.restaurantId, orderData.entityType, orderData.entityId, qrCodeId]);
+
+  const handleTrackButtonClick = useCallback(
+    (target: string) => {
+      fireVenueEvent({
+        restaurantId: orderData.restaurantId,
+        entityType: orderData.entityType,
+        entityId: orderData.entityId,
+        qrCodeId,
+        eventType: "button_click",
+        target,
+      });
+    },
+    [orderData.restaurantId, orderData.entityType, orderData.entityId, qrCodeId],
+  );
+
+  const handleEditCartItem = (cartItem: CartItem) => {
+    const baseItem = menuItems.find((m) => m.id === cartItem.menuItemId);
+    if (!baseItem) return;
+    setIsCartOpen(false);
+    setEditingCartItem(cartItem);
+    setCustomizingItem(baseItem);
+  };
 
   const handleCheckout = () => {
     setCurrentStep("checkout");
@@ -345,6 +654,13 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
 
   const handleSubmitOrder = async (customerInfo: CustomerInfo) => {
     try {
+      const resolvedSessionId =
+        effectiveSessionId ||
+        orderData.sessionId ||
+        (typeof window !== "undefined"
+          ? sessionStorage.getItem(`table_session_${orderData.entityId}`) || undefined
+          : undefined);
+
       const { data, error: submitError } = await supabase.functions.invoke(
         "submit-qr-order",
         {
@@ -354,13 +670,9 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
             entityId: orderData.entityId,
             customerName: customerInfo.name,
             customerPhone: customerInfo.phone,
-            specialInstructions: customerInfo.specialInstructions,
-            sessionId:
-              effectiveSessionId ||
-              orderData.sessionId ||
-              (typeof window !== "undefined"
-                ? sessionStorage.getItem(`table_session_${orderData.entityId}`) || undefined
-                : undefined),
+            specialInstructions:
+              customerInfo.specialInstructions || orderNote || undefined,
+            sessionId: resolvedSessionId,
             items: items.map((item) => ({
               menuItemId: item.menuItemId,
               quantity: item.quantity,
@@ -378,12 +690,10 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
       setOrderId(data.orderId);
       setPaymentData(data.payment);
 
-      // Associate order with current bill in session (session-scoped key)
       if (data.orderId && typeof window !== "undefined") {
         try {
           const resolvedSession =
-            data?.sessionId || effectiveSessionId || orderData.sessionId ||
-            sessionStorage.getItem(`table_session_${orderData.entityId}`);
+            data?.sessionId || resolvedSessionId;
           const key = resolvedSession
             ? `table_bill_orders_${orderData.entityId}_${resolvedSession}`
             : `table_bill_orders_${orderData.entityId}`;
@@ -397,7 +707,6 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
         }
       }
 
-      // If server returned authoritative sessionId, update both sessionStorage and component state
       if (data?.sessionId && typeof window !== "undefined") {
         sessionStorage.setItem(`table_session_${orderData.entityId}`, data.sessionId);
         if (data.sessionId !== effectiveSessionId) {
@@ -405,11 +714,10 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
         }
       }
 
-      // Update UPI identity when data.payment.upi.id is supplied
       if (data?.payment?.upi?.id) {
         setUpiPaymentData({
           upiId: data.payment.upi.id,
-          payeeName: data.payment.upi.name || restaurantName,
+          payeeName: data.payment.upi.name || restaurantInfo.name,
         });
       }
 
@@ -418,6 +726,7 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
         total: total,
       });
 
+      setOrderNote("");
       clearCart();
       setCurrentStep("success");
       fetchActiveTableOrders();
@@ -428,11 +737,12 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-stone-900 flex items-center justify-center p-6 text-white">
+      <div className="min-h-screen bg-stone-950 flex items-center justify-center p-6 text-white">
         <div className="text-center space-y-4">
           <Loader2 className="w-10 h-10 animate-spin text-amber-500 mx-auto" />
           <p className="text-sm font-bold tracking-wide text-stone-300">
-            Loading Menu for Table {orderData.entityName}...
+            Loading Menu for {orderData.entityType === "room" ? "Room" : "Table"}{" "}
+            {orderData.entityName}...
           </p>
         </div>
       </div>
@@ -441,8 +751,8 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
 
   if (error) {
     return (
-      <div className="min-h-screen bg-stone-900 flex items-center justify-center p-4">
-        <Card className="w-full max-w-md border-red-500/30 bg-stone-800 text-white rounded-3xl p-6 text-center space-y-3">
+      <div className="min-h-screen bg-stone-950 flex items-center justify-center p-4">
+        <Card className="w-full max-w-md border-red-500/30 bg-stone-900 text-white rounded-3xl p-6 text-center space-y-3">
           <div className="w-12 h-12 rounded-2xl bg-red-500/20 text-red-400 flex items-center justify-center mx-auto">
             <UtensilsCrossed className="w-6 h-6" />
           </div>
@@ -454,51 +764,81 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
   }
 
   return (
-    <div className="min-h-screen bg-stone-50 dark:bg-stone-950 text-stone-900 dark:text-stone-100">
-      {/* 1. Petpooja-style Welcome Screen */}
+    <div
+      className={`min-h-screen ${theme.pageBg} transition-colors duration-300`}
+      style={theme.cssVars as React.CSSProperties}
+    >
+      {/* 1. Venue Microsite Welcome Screen */}
       {currentStep === "welcome" && (
         <WelcomeScreen
-          restaurantName={restaurantName}
-          restaurantLogo={restaurantLogo}
+          restaurant={restaurantInfo}
+          venueConfig={venueConfig}
+          theme={theme}
+          lang={lang}
+          enabledLanguages={enabledLanguages}
+          onChangeLang={handleChangeLang}
           tableName={orderData.entityName}
-          entityType={orderData.entityType as any}
+          entityType={orderData.entityType as "table" | "room"}
           activeOrdersCount={activeTableOrders.length}
           runningTotal={runningTotal}
+          hasActiveTracker={Boolean(orderId || activeTableOrders[0]?.id)}
           onStartOrder={() => setCurrentStep("menu")}
           onViewBill={() => setIsViewBillOpen(true)}
           onCallWaiter={() => setIsCallWaiterOpen(true)}
+          onTrackLatestOrder={() => {
+            if (!orderId && activeTableOrders[0]?.id) {
+              setOrderId(activeTableOrders[0].id);
+            }
+            setCurrentStep("success");
+          }}
+          onTrackClick={handleTrackButtonClick}
         />
       )}
 
-      {/* 2. Menu Browser Step */}
+      {/* 2. Multi-Menu Browser Step */}
       {currentStep === "menu" && (
-        <div className="max-w-2xl mx-auto p-4 pb-28">
+        <div className="max-w-2xl mx-auto px-4 pt-3 pb-[calc(7.5rem+env(safe-area-inset-bottom))]">
           <MenuBrowser
             menuItems={menuItems}
-            restaurantName={restaurantName}
+            categoriesMeta={categoriesMeta}
+            restaurantName={restaurantInfo.name}
             tableName={orderData.entityName}
+            entityType={orderData.entityType as "table" | "room"}
             activeOrdersCount={activeTableOrders.length}
-            onCustomize={(item) => setCustomizingItem(item)}
+            theme={theme}
+            lang={lang}
+            enabledLanguages={enabledLanguages}
+            onChangeLang={handleChangeLang}
+            onBackToVenue={() => setCurrentStep("welcome")}
+            onCustomize={(item) => {
+              setEditingCartItem(null);
+              setCustomizingItem(item);
+            }}
             onCallWaiter={() => setIsCallWaiterOpen(true)}
             onViewBill={() => setIsViewBillOpen(true)}
           />
 
-          {/* Sticky Petpooja Bottom Cart Bar */}
+          {/* Floating Safe-Area Bottom Cart Bar */}
           {itemCount > 0 && (
-            <div className="fixed bottom-0 left-0 right-0 p-3 bg-white/95 dark:bg-stone-900/95 backdrop-blur-xl border-t border-stone-200 dark:border-stone-800 z-40 shadow-2xl">
+            <div
+              className={`fixed bottom-0 left-0 right-0 px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] ${theme.stickyBg} border-t ${theme.border} z-40 shadow-2xl`}
+            >
               <div className="max-w-2xl mx-auto flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                  <div className="relative p-2.5 bg-amber-500/10 rounded-2xl text-amber-500">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className={`relative p-2.5 ${theme.accentSoftBg} rounded-2xl ${theme.accentText} shrink-0`}>
                     <ShoppingCart className="w-5 h-5" />
-                    <Badge className="absolute -top-1.5 -right-1.5 bg-amber-500 text-white font-extrabold text-[10px] h-5 min-w-[20px] px-1 flex items-center justify-center rounded-full border-2 border-white dark:border-stone-900">
+                    <Badge className={`absolute -top-1.5 -right-1.5 ${theme.accentBg} font-extrabold text-[10px] h-5 min-w-[20px] px-1 flex items-center justify-center rounded-full border-2 border-white`}>
                       {itemCount}
                     </Badge>
                   </div>
-                  <div>
-                    <span className="text-[11px] font-bold text-stone-500 dark:text-stone-400 block uppercase tracking-wider">
-                      {itemCount} {itemCount === 1 ? "Item" : "Items"} Added
+                  <div className="min-w-0">
+                    <span className={`text-[11px] font-bold ${theme.textMuted} block uppercase tracking-wider truncate`}>
+                      {itemCount}{" "}
+                      {itemCount === 1
+                        ? t.itemsAddedSingular
+                        : t.itemsAddedPlural}
                     </span>
-                    <span className="text-base font-black text-stone-900 dark:text-white">
+                    <span className={`text-base font-black ${theme.textPrimary}`}>
                       ₹{total.toFixed(2)}
                     </span>
                   </div>
@@ -506,9 +846,9 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
 
                 <Button
                   onClick={() => setIsCartOpen(true)}
-                  className="bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 hover:from-amber-600 hover:to-orange-600 text-white font-extrabold text-xs py-5 px-6 rounded-2xl shadow-lg shadow-orange-900/30 flex items-center gap-2"
+                  className={`${theme.ctaGradient} font-extrabold text-xs py-5 px-5 rounded-2xl flex items-center gap-2 shrink-0`}
                 >
-                  <span>View Cart</span>
+                  <span>{t.viewCart}</span>
                   <ArrowRight className="w-4 h-4" />
                 </Button>
               </div>
@@ -519,64 +859,81 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
             isOpen={isCartOpen}
             onClose={() => setIsCartOpen(false)}
             onCheckout={handleCheckout}
+            theme={theme}
+            lang={lang}
+            orderNote={orderNote}
+            onOrderNoteChange={setOrderNote}
+            onEditCartItem={handleEditCartItem}
           />
         </div>
       )}
 
       {/* 3. Checkout Form Step */}
       {currentStep === "checkout" && (
-        <div className="max-w-2xl mx-auto p-4 pb-20">
+        <div className="max-w-2xl mx-auto p-4">
           <CheckoutForm
             orderData={orderData}
             onBack={() => setCurrentStep("menu")}
             onSubmit={handleSubmitOrder}
+            theme={theme}
+            lang={lang}
+            initialOrderNote={orderNote}
+            onOrderNoteChange={setOrderNote}
           />
         </div>
       )}
 
-      {/* 4. Success / Order Placed Step */}
+      {/* 4. Success & Live Order Tracker Step */}
       {currentStep === "success" && orderId && (
-        <div className="max-w-2xl mx-auto p-4 pb-24 space-y-4">
-          <OrderTracker orderId={orderId} />
+        <div className="max-w-2xl mx-auto p-4 pb-[calc(5rem+env(safe-area-inset-bottom))] space-y-4">
+          <OrderTracker
+            orderId={orderId}
+            sessionId={effectiveSessionId || orderData.sessionId}
+            theme={theme}
+            lang={lang}
+            onCancelled={() => fetchActiveTableOrders()}
+          />
 
-          <Card className="border-2 border-emerald-500 bg-gradient-to-br from-emerald-50 to-teal-50 dark:from-emerald-950/40 dark:to-teal-950/30 rounded-3xl">
+          <Card className={`border ${theme.accentBorder} ${theme.surface} rounded-3xl shadow-sm`}>
             <CardContent className="pt-6 text-center space-y-3">
-              <div className="inline-flex p-3 bg-emerald-500 rounded-full text-white shadow-lg shadow-emerald-500/30">
-                <CheckCircle2 className="w-10 h-10" />
+              <div className={`inline-flex p-3 ${theme.accentSoftBg} ${theme.accentText} rounded-full`}>
+                <Clock className="w-8 h-8" />
               </div>
-              <h2 className="text-xl font-black text-stone-900 dark:text-white">
-                Order Sent to Kitchen!
+              <h2 className={`text-xl font-black ${theme.textPrimary}`}>
+                {t.orderSubmittedTitle}
               </h2>
-              <p className="text-xs text-stone-600 dark:text-stone-400">
-                Your food is being prepared and will be served at Table{" "}
-                <span className="font-extrabold text-stone-900 dark:text-white">
+              <p className={`text-xs ${theme.textMuted}`}>
+                {t.orderSubmittedPendingDesc}{" "}
+                <span className={`font-extrabold ${theme.textPrimary}`}>
+                  {orderData.entityType === "room" ? t.room : t.table}{" "}
                   {orderData.entityName}
                 </span>
                 .
               </p>
 
-              {/* Placed Items Summary */}
               {placedOrderDetails && (
-                <div className="bg-white dark:bg-stone-900 rounded-2xl p-4 border border-emerald-200 dark:border-emerald-800/50 text-left space-y-2 mt-4 shadow-xs">
-                  <h3 className="font-black text-xs uppercase tracking-wider text-stone-500">
-                    Order Summary
+                <div className={`${theme.surfaceElevated} rounded-2xl p-4 border ${theme.border} text-left space-y-2 mt-3`}>
+                  <h3 className={`font-black text-xs uppercase tracking-wider ${theme.textMuted}`}>
+                    {t.orderSummary}
                   </h3>
                   {placedOrderDetails.items.map((item, idx) => (
                     <div
                       key={idx}
-                      className="flex justify-between items-center text-xs"
+                      className="flex justify-between items-center text-xs gap-2"
                     >
-                      <span className="text-stone-700 dark:text-stone-300 font-medium">
+                      <span className={`${theme.textSecondary} font-medium truncate`}>
                         {item.quantity}x {item.name}
                       </span>
-                      <span className="font-bold text-stone-900 dark:text-white">
+                      <span className={`font-bold ${theme.textPrimary} shrink-0`}>
                         ₹{(item.price * item.quantity).toFixed(2)}
                       </span>
                     </div>
                   ))}
-                  <div className="pt-2 border-t flex justify-between items-center">
-                    <span className="font-black text-xs">Total Amount</span>
-                    <span className="text-base font-black text-emerald-600 dark:text-emerald-400">
+                  <div className={`pt-2 border-t ${theme.border} flex justify-between items-center`}>
+                    <span className={`font-black text-xs ${theme.textPrimary}`}>
+                      {t.totalAmount}
+                    </span>
+                    <span className={`text-base font-black ${theme.accentText}`}>
                       ₹{placedOrderDetails.total.toFixed(2)}
                     </span>
                   </div>
@@ -585,12 +942,11 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
             </CardContent>
           </Card>
 
-          {/* Dynamic Real-time UPI Payment Section - only if configured */}
           {paymentData?.upi?.id ? (
             <DynamicUPIQRCode
               amount={paymentData.upi.amount || placedOrderDetails?.total || 0}
               upiId={paymentData.upi.id}
-              payeeName={paymentData.upi.name || restaurantName}
+              payeeName={paymentData.upi.name || restaurantInfo.name}
               orderNumber={orderId.slice(-6).toUpperCase()}
               tableName={orderData.entityName}
             />
@@ -598,37 +954,35 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
             <DynamicUPIQRCode
               amount={placedOrderDetails.total}
               upiId={upiPaymentData.upiId}
-              payeeName={upiPaymentData.payeeName || restaurantName}
+              payeeName={upiPaymentData.payeeName || restaurantInfo.name}
               orderNumber={orderId.slice(-6).toUpperCase()}
               tableName={orderData.entityName}
             />
           ) : (
-            <div className="bg-stone-100 dark:bg-stone-900 rounded-2xl p-4 text-center border border-stone-200 dark:border-stone-800 space-y-1">
-              <p className="font-bold text-xs text-stone-800 dark:text-stone-200">
-                Pay at Counter / Table
+            <div className={`${theme.surface} rounded-2xl p-4 text-center border ${theme.border} space-y-1`}>
+              <p className={`font-bold text-xs ${theme.textPrimary}`}>
+                {t.payAtCounterTitle}
               </p>
-              <p className="text-[11px] text-stone-500">
-                Please settle your bill with your server or at the payment counter.
+              <p className={`text-[11px] ${theme.textMuted}`}>
+                {t.payAtCounterDesc}
               </p>
             </div>
           )}
 
-          {/* Append to Table Order CTA */}
           <Button
             onClick={() => setCurrentStep("menu")}
-            className="w-full bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-extrabold py-5 rounded-2xl text-xs shadow-lg shadow-orange-900/20"
+            className={`w-full ${theme.ctaGradient} font-extrabold py-5 rounded-2xl text-xs`}
           >
-            + Add More Items to Table {orderData.entityName}
+            + {t.addMoreToTable} ({orderData.entityName})
           </Button>
 
-          {/* View Full Running Bill */}
           <Button
             variant="outline"
             onClick={() => setIsViewBillOpen(true)}
-            className="w-full rounded-2xl py-5 text-xs font-bold border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300"
+            className={`w-full rounded-2xl py-5 text-xs font-bold border ${theme.border} ${theme.surface}`}
           >
-            <Receipt className="w-3.5 h-3.5 mr-2 text-amber-500" />
-            View Table Running Tab (₹{runningTotal.toFixed(2)})
+            <Receipt className={`w-3.5 h-3.5 mr-2 ${theme.accentText}`} />
+            {t.viewRunningTab} (₹{runningTotal.toFixed(2)})
           </Button>
         </div>
       )}
@@ -636,19 +990,30 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
       {/* Item Customization Drawer */}
       <ItemCustomizationSheet
         item={customizingItem}
-        isOpen={!!customizingItem}
-        onClose={() => setCustomizingItem(null)}
-        onAddToCart={(customizedItem) => {
+        editingCartItem={editingCartItem}
+        isOpen={Boolean(customizingItem)}
+        theme={theme}
+        lang={lang}
+        onClose={() => {
+          setCustomizingItem(null);
+          setEditingCartItem(null);
+        }}
+        onAddToCart={(customizedItem, replaceCartItemId) => {
+          if (replaceCartItemId) {
+            removeItem(replaceCartItemId);
+          }
           addItem(customizedItem);
         }}
       />
 
-      {/* Table Service Actions (Call Waiter & Request Bill) */}
+      {/* Table Service Actions */}
       <TableServiceActions
         restaurantId={orderData.restaurantId}
         tableName={orderData.entityName}
-        entityType={orderData.entityType as any}
+        entityType={orderData.entityType as "table" | "room"}
         entityId={orderData.entityId}
+        theme={theme}
+        lang={lang}
         isCallWaiterOpen={isCallWaiterOpen}
         onCallWaiterClose={() => setIsCallWaiterOpen(false)}
         isRequestBillOpen={isRequestBillOpen}
@@ -660,11 +1025,13 @@ const CustomerOrderContent = ({ orderData }: { orderData: OrderData }) => {
         isOpen={isViewBillOpen}
         onClose={() => setIsViewBillOpen(false)}
         tableName={orderData.entityName}
-        entityType={orderData.entityType as any}
-        restaurantName={restaurantName}
+        entityType={orderData.entityType as "table" | "room"}
+        restaurantName={restaurantInfo.name}
         activeOrders={activeTableOrders}
         runningTotal={runningTotal}
         upiPaymentData={upiPaymentData}
+        theme={theme}
+        lang={lang}
         onAddMoreItems={() => {
           setIsViewBillOpen(false);
           setCurrentStep("menu");
@@ -686,6 +1053,7 @@ const CustomerOrder = () => {
   }>();
 
   const [orderData, setOrderData] = useState<OrderData | null>(null);
+  const [serviceChargePercent, setServiceChargePercent] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -695,9 +1063,8 @@ const CustomerOrder = () => {
       setError(null);
 
       try {
-        // Case A: Human-readable Petpooja URL format: /qr/:restaurantSlug/:tableIdentifier
+        // Case A: /qr/:restaurantSlug/:tableIdentifier
         if (restaurantSlug) {
-          // 1. Find restaurant by slug or id (safe parameterized query - Finding 3)
           const isUuid =
             /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
               restaurantSlug,
@@ -705,7 +1072,7 @@ const CustomerOrder = () => {
 
           const restaurantQuery = supabase
             .from("restaurants")
-            .select("id, name, logo_url, slug, qr_ordering_enabled");
+            .select("id, name, logo_url, slug, qr_ordering_enabled, qr_service_charge_percent");
 
           const { data: restaurant, error: restErr } = await (isUuid
             ? restaurantQuery.eq("id", restaurantSlug)
@@ -716,10 +1083,8 @@ const CustomerOrder = () => {
             throw new Error(`Restaurant '${restaurantSlug}' not found.`);
           }
 
-          // Use already-decoded tableIdentifier directly without double-decoding (Finding 2)
-          const rawTable = tableIdentifier ? tableIdentifier.trim() : "";
+          const rawEntity = tableIdentifier ? tableIdentifier.trim() : "";
 
-          // 2. Find table by name or ID
           const { data: tables, error: tablesErr } = await supabase
             .from("restaurant_tables")
             .select("id, name")
@@ -729,36 +1094,58 @@ const CustomerOrder = () => {
             throw new Error("Failed to load restaurant tables.");
           }
 
-          // Case-insensitive match on name or ID; do not arbitrarily select first table (Finding 4)
-          const matchedTable =
-            tables?.find(
-              (t) =>
-                rawTable &&
-                (t.name.toLowerCase() === rawTable.toLowerCase() ||
-                  t.name.toLowerCase().replace(/\s+/g, "") ===
-                    rawTable.toLowerCase().replace(/\s+/g, "") ||
-                  t.id === rawTable),
-            ) ||
-            (!rawTable && tables?.length === 1 ? tables[0] : null);
+          const matchesIdentifier = (name: string, id: string) =>
+            Boolean(rawEntity) &&
+            (name.toLowerCase() === rawEntity.toLowerCase() ||
+              name.toLowerCase().replace(/\s+/g, "") ===
+                rawEntity.toLowerCase().replace(/\s+/g, "") ||
+              id === rawEntity);
 
-          if (!matchedTable) {
+          const matchedTable =
+            tables?.find((t) => matchesIdentifier(t.name, t.id)) ||
+            (!rawEntity && tables?.length === 1 ? tables[0] : null);
+
+          let resolvedEntityType: "table" | "room" = "table";
+          let matchedEntity = matchedTable;
+
+          if (!matchedEntity) {
+            const { data: rooms, error: roomsErr } = await supabase
+              .from("rooms")
+              .select("id, name")
+              .eq("restaurant_id", restaurant.id);
+
+            if (!roomsErr && rooms) {
+              const matchedRoom =
+                rooms.find((r) => matchesIdentifier(r.name, r.id)) ||
+                (!rawEntity && !tables?.length && rooms.length === 1
+                  ? rooms[0]
+                  : null);
+              if (matchedRoom) {
+                resolvedEntityType = "room";
+                matchedEntity = matchedRoom;
+              }
+            }
+          }
+
+          if (!matchedEntity) {
             throw new Error(
-              `Table '${rawTable || "unspecified"}' not configured for ${restaurant.name}.`,
+              `Table or Room '${rawEntity || "unspecified"}' not configured for ${restaurant.name}.`,
             );
           }
 
-          const sessionKey = `table_session_${matchedTable.id}`;
+          const sessionKey = `table_session_${matchedEntity.id}`;
           let sessionId = sessionStorage.getItem(sessionKey);
           if (!sessionId) {
             sessionId = crypto.randomUUID();
             sessionStorage.setItem(sessionKey, sessionId);
           }
 
+          setServiceChargePercent(Number(restaurant.qr_service_charge_percent) || 0);
           setOrderData({
             restaurantId: restaurant.id,
-            entityType: "table",
-            entityId: matchedTable.id,
-            entityName: matchedTable.name,
+            entityType: resolvedEntityType,
+            entityId: matchedEntity.id,
+            entityName: matchedEntity.name,
             restaurantLogo: restaurant.logo_url || undefined,
             sessionId,
           });
@@ -766,7 +1153,7 @@ const CustomerOrder = () => {
           return;
         }
 
-        // Case B: Base64 JSON token: /order/:encodedData
+        // Case B: /order/:encodedData
         if (encodedData) {
           const decodedString = atob(encodedData);
           const data = JSON.parse(decodedString);
@@ -778,6 +1165,7 @@ const CustomerOrder = () => {
           sessionStorage.setItem(sessionKey, sessionId);
           setOrderData({
             ...data,
+            encodedData,
             sessionId,
           });
           setLoading(false);
@@ -797,7 +1185,7 @@ const CustomerOrder = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-stone-900 flex items-center justify-center p-6 text-white">
+      <div className="min-h-screen bg-stone-950 flex items-center justify-center p-6 text-white">
         <div className="text-center space-y-4">
           <Loader2 className="w-10 h-10 animate-spin text-amber-500 mx-auto" />
           <p className="text-sm font-bold tracking-wide text-stone-300">
@@ -810,8 +1198,8 @@ const CustomerOrder = () => {
 
   if (error || !orderData) {
     return (
-      <div className="min-h-screen bg-stone-900 flex items-center justify-center p-4">
-        <Card className="w-full max-w-md border-red-500/30 bg-stone-800 text-white rounded-3xl p-8 text-center space-y-3">
+      <div className="min-h-screen bg-stone-950 flex items-center justify-center p-4">
+        <Card className="w-full max-w-md border-red-500/30 bg-stone-900 text-white rounded-3xl p-8 text-center space-y-3">
           <div className="w-12 h-12 rounded-2xl bg-red-500/20 text-red-400 flex items-center justify-center mx-auto">
             <UtensilsCrossed className="w-6 h-6" />
           </div>
@@ -823,8 +1211,11 @@ const CustomerOrder = () => {
   }
 
   return (
-    <CartProvider serviceChargePercent={0}>
-      <CustomerOrderContent orderData={orderData} />
+    <CartProvider serviceChargePercent={serviceChargePercent}>
+      <CustomerOrderContent
+        orderData={orderData}
+        onServiceChargeChange={setServiceChargePercent}
+      />
     </CartProvider>
   );
 };

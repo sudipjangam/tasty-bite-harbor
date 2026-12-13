@@ -14,12 +14,11 @@ import {
   Utensils,
   Clock,
   CheckCircle2,
-  AlertCircle,
   Plus,
-  QrCode,
-  BellRing,
 } from "lucide-react";
 import { DynamicUPIQRCode } from "./DynamicUPIQRCode";
+import { VenueThemeTokens, resolveVenueTheme } from "./venueTheme";
+import { GuestLang, getGuestTranslations } from "./venueI18n";
 
 export interface ActiveTableOrder {
   id: string;
@@ -41,6 +40,8 @@ interface RunningBillModalProps {
     upiId: string;
     payeeName: string;
   } | null;
+  theme?: VenueThemeTokens;
+  lang?: GuestLang;
   onAddMoreItems: () => void;
   onRequestBill: () => void;
 }
@@ -54,31 +55,47 @@ export const RunningBillModal: React.FC<RunningBillModalProps> = ({
   activeOrders,
   runningTotal,
   upiPaymentData,
+  theme: providedTheme,
+  lang = "en",
   onAddMoreItems,
   onRequestBill,
 }) => {
+  const theme = providedTheme || resolveVenueTheme("classic_amber");
+  const t = getGuestTranslations(lang);
+
   const getStatusBadge = (status: string) => {
     switch (status?.toLowerCase()) {
+      case "pending_approval":
+        return (
+          <Badge className="bg-amber-500/15 text-amber-500 border border-amber-500/30 text-[10px]">
+            <Clock className="w-3 h-3 mr-1" /> {t.stepPendingApproval}
+          </Badge>
+        );
       case "pending":
       case "new":
         return (
-          <Badge className="bg-amber-500/10 text-amber-600 border border-amber-500/30 text-[10px]">
-            <Clock className="w-3 h-3 mr-1 animate-spin" /> In Queue
+          <Badge className="bg-amber-500/15 text-amber-500 border border-amber-500/30 text-[10px]">
+            <Clock className="w-3 h-3 mr-1" /> In Queue
           </Badge>
         );
       case "preparing":
       case "confirmed":
         return (
-          <Badge className="bg-blue-500/10 text-blue-600 border border-blue-500/30 text-[10px]">
-            <Utensils className="w-3 h-3 mr-1" /> Cooking
+          <Badge className="bg-blue-500/15 text-blue-500 border border-blue-500/30 text-[10px]">
+            <Utensils className="w-3 h-3 mr-1" /> {t.stepPreparing}
           </Badge>
         );
       case "ready":
+        return (
+          <Badge className="bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 text-[10px]">
+            <CheckCircle2 className="w-3 h-3 mr-1" /> {t.stepReady}
+          </Badge>
+        );
       case "served":
       case "completed":
         return (
-          <Badge className="bg-emerald-500/10 text-emerald-600 border border-emerald-500/30 text-[10px]">
-            <CheckCircle2 className="w-3 h-3 mr-1" /> Served
+          <Badge className="bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 text-[10px]">
+            <CheckCircle2 className="w-3 h-3 mr-1" /> {t.stepServed}
           </Badge>
         );
       default:
@@ -92,35 +109,37 @@ export const RunningBillModal: React.FC<RunningBillModalProps> = ({
 
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
-      <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto rounded-3xl p-6 bg-white dark:bg-stone-900 border-0 shadow-2xl">
+      <DialogContent
+        className={`max-w-md max-h-[90vh] overflow-y-auto rounded-3xl p-5 sm:p-6 ${theme.surface} border ${theme.border} shadow-2xl`}
+      >
         <DialogHeader>
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-xl bg-amber-500/10 flex items-center justify-center text-amber-500">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className={`w-9 h-9 rounded-xl ${theme.accentSoftBg} flex items-center justify-center ${theme.accentText} shrink-0`}>
                 <Receipt className="w-4 h-4" />
               </div>
-              <div>
-                <DialogTitle className="text-base font-bold">
-                  Table {tableName} Bill
+              <div className="min-w-0">
+                <DialogTitle className={`text-base font-bold ${theme.textPrimary} truncate`}>
+                  {entityType === "room" ? t.room : t.table} {tableName} {t.bill}
                 </DialogTitle>
-                <DialogDescription className="text-xs text-stone-500">
-                  {restaurantName} • Active running tab
+                <DialogDescription className={`text-xs ${theme.textMuted} truncate`}>
+                  {restaurantName}
                 </DialogDescription>
               </div>
             </div>
-            <Badge className="bg-emerald-500/20 text-emerald-600 border-emerald-500/30 text-[11px] font-bold">
+            <Badge className="bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 text-[11px] font-bold shrink-0">
               Active Tab
             </Badge>
           </div>
         </DialogHeader>
 
         {activeOrders.length === 0 ? (
-          <div className="py-12 text-center space-y-3">
+          <div className="py-10 text-center space-y-3">
             <div className="text-5xl">🍽️</div>
-            <h4 className="font-bold text-stone-900 dark:text-white">
+            <h4 className={`font-bold ${theme.textPrimary}`}>
               No Active Orders Yet
             </h4>
-            <p className="text-xs text-stone-500 max-w-xs mx-auto">
+            <p className={`text-xs ${theme.textMuted} max-w-xs mx-auto`}>
               Your table currently has no orders in progress. Browse our menu to start ordering!
             </p>
             <Button
@@ -128,23 +147,22 @@ export const RunningBillModal: React.FC<RunningBillModalProps> = ({
                 onClose();
                 onAddMoreItems();
               }}
-              className="bg-gradient-to-r from-amber-500 to-orange-500 text-white rounded-2xl text-xs font-bold py-5"
+              className={`${theme.ctaGradient} rounded-2xl text-xs font-bold py-5 px-6`}
             >
               <Plus className="w-3.5 h-3.5 mr-1" />
-              Start Order
+              {t.browseMenu}
             </Button>
           </div>
         ) : (
           <div className="space-y-4 pt-2">
-            {/* Orders list */}
             <div className="space-y-3">
               {activeOrders.map((order, idx) => (
                 <div
                   key={order.id || idx}
-                  className="rounded-2xl border border-stone-200 dark:border-stone-800 p-3.5 bg-stone-50/50 dark:bg-stone-800/40 space-y-2.5"
+                  className={`rounded-2xl border ${theme.border} p-3.5 ${theme.surfaceElevated} space-y-2.5`}
                 >
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-stone-700 dark:text-stone-300">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className={`font-bold ${theme.textPrimary}`}>
                       Order #{order.id.slice(-5).toUpperCase()}
                     </span>
                     {getStatusBadge(order.status)}
@@ -160,11 +178,11 @@ export const RunningBillModal: React.FC<RunningBillModalProps> = ({
                         return (
                           <div
                             key={i}
-                            className="flex items-center justify-between text-stone-600 dark:text-stone-400"
+                            className={`flex items-center justify-between gap-2 ${theme.textSecondary}`}
                           >
-                            <span>{itemStr}</span>
+                            <span className="truncate">{itemStr}</span>
                             {it.price && (
-                              <span className="font-semibold">
+                              <span className="font-semibold shrink-0">
                                 ₹{(it.price * (it.quantity || 1)).toFixed(2)}
                               </span>
                             )}
@@ -173,9 +191,9 @@ export const RunningBillModal: React.FC<RunningBillModalProps> = ({
                       })}
                   </div>
 
-                  <div className="pt-2 border-t border-dashed border-stone-200 dark:border-stone-700 flex justify-between items-center text-xs">
-                    <span className="text-stone-500">Sub-Order Total</span>
-                    <span className="font-bold text-stone-900 dark:text-white">
+                  <div className={`pt-2 border-t border-dashed ${theme.border} flex justify-between items-center text-xs`}>
+                    <span className={theme.textMuted}>{t.subtotal}</span>
+                    <span className={`font-bold ${theme.textPrimary}`}>
                       ₹{Number(order.total || 0).toFixed(2)}
                     </span>
                   </div>
@@ -183,24 +201,22 @@ export const RunningBillModal: React.FC<RunningBillModalProps> = ({
               ))}
             </div>
 
-            {/* Bill Summary */}
-            <div className="rounded-2xl bg-amber-500/10 border border-amber-500/20 p-4 space-y-2">
-              <div className="flex justify-between items-center text-xs text-stone-600 dark:text-stone-400">
-                <span>Items Placed Total</span>
+            <div className={`rounded-2xl ${theme.accentSoftBg} border ${theme.accentBorder} p-4 space-y-2`}>
+              <div className={`flex justify-between items-center text-xs ${theme.textSecondary}`}>
+                <span>{t.totalAmount}</span>
                 <span className="font-bold">₹{runningTotal.toFixed(2)}</span>
               </div>
-              <Separator className="bg-amber-500/20" />
+              <Separator className={theme.border} />
               <div className="flex justify-between items-center">
-                <span className="font-black text-sm text-stone-900 dark:text-white">
-                  Grand Running Total
+                <span className={`font-black text-sm ${theme.textPrimary}`}>
+                  {t.total}
                 </span>
-                <span className="text-xl font-black text-amber-600 dark:text-amber-400">
+                <span className={`text-xl font-black ${theme.accentText}`}>
                   ₹{runningTotal.toFixed(2)}
                 </span>
               </div>
             </div>
 
-            {/* Action Buttons */}
             <div className="grid grid-cols-2 gap-2 pt-1">
               <Button
                 variant="outline"
@@ -208,10 +224,10 @@ export const RunningBillModal: React.FC<RunningBillModalProps> = ({
                   onClose();
                   onAddMoreItems();
                 }}
-                className="rounded-2xl py-5 text-xs font-bold border-stone-300 dark:border-stone-700"
+                className={`rounded-2xl py-5 text-xs font-bold border ${theme.border} ${theme.surfaceElevated}`}
               >
-                <Plus className="w-3.5 h-3.5 mr-1 text-amber-500" />
-                Add More Items
+                <Plus className={`w-3.5 h-3.5 mr-1 ${theme.accentText}`} />
+                {t.addMoreItems}
               </Button>
 
               <Button
@@ -220,14 +236,13 @@ export const RunningBillModal: React.FC<RunningBillModalProps> = ({
                   onClose();
                   onRequestBill();
                 }}
-                className="rounded-2xl py-5 text-xs font-bold border-stone-300 dark:border-stone-700"
+                className={`rounded-2xl py-5 text-xs font-bold border ${theme.border} ${theme.surfaceElevated}`}
               >
                 <Receipt className="w-3.5 h-3.5 mr-1 text-emerald-500" />
-                Request Bill
+                {t.checkBill}
               </Button>
             </div>
 
-            {/* Instant UPI Payment Section - only when configured */}
             {runningTotal > 0 && upiPaymentData?.upiId && (
               <div className="pt-2">
                 <DynamicUPIQRCode

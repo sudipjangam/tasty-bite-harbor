@@ -22,6 +22,7 @@ import { AuditTrail } from "@/components/Security/AuditTrail";
 import { GDPRCompliance } from "@/components/Security/GDPRCompliance";
 import { BackupRecovery } from "@/components/Security/BackupRecovery";
 import { BillCancellationReport } from "@/components/Reporting/BillCancellationReport";
+import SignedInDevicesPanel from "@/components/Staff/SignedInDevicesPanel";
 import { RoleBadge } from "@/components/ui/role-badge";
 import { useAuth } from "@/hooks/useAuth";
 import { Permission, UserRole, rolePermissions } from "@/types/auth";
@@ -44,6 +45,7 @@ import {
   Key,
   Activity,
   TrendingUp,
+  Laptop,
 } from "lucide-react";
 import { FeatureLock } from "@/components/Auth/FeatureLock";
 
@@ -416,7 +418,7 @@ const Security = () => {
           onValueChange={setActiveTab}
           className="space-y-6"
         >
-          <TabsList className="grid w-full grid-cols-5 bg-white/70 dark:bg-gray-800/70 backdrop-blur-xl border border-white/20 dark:border-gray-700/50 p-1 rounded-xl shadow-lg">
+          <TabsList className="grid w-full grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1 h-auto bg-white/70 dark:bg-gray-800/70 backdrop-blur-xl border border-white/20 dark:border-gray-700/50 p-1 rounded-xl shadow-lg">
             <TabsTrigger
               value="overview"
               className="flex items-center gap-2 data-[state=active]:bg-gradient-to-r data-[state=active]:from-indigo-500 data-[state=active]:to-purple-600 data-[state=active]:text-white rounded-lg transition-all"
@@ -451,6 +453,13 @@ const Security = () => {
             >
               <Database className="h-4 w-4" />
               Backup
+            </TabsTrigger>
+            <TabsTrigger
+              value="devices"
+              className="flex items-center gap-2 data-[state=active]:bg-gradient-to-r data-[state=active]:from-rose-500 data-[state=active]:to-pink-600 data-[state=active]:text-white rounded-lg transition-all"
+            >
+              <Laptop className="h-4 w-4" />
+              Devices
             </TabsTrigger>
           </TabsList>
 
@@ -663,6 +672,10 @@ const Security = () => {
 
           <TabsContent value="backup">
             <BackupRecovery />
+          </TabsContent>
+
+          <TabsContent value="devices">
+            <SignedInDevicesPanel />
           </TabsContent>
         </Tabs>
       </div>
