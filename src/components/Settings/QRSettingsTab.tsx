@@ -14,7 +14,8 @@ import { useToast } from "@/hooks/use-toast";
 import { supabase } from "@/integrations/supabase/client";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { useRestaurantId } from "@/hooks/useRestaurantId";
-import { Loader2, QrCode, Save, Check, AlertCircle } from "lucide-react";
+import { Loader2, QrCode, Save, Check, AlertCircle, ShieldCheck } from "lucide-react";
+import VenueMicrositeSettings from "./VenueMicrositeSettings";
 
 const QRSettingsTab = () => {
   const { toast } = useToast();
@@ -227,17 +228,18 @@ const QRSettingsTab = () => {
             </div>
           </div>
 
-          {/* Auto-Accept Orders Info */}
+          {/* Staff Approval Flow Info */}
           <div className="p-6 bg-gradient-to-br from-purple-50 to-pink-50 dark:from-purple-900/30 dark:to-pink-900/30 rounded-2xl border border-purple-100 dark:border-purple-800">
             <div className="flex items-start gap-3">
-              <Check className="h-5 w-5 text-purple-600 mt-0.5" />
+              <ShieldCheck className="h-5 w-5 text-purple-600 mt-0.5" />
               <div>
                 <p className="text-sm font-semibold text-purple-900 dark:text-purple-100">
-                  Auto-Accept Paid Orders
+                  Staff Approval Queue Enabled
                 </p>
                 <p className="text-xs text-purple-600 dark:text-purple-300 mt-1">
-                  Orders go directly to the kitchen after payment confirmation.
-                  No manual approval needed since payment validates legitimacy.
+                  Incoming QR &amp; NFC table orders enter the staff approval queue
+                  so any Waiter, Cashier, or Manager can verify, adjust, or approve
+                  before sending to the kitchen.
                 </p>
               </div>
             </div>
@@ -261,11 +263,14 @@ const QRSettingsTab = () => {
         </CardContent>
       </Card>
 
+      {/* Venue Microsite & NFC Landing Configuration */}
+      <VenueMicrositeSettings />
+
       {/* How It Works */}
       <Card className="bg-white/90 dark:bg-gray-800/90 backdrop-blur-lg border border-white/30 dark:border-gray-700/30 rounded-3xl shadow-2xl">
         <CardHeader>
           <CardTitle className="text-xl font-bold text-gray-900 dark:text-white">
-            How QR Ordering Works
+            How QR &amp; NFC Ordering Works
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -275,7 +280,7 @@ const QRSettingsTab = () => {
                 <span className="text-white font-bold">1</span>
               </div>
               <p className="text-sm font-medium dark:text-gray-300">
-                Customer scans QR code at table/room
+                Customer taps NFC stand or scans QR code at table/room
               </p>
             </div>
             <div className="text-center p-4 bg-gradient-to-br from-blue-50 to-cyan-50 dark:from-blue-900/30 dark:to-cyan-900/30 rounded-xl">
@@ -283,7 +288,7 @@ const QRSettingsTab = () => {
                 <span className="text-white font-bold">2</span>
               </div>
               <p className="text-sm font-medium dark:text-gray-300">
-                Browse menu and add items to cart
+                Explores venue microsite &amp; multi-menu in their language
               </p>
             </div>
             <div className="text-center p-4 bg-gradient-to-br from-orange-50 to-red-50 dark:from-orange-900/30 dark:to-red-900/30 rounded-xl">
@@ -291,7 +296,7 @@ const QRSettingsTab = () => {
                 <span className="text-white font-bold">3</span>
               </div>
               <p className="text-sm font-medium dark:text-gray-300">
-                Complete payment via UPI before ordering
+                Places order &amp; completes UPI payment if required
               </p>
             </div>
             <div className="text-center p-4 bg-gradient-to-br from-green-50 to-emerald-50 dark:from-green-900/30 dark:to-emerald-900/30 rounded-xl">
@@ -299,7 +304,7 @@ const QRSettingsTab = () => {
                 <span className="text-white font-bold">4</span>
               </div>
               <p className="text-sm font-medium dark:text-gray-300">
-                Order sent to kitchen automatically
+                Staff approves in Orders queue &amp; fires KOT to kitchen
               </p>
             </div>
           </div>

@@ -16,13 +16,18 @@ import {
   FormDescription,
 } from "@/components/ui/form";
 import { supabase } from "@/integrations/supabase/client";
-import { X, Upload, Loader2, Image as ImageIcon, Sparkles, ChefHat, Plus, Scale, Layers, Lightbulb, Trash2 } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
+import { X, Upload, Loader2, Image as ImageIcon, Sparkles, ChefHat, Plus, Scale, Layers, Lightbulb, Trash2, Languages, ChevronDown, ChevronUp, Tag, Clock } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useCategories } from "@/hooks/useCategories";
 import { useRestaurantId } from "@/hooks/useRestaurantId";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { UNITS } from "@/constants/units";
+
+interface MenuItemTranslations {
+  hi?: { name?: string; description?: string };
+  mr?: { name?: string; description?: string };
+}
 
 interface MenuItem {
   id: string;
@@ -37,7 +42,24 @@ interface MenuItem {
   pricing_type?: string;
   pricing_unit?: string;
   base_unit_quantity?: number;
+  dietary_tags?: string[] | null;
+  translations?: MenuItemTranslations | null;
 }
+
+const DIETARY_TAG_OPTIONS = [
+  { id: "spicy", label: "🌶️ Spicy" },
+  { id: "jain", label: "🪷 Jain" },
+  { id: "gluten_free", label: "🌾 Gluten-Free" },
+  { id: "bestseller", label: "🔥 Bestseller" },
+  { id: "chef_special", label: "👨‍🍳 Chef Special" },
+] as const;
+
+const MENU_TYPE_OPTIONS = [
+  { value: "all_day", label: "All-Day Dining" },
+  { value: "room_service", label: "Room Service" },
+  { value: "bar", label: "Bar & Drinks" },
+  { value: "banquet", label: "Banquet / Events" },
+] as const;
 
 interface AddMenuItemFormProps {
   onClose: () => void;
@@ -77,6 +99,7 @@ const getDietaryType = (item?: MenuItem | null): DietaryType => {
 const AddMenuItemForm = ({ onClose, onSuccess, editingItem }: AddMenuItemFormProps) => {
   const { toast } = useToast();
   const { restaurantId } = useRestaurantId();
+  const queryClient = useQueryClient();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isUploading, setIsUploading] = useState(false);
@@ -85,10 +108,36 @@ const AddMenuItemForm = ({ onClose, onSuccess, editingItem }: AddMenuItemFormPro
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [showNewCategoryDialog, setShowNewCategoryDialog] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState("");
+  const [newCategoryMenuType, setNewCategoryMenuType] = useState("all_day");
+  const [newCategoryStartTime, setNewCategoryStartTime] = useState("");
+  const [newCategoryEndTime, setNewCategoryEndTime] = useState("");
+  const [categoryMenuType, setCategoryMenuType] = useState("all_day");
+  const [categoryStartTime, setCategoryStartTime] = useState("");
+  const [categoryEndTime, setCategoryEndTime] = useState("");
+  const [categoryMetaDirty, setCategoryMetaDirty] = useState(false);
+  const [dietaryTags, setDietaryTags] = useState<string[]>(
+    Array.isArray(editingItem?.dietary_tags) ? editingItem.dietary_tags : [],
+  );
+  const [showTranslations, setShowTranslations] = useState(
+    Boolean(
+      editingItem?.translations?.hi?.name ||
+        editingItem?.translations?.hi?.description ||
+        editingItem?.translations?.mr?.name ||
+        editingItem?.translations?.mr?.description,
+    ),
+  );
+  const [hiName, setHiName] = useState(editingItem?.translations?.hi?.name || "");
+  const [hiDescription, setHiDescription] = useState(
+    editingItem?.translations?.hi?.description || "",
+  );
+  const [mrName, setMrName] = useState(editingItem?.translations?.mr?.name || "");
+  const [mrDescription, setMrDescription] = useState(
+    editingItem?.translations?.mr?.description || "",
+  );
   const [variants, setVariants] = useState<VariantRow[]>([]);
   const [deletedVariantIds, setDeletedVariantIds] = useState<string[]>([]);
   
-  const { categories, addCategory, isAddingCategory } = useCategories();
+  const { categories, customCategories, addCategory, isAddingCategory } = useCategories();
 
   // Fetch existing variants when editing
   useEffect(() => {
@@ -175,6 +224,21 @@ const AddMenuItemForm = ({ onClose, onSuccess, editingItem }: AddMenuItemFormPro
         base_unit_quantity: editingItem.base_unit_quantity ? String(editingItem.base_unit_quantity) : "1",
       });
       setUploadedImageUrl(editingItem.image_url || "");
+      setDietaryTags(
+        Array.isArray(editingItem.dietary_tags) ? editingItem.dietary_tags : [],
+      );
+      setHiName(editingItem.translations?.hi?.name || "");
+      setHiDescription(editingItem.translations?.hi?.description || "");
+      setMrName(editingItem.translations?.mr?.name || "");
+      setMrDescription(editingItem.translations?.mr?.description || "");
+      setShowTranslations(
+        Boolean(
+          editingItem.translations?.hi?.name ||
+            editingItem.translations?.hi?.description ||
+            editingItem.translations?.mr?.name ||
+            editingItem.translations?.mr?.description,
+        ),
+      );
     } else {
       // New item - reset to defaults with dietary_type = "veg"
       form.reset({
@@ -190,8 +254,44 @@ const AddMenuItemForm = ({ onClose, onSuccess, editingItem }: AddMenuItemFormPro
         base_unit_quantity: "1",
       });
       setUploadedImageUrl("");
+      setDietaryTags([]);
+      setHiName("");
+      setHiDescription("");
+      setMrName("");
+      setMrDescription("");
+      setShowTranslations(false);
     }
   }, [editingItem, form]);
+
+  const watchedCategory = form.watch("category");
+
+  // Sync category menu_type and time window from customCategories when category changes
+  useEffect(() => {
+    if (!watchedCategory) {
+      setCategoryMenuType("all_day");
+      setCategoryStartTime("");
+      setCategoryEndTime("");
+      setCategoryMetaDirty(false);
+      return;
+    }
+    const matched = customCategories.find(
+      (c) => c.name.trim().toLowerCase() === watchedCategory.trim().toLowerCase(),
+    ) as any;
+    setCategoryMenuType(matched?.menu_type || "all_day");
+    setCategoryStartTime(
+      matched?.active_start_time ? String(matched.active_start_time).slice(0, 5) : "",
+    );
+    setCategoryEndTime(
+      matched?.active_end_time ? String(matched.active_end_time).slice(0, 5) : "",
+    );
+    setCategoryMetaDirty(false);
+  }, [watchedCategory, customCategories]);
+
+  const toggleDietaryTag = (tagId: string) => {
+    setDietaryTags((prev) =>
+      prev.includes(tagId) ? prev.filter((t) => t !== tagId) : [...prev, tagId],
+    );
+  };
 
   const uploadImage = async (fileToUpload: File) => {
     if (!fileToUpload) return null;
@@ -316,30 +416,59 @@ const AddMenuItemForm = ({ onClose, onSuccess, editingItem }: AddMenuItemFormPro
         return;
       }
 
+      // Build clean translations object for Hindi & Marathi
+      const translationsPayload: MenuItemTranslations = {};
+      if (hiName.trim() || hiDescription.trim()) {
+        translationsPayload.hi = {
+          ...(hiName.trim() ? { name: hiName.trim() } : {}),
+          ...(hiDescription.trim() ? { description: hiDescription.trim() } : {}),
+        };
+      }
+      if (mrName.trim() || mrDescription.trim()) {
+        translationsPayload.mr = {
+          ...(mrName.trim() ? { name: mrName.trim() } : {}),
+          ...(mrDescription.trim() ? { description: mrDescription.trim() } : {}),
+        };
+      }
+
       // Map dietary_type: "veg" -> true, "non_veg" -> false, "other" -> null
       const isVeg = data.dietary_type === "veg" ? true : data.dietary_type === "non_veg" ? false : null;
 
+      const selectedCategory = data.category?.trim() || "Other";
       const menuItemData = {
         name: cleanName,
         description: data.description?.trim() || "",
         price: parseFloat(data.price),
-        category: data.category?.trim() || "Other",
+        category: selectedCategory,
         image_url: imageUrl,
         is_available: true,
         is_veg: isVeg,
         is_special: Boolean(data.is_special),
+        dietary_tags: dietaryTags,
+        translations: translationsPayload,
         pricing_type: data.pricing_type || "fixed",
         pricing_unit: data.pricing_type !== "fixed" ? data.pricing_unit : null,
         base_unit_quantity: data.pricing_type !== "fixed" ? parseFloat(data.base_unit_quantity) || 1 : null,
         updated_at: new Date().toISOString(),
       };
 
+      // Persist category menu_type / active window if modified
+      if (categoryMetaDirty && targetRestaurantId && selectedCategory) {
+        await saveCategoryMeta(
+          selectedCategory,
+          targetRestaurantId,
+          categoryMenuType,
+          categoryStartTime,
+          categoryEndTime,
+        );
+      }
+
       let savedItemId = editingItem?.id;
 
       if (editingItem) {
         const { error, data: updatedData } = await supabase
           .from("menu_items")
-          .update(menuItemData)
+          .update(menuItemData as any)
           .eq("id", editingItem.id)
           .select();
 
@@ -352,7 +481,7 @@ const AddMenuItemForm = ({ onClose, onSuccess, editingItem }: AddMenuItemFormPro
       } else {
         const { data: insertedData, error } = await supabase
           .from("menu_items")
-          .insert([{ ...menuItemData, restaurant_id: targetRestaurantId }])
+          .insert([{ ...menuItemData, restaurant_id: targetRestaurantId } as any])
           .select()
           .single();
 
@@ -410,6 +539,62 @@ const AddMenuItemForm = ({ onClose, onSuccess, editingItem }: AddMenuItemFormPro
     }
   };
 
+  const saveCategoryMeta = async (
+    categoryName: string,
+    targetRestId: string,
+    menuType: string,
+    startTime: string,
+    endTime: string,
+  ) => {
+    const trimmed = categoryName.trim();
+    if (!trimmed || !targetRestId) return;
+
+    const existing = customCategories.find(
+      (c) => c.name.trim().toLowerCase() === trimmed.toLowerCase(),
+    );
+
+    const payload = {
+      menu_type: menuType || "all_day",
+      active_start_time: startTime ? `${startTime}:00` : null,
+      active_end_time: endTime ? `${endTime}:00` : null,
+      updated_at: new Date().toISOString(),
+    };
+
+    if (existing?.id) {
+      await supabase
+        .from("categories")
+        .update(payload as any)
+        .eq("id", existing.id);
+    } else {
+      const escaped = trimmed.replace(/[%_\\]/g, "\\$&");
+      const { data: found } = await supabase
+        .from("categories")
+        .select("id")
+        .eq("restaurant_id", targetRestId)
+        .ilike("name", escaped)
+        .limit(1);
+
+      if (found && found.length > 0) {
+        await supabase
+          .from("categories")
+          .update(payload as any)
+          .eq("id", found[0].id);
+      } else {
+        await supabase
+          .from("categories")
+          .insert([
+            {
+              name: trimmed,
+              restaurant_id: targetRestId,
+              ...payload,
+            } as any,
+          ]);
+      }
+    }
+
+    queryClient.invalidateQueries({ queryKey: ["categories", targetRestId] });
+  };
+
   const handleAddNewCategory = () => {
     const cleanCat = newCategoryName.trim();
     if (!cleanCat) {
@@ -436,10 +621,30 @@ const AddMenuItemForm = ({ onClose, onSuccess, editingItem }: AddMenuItemFormPro
     }
 
     addCategory(cleanCat, {
-      onSuccess: (data: any) => {
+      onSuccess: async (data: any) => {
+        const targetRestId = restaurantId || userProfile?.restaurant_id;
+        if (data?.id) {
+          await supabase
+            .from("categories")
+            .update({
+              menu_type: newCategoryMenuType || "all_day",
+              active_start_time: newCategoryStartTime ? `${newCategoryStartTime}:00` : null,
+              active_end_time: newCategoryEndTime ? `${newCategoryEndTime}:00` : null,
+            } as any)
+            .eq("id", data.id);
+          if (targetRestId) {
+            queryClient.invalidateQueries({ queryKey: ["categories", targetRestId] });
+          }
+        }
         form.setValue('category', data?.name || cleanCat);
+        setCategoryMenuType(newCategoryMenuType || "all_day");
+        setCategoryStartTime(newCategoryStartTime);
+        setCategoryEndTime(newCategoryEndTime);
         setShowNewCategoryDialog(false);
         setNewCategoryName("");
+        setNewCategoryMenuType("all_day");
+        setNewCategoryStartTime("");
+        setNewCategoryEndTime("");
       },
     });
   };
@@ -471,6 +676,52 @@ const AddMenuItemForm = ({ onClose, onSuccess, editingItem }: AddMenuItemFormPro
                   }
                 }}
               />
+            </div>
+
+            <div>
+              <label className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2 block">
+                Menu Type
+              </label>
+              <Select
+                value={newCategoryMenuType}
+                onValueChange={setNewCategoryMenuType}
+              >
+                <SelectTrigger className="bg-white/80 dark:bg-gray-700/80 rounded-xl">
+                  <SelectValue placeholder="Select menu type" />
+                </SelectTrigger>
+                <SelectContent>
+                  {MENU_TYPE_OPTIONS.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1 block">
+                  Active From (Optional)
+                </label>
+                <Input
+                  type="time"
+                  value={newCategoryStartTime}
+                  onChange={(e) => setNewCategoryStartTime(e.target.value)}
+                  className="rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1 block">
+                  Active Until (Optional)
+                </label>
+                <Input
+                  type="time"
+                  value={newCategoryEndTime}
+                  onChange={(e) => setNewCategoryEndTime(e.target.value)}
+                  className="rounded-xl"
+                />
+              </div>
             </div>
           </div>
           <DialogFooter>
@@ -656,6 +907,61 @@ const AddMenuItemForm = ({ onClose, onSuccess, editingItem }: AddMenuItemFormPro
                 />
               </div>
 
+              {/* Category Menu Type & Active Window (when category selected) */}
+              {watchedCategory && (
+                <div className="bg-teal-50/50 dark:bg-teal-950/20 rounded-2xl p-3 border border-teal-200/70 dark:border-teal-800/40 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-teal-900 dark:text-teal-300 uppercase tracking-wider flex items-center gap-1.5">
+                      <Clock className="h-3.5 w-3.5 text-teal-600" />
+                      Menu Tab &amp; Schedule ({watchedCategory})
+                    </span>
+                    <span className="text-[10px] text-gray-500 dark:text-gray-400">
+                      Guest multi-menu filter
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <Select
+                      value={categoryMenuType}
+                      onValueChange={(val) => {
+                        setCategoryMenuType(val);
+                        setCategoryMetaDirty(true);
+                      }}
+                    >
+                      <SelectTrigger className="h-9 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs">
+                        <SelectValue placeholder="Menu type" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {MENU_TYPE_OPTIONS.map((opt) => (
+                          <SelectItem key={opt.value} value={opt.value} className="text-xs">
+                            {opt.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Input
+                      type="time"
+                      value={categoryStartTime}
+                      onChange={(e) => {
+                        setCategoryStartTime(e.target.value);
+                        setCategoryMetaDirty(true);
+                      }}
+                      title="Active start time (optional)"
+                      className="h-9 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs"
+                    />
+                    <Input
+                      type="time"
+                      value={categoryEndTime}
+                      onChange={(e) => {
+                        setCategoryEndTime(e.target.value);
+                        setCategoryMetaDirty(true);
+                      }}
+                      title="Active end time (optional)"
+                      className="h-9 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs"
+                    />
+                  </div>
+                </div>
+              )}
+
               {/* Dietary Type & Special Option */}
               <div className="space-y-2">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -743,6 +1049,107 @@ const AddMenuItemForm = ({ onClose, onSuccess, editingItem }: AddMenuItemFormPro
                     )}
                   />
                 </div>
+
+                {/* Dietary Tags Multi-Select */}
+                <div className="pt-1 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider flex items-center gap-1.5">
+                      <Tag className="h-3.5 w-3.5 text-emerald-600" />
+                      Dietary &amp; Highlight Tags
+                    </span>
+                    <span className="text-[10px] text-gray-400">Multi-select</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {DIETARY_TAG_OPTIONS.map((tag) => {
+                      const active = dietaryTags.includes(tag.id);
+                      return (
+                        <button
+                          key={tag.id}
+                          type="button"
+                          onClick={() => toggleDietaryTag(tag.id)}
+                          className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-all ${
+                            active
+                              ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
+                              : "bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-emerald-400"
+                          }`}
+                        >
+                          {tag.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Optional Hindi & Marathi Translations */}
+              <div className="bg-amber-50/50 dark:bg-amber-950/20 rounded-2xl p-3.5 border border-amber-200/70 dark:border-amber-800/40">
+                <button
+                  type="button"
+                  onClick={() => setShowTranslations((prev) => !prev)}
+                  className="w-full flex items-center justify-between text-left"
+                >
+                  <span className="text-xs font-bold text-amber-900 dark:text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+                    <Languages className="h-3.5 w-3.5 text-amber-600" />
+                    Hindi &amp; Marathi Translations (Optional)
+                  </span>
+                  {showTranslations ? (
+                    <ChevronUp className="h-4 w-4 text-amber-700" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4 text-amber-700" />
+                  )}
+                </button>
+                {showTranslations && (
+                  <div className="mt-3 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="text-[11px] font-semibold text-gray-700 dark:text-gray-300 mb-1 block">
+                          हिंदी नाम (Hindi Name)
+                        </label>
+                        <Input
+                          placeholder="उदा. पनीर टिक्का"
+                          value={hiName}
+                          onChange={(e) => setHiName(e.target.value)}
+                          className="h-9 bg-white dark:bg-gray-800 rounded-xl text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-semibold text-gray-700 dark:text-gray-300 mb-1 block">
+                          हिंदी विवरण (Hindi Description)
+                        </label>
+                        <Input
+                          placeholder="संक्षिप्त विवरण..."
+                          value={hiDescription}
+                          onChange={(e) => setHiDescription(e.target.value)}
+                          className="h-9 bg-white dark:bg-gray-800 rounded-xl text-xs"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="text-[11px] font-semibold text-gray-700 dark:text-gray-300 mb-1 block">
+                          मराठी नाव (Marathi Name)
+                        </label>
+                        <Input
+                          placeholder="उदा. पनीर टिक्का"
+                          value={mrName}
+                          onChange={(e) => setMrName(e.target.value)}
+                          className="h-9 bg-white dark:bg-gray-800 rounded-xl text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-semibold text-gray-700 dark:text-gray-300 mb-1 block">
+                          मराठी वर्णन (Marathi Description)
+                        </label>
+                        <Input
+                          placeholder="थोडक्यात माहिती..."
+                          value={mrDescription}
+                          onChange={(e) => setMrDescription(e.target.value)}
+                          className="h-9 bg-white dark:bg-gray-800 rounded-xl text-xs"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Pricing Configuration */}

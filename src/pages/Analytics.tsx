@@ -16,7 +16,19 @@ import Watermark from "@/components/Layout/Watermark";
 import { fetchAllowedComponents } from "@/utils/subscriptionUtils";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { TrendingUp, BarChart3, Sparkles, Building2, ChevronDown, ChevronUp } from "lucide-react";
+import {
+  TrendingUp,
+  BarChart3,
+  Sparkles,
+  Building2,
+  ChevronDown,
+  ChevronUp,
+  QrCode,
+  Nfc,
+  Eye,
+  MousePointerClick,
+  UtensilsCrossed,
+} from "lucide-react";
 import { useFinancialTabAccess } from "@/hooks/useFinancialTabAccess";
 import { usePlanType } from "@/hooks/usePlanType";
 import PlanInsightsCard from "@/components/Dashboard/PlanInsightsCard";
@@ -52,6 +64,100 @@ const Analytics = () => {
     queryFn: () =>
       restaurantId ? fetchAllowedComponents(restaurantId) : Promise.resolve([]),
     enabled: !!restaurantId,
+  });
+
+  // Venue & NFC/QR stand engagement query
+  const { data: venueEngagement } = useQuery({
+    queryKey: [
+      "venue-engagement-analytics",
+      restaurantId,
+      dateRange.from?.toISOString(),
+      dateRange.to?.toISOString(),
+    ],
+    enabled: !!restaurantId,
+    queryFn: async () => {
+      if (!restaurantId) return null;
+
+      const startISO = (dateRange.from || subDays(new Date(), 30)).toISOString();
+      const endISO = (dateRange.to || new Date()).toISOString();
+
+      const { data: qrRows } = await supabase
+        .from("qr_codes")
+        .select("*")
+        .eq("restaurant_id", restaurantId);
+
+      let events: Array<{
+        source?: string | null;
+        event_type?: string | null;
+        target?: string | null;
+      }> = [];
+
+      try {
+        const { data: eventRows, error: eventErr } = await (supabase as any)
+          .from("venue_analytics_events")
+          .select("source, event_type, target, created_at")
+          .eq("restaurant_id", restaurantId)
+          .gte("created_at", startISO)
+          .lte("created_at", endISO)
+          .limit(2000);
+        if (!eventErr && Array.isArray(eventRows)) {
+          events = eventRows;
+        }
+      } catch {
+        events = [];
+      }
+
+      const stands = (qrRows || []) as Array<{
+        is_active?: boolean;
+        entity_type?: string;
+        qr_scan_count?: number | null;
+        nfc_tap_count?: number | null;
+      }>;
+
+      const totalQrScans = stands.reduce(
+        (sum, row) => sum + (Number(row.qr_scan_count) || 0),
+        0,
+      );
+      const totalNfcTaps = stands.reduce(
+        (sum, row) => sum + (Number(row.nfc_tap_count) || 0),
+        0,
+      );
+
+      let pageViews = 0;
+      let menuViews = 0;
+      let buttonClicks = 0;
+      let qrEvents = 0;
+      let nfcEvents = 0;
+      const targetCounts: Record<string, number> = {};
+
+      for (const ev of events) {
+        if (ev.source === "qr") qrEvents += 1;
+        if (ev.source === "nfc") nfcEvents += 1;
+        if (ev.event_type === "page_view") pageViews += 1;
+        if (ev.event_type === "menu_view") menuViews += 1;
+        if (ev.event_type === "button_click") {
+          buttonClicks += 1;
+          const key = (ev.target || "other").trim();
+          targetCounts[key] = (targetCounts[key] || 0) + 1;
+        }
+      }
+
+      const topTargets = Object.entries(targetCounts)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 6);
+
+      return {
+        standCount: stands.filter((s) => s.is_active !== false).length,
+        totalQrScans,
+        totalNfcTaps,
+        pageViews,
+        menuViews,
+        buttonClicks,
+        qrEvents,
+        nfcEvents,
+        topTargets,
+      };
+    },
   });
 
   const hasBusinessDashboardAccess =
@@ -392,6 +498,148 @@ const Analytics = () => {
                 restaurantRevenue={restaurantRevenue}
                 hotelRevenue={hasHotelAccess ? hotelRevenue : undefined}
               />
+
+              {/* Venue Microsite & NFC/QR Stand Engagement */}
+              {venueEngagement && (
+                <div className="bg-white/80 dark:bg-gray-900/80 backdrop-blur-xl border border-white/20 dark:border-purple-500/20 rounded-2xl shadow-lg p-5 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                        <Nfc className="h-5 w-5 text-purple-600" />
+                        Venue Microsite &amp; NFC / QR Stand Engagement
+                      </h2>
+                      <p className="text-xs text-muted-foreground">
+                        Cumulative stand counters across {venueEngagement.standCount} active stands + range event funnel
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="rounded-xl bg-gradient-to-br from-blue-500 to-cyan-600 text-white p-4 shadow-sm">
+                      <div className="flex items-center justify-between text-xs font-medium opacity-90">
+                        <span>QR Code Scans</span>
+                        <QrCode className="h-4 w-4" />
+                      </div>
+                      <div className="text-2xl font-bold mt-1">
+                        {venueEngagement.totalQrScans}
+                      </div>
+                      <p className="text-[11px] opacity-85 mt-0.5">
+                        {venueEngagement.qrEvents} events in range (?src=qr)
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl bg-gradient-to-br from-purple-500 to-fuchsia-600 text-white p-4 shadow-sm">
+                      <div className="flex items-center justify-between text-xs font-medium opacity-90">
+                        <span>NFC Stand Taps</span>
+                        <Nfc className="h-4 w-4" />
+                      </div>
+                      <div className="text-2xl font-bold mt-1">
+                        {venueEngagement.totalNfcTaps}
+                      </div>
+                      <p className="text-[11px] opacity-85 mt-0.5">
+                        {venueEngagement.nfcEvents} events in range (?src=nfc)
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white p-4 shadow-sm">
+                      <div className="flex items-center justify-between text-xs font-medium opacity-90">
+                        <span>Menu Opens</span>
+                        <UtensilsCrossed className="h-4 w-4" />
+                      </div>
+                      <div className="text-2xl font-bold mt-1">
+                        {venueEngagement.menuViews}
+                      </div>
+                      <p className="text-[11px] opacity-85 mt-0.5">
+                        {venueEngagement.pageViews} venue page views
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white p-4 shadow-sm">
+                      <div className="flex items-center justify-between text-xs font-medium opacity-90">
+                        <span>Microsite Button Clicks</span>
+                        <MousePointerClick className="h-4 w-4" />
+                      </div>
+                      <div className="text-2xl font-bold mt-1">
+                        {venueEngagement.buttonClicks}
+                      </div>
+                      <p className="text-[11px] opacity-85 mt-0.5">
+                        Call, WhatsApp, Review, Maps
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Source Split & Top Actions Breakdown */}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
+                    <div className="p-4 rounded-xl bg-gray-50/80 dark:bg-gray-800/60 border border-gray-200/70 dark:border-gray-700 space-y-2.5">
+                      <div className="flex items-center justify-between text-xs font-semibold text-gray-700 dark:text-gray-300">
+                        <span className="flex items-center gap-1.5">
+                          <Eye className="h-3.5 w-3.5 text-indigo-500" />
+                          Source Breakdown (QR vs NFC)
+                        </span>
+                        <span className="text-muted-foreground">
+                          {venueEngagement.totalQrScans + venueEngagement.totalNfcTaps} total touches
+                        </span>
+                      </div>
+                      {(() => {
+                        const totalTouches =
+                          venueEngagement.totalQrScans + venueEngagement.totalNfcTaps;
+                        const qrPct =
+                          totalTouches > 0
+                            ? Math.round((venueEngagement.totalQrScans / totalTouches) * 100)
+                            : 0;
+                        const nfcPct = totalTouches > 0 ? 100 - qrPct : 0;
+                        return (
+                          <>
+                            <div className="h-3 w-full rounded-full bg-gray-200 dark:bg-gray-700 overflow-hidden flex">
+                              <div
+                                className="bg-blue-500 h-full transition-all"
+                                style={{ width: `${qrPct}%` }}
+                              />
+                              <div
+                                className="bg-purple-500 h-full transition-all"
+                                style={{ width: `${nfcPct}%` }}
+                              />
+                            </div>
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="text-blue-600 dark:text-blue-400 font-medium">
+                                QR Scans: {venueEngagement.totalQrScans} ({qrPct}%)
+                              </span>
+                              <span className="text-purple-600 dark:text-purple-400 font-medium">
+                                NFC Taps: {venueEngagement.totalNfcTaps} ({nfcPct}%)
+                              </span>
+                            </div>
+                          </>
+                        );
+                      })()}
+                    </div>
+
+                    <div className="p-4 rounded-xl bg-gray-50/80 dark:bg-gray-800/60 border border-gray-200/70 dark:border-gray-700 space-y-2">
+                      <p className="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                        Top Microsite Actions (Selected Range)
+                      </p>
+                      {venueEngagement.topTargets.length > 0 ? (
+                        <div className="flex flex-wrap gap-2">
+                          {venueEngagement.topTargets.map(([target, count]) => (
+                            <span
+                              key={target}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700"
+                            >
+                              <span className="capitalize">{target.replace(/_/g, " ")}</span>
+                              <span className="font-bold text-purple-600 dark:text-purple-400">
+                                {count}
+                              </span>
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-muted-foreground">
+                          No microsite button clicks recorded in this date range yet.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Hotel Performance Section - Only for plans with hotel access */}
               {hasHotelAccess &&
