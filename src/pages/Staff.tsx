@@ -12,6 +12,8 @@ import StaffDialog from "@/components/Staff/StaffDialog";
 import StaffLeaveManager from "@/components/Staff/StaffLeaveManager";
 import ShiftManagementContent from "@/components/Staff/ShiftManagementContent";
 import TimeClockDialog from "@/components/Staff/TimeClockDialog";
+import StaffPinPortal from "@/components/Staff/StaffPinPortal";
+import SignedInDevicesPanel from "@/components/Staff/SignedInDevicesPanel";
 import type { StaffMember, StaffRole } from "@/types/staff";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,6 +26,8 @@ import {
   UserX,
   Calendar,
   CalendarClock,
+  KeyRound,
+  Laptop,
 } from "lucide-react";
 import { buttonStyles } from "@/config/buttonStyles";
 import { useRestaurantId } from "@/hooks/useRestaurantId";
@@ -48,6 +52,10 @@ const Staff = () => {
       ? "leaves"
       : tabFromUrl === "shifts"
       ? "shifts"
+      : tabFromUrl === "pin-login"
+      ? "pin-login"
+      : tabFromUrl === "devices"
+      ? "devices"
       : "staff"
   );
 
@@ -59,6 +67,10 @@ const Staff = () => {
       navigate("/staff?tab=leaves", { replace: true });
     } else if (activeTab === "shifts") {
       navigate("/staff?tab=shifts", { replace: true });
+    } else if (activeTab === "pin-login") {
+      navigate("/staff?tab=pin-login", { replace: true });
+    } else if (activeTab === "devices") {
+      navigate("/staff?tab=devices", { replace: true });
     }
   }, [activeTab, navigate]);
 
@@ -263,6 +275,20 @@ const Staff = () => {
                   <span>Leaves</span>
                 </TabsTrigger>
               </FeatureLock>
+              <TabsTrigger
+                value="pin-login"
+                className="whitespace-nowrap data-[state=active]:bg-gradient-to-r data-[state=active]:from-blue-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:shadow-blue-500/30 px-3 md:px-6 py-2 md:py-3 rounded-xl font-semibold transition-all duration-300 flex items-center gap-1.5 md:gap-2 text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 text-sm md:text-base"
+              >
+                <KeyRound className="h-4 w-4" />
+                <span>PIN Login</span>
+              </TabsTrigger>
+              <TabsTrigger
+                value="devices"
+                className="whitespace-nowrap data-[state=active]:bg-gradient-to-r data-[state=active]:from-rose-500 data-[state=active]:to-pink-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:shadow-rose-500/30 px-3 md:px-6 py-2 md:py-3 rounded-xl font-semibold transition-all duration-300 flex items-center gap-1.5 md:gap-2 text-gray-600 dark:text-gray-300 hover:text-rose-600 dark:hover:text-rose-400 text-sm md:text-base"
+              >
+                <Laptop className="h-4 w-4" />
+                <span>Devices</span>
+              </TabsTrigger>
             </TabsList>
           </div>
         </div>
@@ -304,6 +330,20 @@ const Staff = () => {
             <div className="bg-white/80 dark:bg-gray-900/80 backdrop-blur-xl border border-white/20 dark:border-purple-500/20 rounded-2xl md:rounded-3xl shadow-xl dark:shadow-purple-500/10 p-4 md:p-8">
               <ShiftManagementContent restaurantId={restaurantId} />
             </div>
+          </ErrorBoundary>
+        </TabsContent>
+
+        <TabsContent value="pin-login" className="animate-in fade-in">
+          <ErrorBoundary>
+            <div className="bg-white/80 dark:bg-gray-900/80 backdrop-blur-xl border border-white/20 dark:border-purple-500/20 rounded-2xl md:rounded-3xl shadow-xl dark:shadow-purple-500/10 p-4 md:p-8">
+              <StaffPinPortal restaurantId={restaurantId} />
+            </div>
+          </ErrorBoundary>
+        </TabsContent>
+
+        <TabsContent value="devices" className="animate-in fade-in">
+          <ErrorBoundary>
+            <SignedInDevicesPanel restaurantId={restaurantId} />
           </ErrorBoundary>
         </TabsContent>
       </Tabs>

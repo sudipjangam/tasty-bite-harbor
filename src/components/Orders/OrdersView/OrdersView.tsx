@@ -44,6 +44,7 @@ import { DataTablePagination } from "@/components/ui/data-table-pagination";
 import { EnhancedSkeleton } from "@/components/ui/enhanced-skeleton";
 import { useRealtimeSubscription } from "@/hooks/useRealtimeSubscription";
 import { SyncOrdersButton } from "./SyncOrdersButton";
+import QROrderApprovalQueue from "../QROrderApprovalQueue";
 import { useCurrencyContext } from "@/contexts/CurrencyContext";
 import { useRestaurantId } from "@/hooks/useRestaurantId";
 
@@ -52,6 +53,7 @@ interface OrdersViewProps {
   filterTrigger?: number;
   exportTrigger?: number;
   refreshTrigger?: number;
+  showQRApprovalQueue?: boolean;
 }
 
 const OrdersView = ({
@@ -59,6 +61,7 @@ const OrdersView = ({
   filterTrigger = 0,
   exportTrigger = 0,
   refreshTrigger = 0,
+  showQRApprovalQueue = true,
 }: OrdersViewProps) => {
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
@@ -306,7 +309,7 @@ const OrdersView = ({
   const orderStats = useMemo(() => ({
     totalOrders: filteredOrders.length || 0,
     pendingOrders: filteredOrders.filter((order) =>
-      ["pending", "preparing", "ready", "held"].includes(order.status)
+      ["pending", "pending_approval", "confirmed", "preparing", "ready", "held"].includes(order.status)
     ).length || 0,
     completedOrders: filteredOrders.filter((order) => order.status === "completed").length || 0,
     totalRevenue: filteredOrders
@@ -428,6 +431,10 @@ const OrdersView = ({
       {/* ═══ Content ═══ */}
       <div className="px-3 sm:px-7 py-3.5 sm:py-6 pb-12 sm:pb-8 max-w-[1400px] mx-auto">
 
+          {showQRApprovalQueue && (
+            <QROrderApprovalQueue onOrderUpdated={refetchOrders} />
+          )}
+
           {/* ── Stat Cards ── */}
           {isMobile ? (
             /* Compact Mobile Micro-Stats Row (<55px) */
@@ -544,6 +551,7 @@ const OrdersView = ({
                     <SelectItem value="magicpin">magicpin</SelectItem>
                     <SelectItem value="urbanpiper">UrbanPiper</SelectItem>
                     <SelectItem value="table">Table Order</SelectItem>
+                    <SelectItem value="qr">QR Order</SelectItem>
                     <SelectItem value="manual">Manual</SelectItem>
                     <SelectItem value="quickserve">QSR / QuickServe</SelectItem>
                     <SelectItem value="room_service">Room Service</SelectItem>
