@@ -920,44 +920,59 @@ const AddMenuItemForm = ({ onClose, onSuccess, editingItem }: AddMenuItemFormPro
                     </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <Select
-                      value={categoryMenuType}
-                      onValueChange={(val) => {
-                        setCategoryMenuType(val);
-                        setCategoryMetaDirty(true);
-                      }}
-                    >
-                      <SelectTrigger className="h-9 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs">
-                        <SelectValue placeholder="Menu type" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {MENU_TYPE_OPTIONS.map((opt) => (
-                          <SelectItem key={opt.value} value={opt.value} className="text-xs">
-                            {opt.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <Input
-                      type="time"
-                      value={categoryStartTime}
-                      onChange={(e) => {
-                        setCategoryStartTime(e.target.value);
-                        setCategoryMetaDirty(true);
-                      }}
-                      title="Active start time (optional)"
-                      className="h-9 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs"
-                    />
-                    <Input
-                      type="time"
-                      value={categoryEndTime}
-                      onChange={(e) => {
-                        setCategoryEndTime(e.target.value);
-                        setCategoryMetaDirty(true);
-                      }}
-                      title="Active end time (optional)"
-                      className="h-9 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs"
-                    />
+                    <div>
+                      <label className="text-[10px] font-semibold text-gray-600 dark:text-gray-400 mb-1 block">
+                        Menu Tab
+                      </label>
+                      <Select
+                        value={categoryMenuType}
+                        onValueChange={(val) => {
+                          setCategoryMenuType(val);
+                          setCategoryMetaDirty(true);
+                        }}
+                      >
+                        <SelectTrigger className="h-9 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs">
+                          <SelectValue placeholder="Menu type" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {MENU_TYPE_OPTIONS.map((opt) => (
+                            <SelectItem key={opt.value} value={opt.value} className="text-xs">
+                              {opt.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-semibold text-gray-600 dark:text-gray-400 mb-1 block">
+                        Start (Optional)
+                      </label>
+                      <Input
+                        type="time"
+                        value={categoryStartTime}
+                        onChange={(e) => {
+                          setCategoryStartTime(e.target.value);
+                          setCategoryMetaDirty(true);
+                        }}
+                        title="Active start time (optional)"
+                        className="h-9 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-semibold text-gray-600 dark:text-gray-400 mb-1 block">
+                        End (Optional)
+                      </label>
+                      <Input
+                        type="time"
+                        value={categoryEndTime}
+                        onChange={(e) => {
+                          setCategoryEndTime(e.target.value);
+                          setCategoryMetaDirty(true);
+                        }}
+                        title="Active end time (optional)"
+                        className="h-9 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs"
+                      />
+                    </div>
                   </div>
                 </div>
               )}

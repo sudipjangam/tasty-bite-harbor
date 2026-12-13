@@ -76,7 +76,7 @@ const QRCodeManagement: React.FC<QRCodeManagementProps> = ({ entityType = "table
 
   // Fetch entities (tables or rooms)
   const tableName =
-    entityType === "table" ? "restaurant_tables" : "restaurant_rooms";
+    entityType === "table" ? "restaurant_tables" : "rooms";
   const { data: entities = [], isLoading: entitiesLoading } = useQuery({
     queryKey: [tableName, restaurantId],
     queryFn: async () => {
@@ -359,7 +359,7 @@ const QRCodeManagement: React.FC<QRCodeManagementProps> = ({ entityType = "table
           </Button>
           <Button
             onClick={() => generateAllMutation.mutate()}
-            disabled={generateAllMutation.isPending}
+            disabled={generateAllMutation.isPending || entities.length === 0}
             className="bg-gradient-to-r from-purple-500 to-pink-600 hover:from-purple-600 hover:to-pink-700"
           >
             {generateAllMutation.isPending ? (
@@ -674,11 +674,18 @@ const QRCodeManagement: React.FC<QRCodeManagementProps> = ({ entityType = "table
             return (
               <div className="space-y-4">
                 <div className="bg-white p-6 rounded-lg border">
-                  <img
-                    src={selectedQR.qr_code_url || ""}
-                    alt="QR code preview"
-                    className="w-full"
-                  />
+                  {selectedQR.qr_code_url?.startsWith("data:") ? (
+                    <img
+                      src={selectedQR.qr_code_url}
+                      alt="QR code preview"
+                      className="w-full"
+                    />
+                  ) : (
+                    <div className="aspect-square flex flex-col items-center justify-center text-center text-xs text-gray-500 gap-2">
+                      <QrCode className="w-12 h-12 text-gray-400" />
+                      <span>Click Regenerate to render printable card</span>
+                    </div>
+                  )}
                 </div>
                 {urls && (
                   <div className="space-y-2 text-xs">

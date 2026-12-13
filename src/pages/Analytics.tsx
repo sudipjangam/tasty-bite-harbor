@@ -9,7 +9,7 @@ import BusinessDashboard from "@/components/Analytics/BusinessDashboard";
 import { HotelMetricsCards } from "@/components/Analytics/HotelMetricsCards";
 import { ConsolidatedRevenueChart } from "@/components/Analytics/ConsolidatedRevenueChart";
 import AIChartBuilder from "@/components/Analytics/AIChartBuilder";
-import { format, subDays } from "date-fns";
+import { format, subDays, startOfDay, endOfDay } from "date-fns";
 import { loadPDFEngine, loadPDFTableEngine, loadXLSXEngine } from "@/utils/lazyExportLoaders";
 import { useToast } from "@/components/ui/use-toast";
 import Watermark from "@/components/Layout/Watermark";
@@ -78,8 +78,8 @@ const Analytics = () => {
     queryFn: async () => {
       if (!restaurantId) return null;
 
-      const startISO = (dateRange.from || subDays(new Date(), 30)).toISOString();
-      const endISO = (dateRange.to || new Date()).toISOString();
+      const startISO = startOfDay(dateRange.from || subDays(new Date(), 30)).toISOString();
+      const endISO = endOfDay(dateRange.to || new Date()).toISOString();
 
       const { data: qrRows } = await supabase
         .from("qr_codes")
