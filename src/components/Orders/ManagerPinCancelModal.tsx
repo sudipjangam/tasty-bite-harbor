@@ -43,7 +43,9 @@ export interface BillCancelTarget {
   orderId?: string | null;
   kitchenOrderId?: string | null;
   billNumber?: string | null;
+  tableName?: string | null;
   customerName?: string | null;
+  itemsSummary?: string | null;
   amount: number;
   paymentMethod?: string | null;
   orderStatus?: string | null;
@@ -215,13 +217,20 @@ export const ManagerPinCancelModal: React.FC<ManagerPinCancelModalProps> = ({
           setAccessDeniedMsg(
             "ACCESS DENIED: Too many wrong PIN attempts. Locked for 5 minutes. Owner has been alerted.",
           );
+          const resolvedBillLabel =
+            target.tableName &&
+            target.billNumber &&
+            !target.billNumber.toLowerCase().includes(target.tableName.toLowerCase())
+              ? `${target.tableName} (${target.billNumber})`
+              : target.billNumber || target.tableName;
           await logBillCancellationAndNotify({
             restaurantId,
             restaurantName,
             orderId: target.orderId,
             kitchenOrderId: target.kitchenOrderId,
-            billNumber: target.billNumber,
+            billNumber: resolvedBillLabel,
             customerName: target.customerName,
+            itemsSummary: target.itemsSummary,
             billAmount: target.amount,
             paymentMethod: target.paymentMethod,
             orderStatusBefore: target.orderStatus,
@@ -248,13 +257,20 @@ export const ManagerPinCancelModal: React.FC<ManagerPinCancelModalProps> = ({
             "ACCESS DENIED: Invalid Manager PIN. This attempt has been logged and sent to the owner.",
           );
           setPin("");
+          const resolvedBillLabel =
+            target.tableName &&
+            target.billNumber &&
+            !target.billNumber.toLowerCase().includes(target.tableName.toLowerCase())
+              ? `${target.tableName} (${target.billNumber})`
+              : target.billNumber || target.tableName;
           await logBillCancellationAndNotify({
             restaurantId,
             restaurantName,
             orderId: target.orderId,
             kitchenOrderId: target.kitchenOrderId,
-            billNumber: target.billNumber,
+            billNumber: resolvedBillLabel,
             customerName: target.customerName,
+            itemsSummary: target.itemsSummary,
             billAmount: target.amount,
             paymentMethod: target.paymentMethod,
             orderStatusBefore: target.orderStatus,
@@ -285,13 +301,21 @@ export const ManagerPinCancelModal: React.FC<ManagerPinCancelModalProps> = ({
         approvedByRole,
       );
 
+      const resolvedBillLabel =
+        target.tableName &&
+        target.billNumber &&
+        !target.billNumber.toLowerCase().includes(target.tableName.toLowerCase())
+          ? `${target.tableName} (${target.billNumber})`
+          : target.billNumber || target.tableName;
+
       await logBillCancellationAndNotify({
         restaurantId,
         restaurantName,
         orderId: cancelResult?.clearOrderIdInLog ? null : target.orderId,
         kitchenOrderId: target.kitchenOrderId,
-        billNumber: target.billNumber,
+        billNumber: resolvedBillLabel,
         customerName: target.customerName,
+        itemsSummary: target.itemsSummary,
         billAmount: target.amount,
         paymentMethod: target.paymentMethod,
         orderStatusBefore: target.orderStatus,
@@ -336,15 +360,24 @@ export const ManagerPinCancelModal: React.FC<ManagerPinCancelModalProps> = ({
 
         {/* Bill Summary */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-3 space-y-1.5 text-sm">
-          <div className="flex items-center justify-between">
-            <span className="font-semibold text-slate-900 dark:text-slate-100">
-              {target.billNumber || target.customerName || "Bill"}
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+              {target.tableName &&
+              target.billNumber &&
+              !target.billNumber.toLowerCase().includes(target.tableName.toLowerCase())
+                ? `${target.tableName} · ${target.billNumber}`
+                : target.billNumber || target.tableName || target.customerName || "Bill"}
             </span>
-            <span className="font-extrabold text-base text-slate-900 dark:text-white">
+            <span className="font-extrabold text-base text-slate-900 dark:text-white shrink-0">
               {currencySymbol}
               {Number(target.amount || 0).toFixed(2)}
             </span>
           </div>
+          {target.itemsSummary && (
+            <p className="text-xs text-slate-600 dark:text-slate-300 truncate">
+              Items: {target.itemsSummary}
+            </p>
+          )}
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
             <span>Cashier: {staffName}</span>
             <div className="flex items-center gap-1.5">

@@ -10,7 +10,7 @@ import { useActiveKitchenOrders } from "@/hooks/useActiveKitchenOrders";
 import { usePastOrders, PastOrder } from "@/hooks/usePastOrders";
 import { useAuth } from "@/hooks/useAuth";
 import { useToast } from "@/hooks/use-toast";
-import { formatOrderItemString } from "@/lib/order-utils";
+import { formatOrderItemString, formatItemsSummary } from "@/lib/order-utils";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { startOfDay, endOfDay } from "date-fns";
 import { formatIndianCurrency } from "@/utils/formatters";
@@ -3669,7 +3669,9 @@ export const QSRPosMain: React.FC = () => {
                 orderId: orderToDelete.order.orderId || null,
                 kitchenOrderId: orderToDelete.order.id,
                 billNumber: orderToDelete.order.source,
+                tableName: orderToDelete.order.source,
                 customerName: orderToDelete.order.customerName || orderToDelete.order.source,
+                itemsSummary: formatItemsSummary(orderToDelete.order.items),
                 amount: Number(orderToDelete.order.total) || 0,
                 paymentMethod: (orderToDelete.order as any).paymentMethod || null,
                 orderStatus: orderToDelete.order.status,

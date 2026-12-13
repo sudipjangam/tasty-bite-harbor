@@ -11,6 +11,7 @@ import AdaptivePaymentDialog from "@/components/Orders/POS/AdaptivePaymentDialog
 import { useRestaurantId } from "@/hooks/useRestaurantId";
 import { useAuth } from "@/hooks/useAuth";
 import { ManagerPinCancelModal, type ApprovedByRole } from "@/components/Orders/ManagerPinCancelModal";
+import { formatItemsSummary } from "@/lib/order-utils";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -517,7 +518,9 @@ const OrderList: React.FC<OrderListProps> = ({
                 ? {
                     orderId: targetOrder.id,
                     billNumber: targetOrder.customer_name || `#${targetOrder.id.slice(0, 6)}`,
+                    tableName: targetOrder.customer_name,
                     customerName: targetOrder.customer_name,
+                    itemsSummary: formatItemsSummary(targetOrder.items),
                     amount: Number(targetOrder.total) || 0,
                     paymentMethod: targetOrder.payment_method || null,
                     orderStatus: targetOrder.status,

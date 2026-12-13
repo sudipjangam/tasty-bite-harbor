@@ -26,6 +26,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { format, subDays, startOfDay } from "date-fns";
+import { formatItemsSummary } from "@/lib/order-utils";
 
 interface BillCancelLogRow {
   id: string;
@@ -102,7 +103,7 @@ export const BillCancellationReport: React.FC = () => {
         supabase
           .from("orders")
           .select(
-            "id, restaurant_id, customer_name, total, payment_method, status, source, created_at, updated_at",
+            "id, restaurant_id, customer_name, total, payment_method, status, source, items, created_at, updated_at",
           )
           .eq("restaurant_id", restaurantId)
           .eq("status", "cancelled")
@@ -156,6 +157,35 @@ export const BillCancellationReport: React.FC = () => {
         });
       }
 
+      const auditOrderIds = Array.from(
+        new Set(
+          [
+            ...relevantAuditRows.map((a: any) => a.record_id),
+            ...(cancelledOrdersRes.data || []).map((o: any) => o.id),
+          ].filter((id: unknown): id is string => typeof id === "string" && id.length > 0),
+        ),
+      );
+      const txByOrderId = new Map<string, any>();
+      const koByOrderId = new Map<string, any>();
+      if (auditOrderIds.length > 0) {
+        const [txRes, koRes] = await Promise.all([
+          supabase
+            .from("pos_transactions")
+            .select("order_id, kitchen_order_id, amount, payment_method, customer_name")
+            .in("order_id", auditOrderIds),
+          supabase
+            .from("kitchen_orders")
+            .select("id, order_id, table_number, source, items, customer_name")
+            .in("order_id", auditOrderIds),
+        ]);
+        (txRes?.data || []).forEach((t: any) => {
+          if (t?.order_id) txByOrderId.set(t.order_id, t);
+        });
+        (koRes?.data || []).forEach((k: any) => {
+          if (k?.order_id) koByOrderId.set(k.order_id, k);
+        });
+      }
+
       const seenOrderIds = new Set(
         dedicatedRows.map((r) => r.order_id).filter(Boolean) as string[],
       );
@@ -164,16 +194,24 @@ export const BillCancellationReport: React.FC = () => {
       for (const o of (cancelledOrdersRes.data || []) as any[]) {
         if (seenOrderIds.has(o.id)) continue;
         seenOrderIds.add(o.id);
+        const ko = koByOrderId.get(o.id);
+        const tx = txByOrderId.get(o.id);
+        const tableOrBill = ko?.table_number || ko?.source;
+        const baseBill = o.customer_name || tx?.customer_name || `#${String(o.id).slice(0, 6)}`;
+        const billLabel =
+          tableOrBill && !String(baseBill).toLowerCase().includes(String(tableOrBill).toLowerCase())
+            ? `${tableOrBill} (${baseBill})`
+            : baseBill;
         merged.push({
           id: `order-${o.id}`,
           restaurant_id: o.restaurant_id,
           restaurant_name: restaurantName || null,
           order_id: o.id,
-          kitchen_order_id: null,
-          bill_number: o.customer_name || `#${String(o.id).slice(0, 6)}`,
-          customer_name: o.customer_name || null,
-          bill_amount: Number(o.total) || 0,
-          payment_method: o.payment_method || null,
+          kitchen_order_id: ko?.id || tx?.kitchen_order_id || null,
+          bill_number: billLabel,
+          customer_name: o.customer_name || tx?.customer_name || null,
+          bill_amount: Number(o.total ?? tx?.amount ?? 0) || 0,
+          payment_method: o.payment_method || tx?.payment_method || null,
           order_status_before: "cancelled",
           attempt_status: "approved",
           attempted_by: o.cancelled_by || null,
@@ -181,8 +219,8 @@ export const BillCancellationReport: React.FC = () => {
           staff_role: null,
           approved_by_role: o.cancel_approved_by || "cancelled_order",
           reason: o.cancellation_reason || "Cancelled order",
-          items_summary: null,
-          source: o.source || "orders",
+          items_summary: formatItemsSummary(o.items || ko?.items),
+          source: o.source || ko?.source || "orders",
           created_at: o.cancelled_at || o.updated_at || o.created_at,
         });
       }
@@ -199,19 +237,34 @@ export const BillCancellationReport: React.FC = () => {
           ch.new_values ||
           ch;
         const prof = a.user_id ? profileNameMap.get(a.user_id) : undefined;
+        const tx = a.record_id ? txByOrderId.get(a.record_id) : undefined;
+        const ko = a.record_id ? koByOrderId.get(a.record_id) : undefined;
+        const tableLabel =
+          ko?.table_number || snap?.table_number || snap?.table_name || ko?.source || null;
+        const rawBill =
+          snap?.bill_number ||
+          snap?.customer_name ||
+          tx?.customer_name ||
+          ko?.customer_name ||
+          null;
+        const combinedBill =
+          tableLabel &&
+          rawBill &&
+          !String(rawBill).toLowerCase().includes(String(tableLabel).toLowerCase())
+            ? `${tableLabel} (${rawBill})`
+            : rawBill ||
+              tableLabel ||
+              (a.record_id ? `#${String(a.record_id).slice(0, 6)}` : "Order");
         merged.push({
           id: `audit-${a.id}`,
           restaurant_id: a.restaurant_id,
           restaurant_name: restaurantName || null,
           order_id: a.record_id || null,
-          kitchen_order_id: null,
-          bill_number:
-            snap?.bill_number ||
-            snap?.customer_name ||
-            (a.record_id ? `#${String(a.record_id).slice(0, 6)}` : "Order"),
-          customer_name: snap?.customer_name || null,
-          bill_amount: Number(snap?.total ?? snap?.amount ?? 0) || 0,
-          payment_method: snap?.payment_method || null,
+          kitchen_order_id: ko?.id || tx?.kitchen_order_id || null,
+          bill_number: combinedBill,
+          customer_name: snap?.customer_name || tx?.customer_name || ko?.customer_name || null,
+          bill_amount: Number(snap?.total ?? snap?.amount ?? tx?.amount ?? 0) || 0,
+          payment_method: snap?.payment_method || tx?.payment_method || null,
           order_status_before: snap?.status || "deleted",
           attempt_status: "approved",
           attempted_by: a.user_id || null,
@@ -224,13 +277,8 @@ export const BillCancellationReport: React.FC = () => {
             snap?.cancellation_reason ||
             a.description ||
             "Legacy order deletion (pre-PIN)",
-          items_summary: Array.isArray(snap?.items)
-            ? snap.items
-                .slice(0, 4)
-                .map((it: any) => (typeof it === "string" ? it : `${it?.quantity ?? 1}x ${it?.name ?? "Item"}`))
-                .join(", ")
-            : null,
-          source: snap?.source || "audit_logs",
+          items_summary: formatItemsSummary(snap?.items || ko?.items),
+          source: snap?.source || ko?.source || "audit_logs",
           created_at: a.created_at,
         });
       }
@@ -253,6 +301,7 @@ export const BillCancellationReport: React.FC = () => {
         (l.attempted_by_name || "").toLowerCase().includes(q) ||
         (l.bill_number || "").toLowerCase().includes(q) ||
         (l.customer_name || "").toLowerCase().includes(q) ||
+        (l.items_summary || "").toLowerCase().includes(q) ||
         (l.reason || "").toLowerCase().includes(q) ||
         (l.payment_method || "").toLowerCase().includes(q)
       );
@@ -337,7 +386,8 @@ export const BillCancellationReport: React.FC = () => {
       "Status",
       "Cashier / Staff",
       "Staff Role",
-      "Bill / Customer",
+      "Bill / Table",
+      "Items",
       "Amount",
       "Payment Method",
       "Order Status Before",
@@ -358,6 +408,7 @@ export const BillCancellationReport: React.FC = () => {
       l.attempted_by_name,
       l.staff_role || "",
       l.bill_number || l.customer_name || "",
+      l.items_summary || "",
       Number(l.bill_amount || 0).toFixed(2),
       l.payment_method || "unpaid",
       l.order_status_before || "",
@@ -622,7 +673,8 @@ export const BillCancellationReport: React.FC = () => {
                     <th className="py-2 pr-4">Restaurant</th>
                     <th className="py-2 pr-4">Result</th>
                     <th className="py-2 pr-4">Staff (Who)</th>
-                    <th className="py-2 pr-4">Bill</th>
+                    <th className="py-2 pr-4">Table / Bill</th>
+                    <th className="py-2 pr-4">Items</th>
                     <th className="py-2 pr-4">Amount</th>
                     <th className="py-2 pr-4">Method</th>
                     <th className="py-2">Reason</th>
@@ -666,7 +718,20 @@ export const BillCancellationReport: React.FC = () => {
                           )}
                         </td>
                         <td className="py-2.5 pr-4">
-                          {l.bill_number || l.customer_name || "Bill"}
+                          <div>{l.bill_number || l.customer_name || "Bill"}</div>
+                          {l.customer_name &&
+                            l.bill_number &&
+                            !l.bill_number.toLowerCase().includes(l.customer_name.toLowerCase()) && (
+                              <div className="text-[11px] text-muted-foreground">
+                                {l.customer_name}
+                              </div>
+                            )}
+                        </td>
+                        <td
+                          className="py-2.5 pr-4 text-xs text-muted-foreground max-w-[220px] truncate"
+                          title={l.items_summary || ""}
+                        >
+                          {l.items_summary || "—"}
                         </td>
                         <td className="py-2.5 pr-4 font-bold">
                           {currencySymbol}

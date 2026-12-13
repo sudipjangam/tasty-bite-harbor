@@ -66,6 +66,7 @@ interface AuditLog {
     total: number | null;
     payment_method: string | null;
     customer_name: string | null;
+    table_name: string | null;
     status: string | null;
     reason: string | null;
     items: string[];
@@ -86,6 +87,8 @@ function extractOrderSnapshot(
   primary: Record<string, any> | null | undefined,
   fallback?: Record<string, any> | null | undefined,
   cancelLog?: Record<string, any> | null | undefined,
+  posTx?: Record<string, any> | null | undefined,
+  kitchenOrder?: Record<string, any> | null | undefined,
 ): AuditLog["order_summary"] {
   const src =
     primary && Object.keys(primary).length > 0
@@ -94,31 +97,52 @@ function extractOrderSnapshot(
         ? fallback
         : null;
 
-  if (!src && !cancelLog) return null;
+  if (!src && !cancelLog && !posTx && !kitchenOrder) return null;
 
   const rawTotal =
-    src?.total ?? src?.amount ?? cancelLog?.bill_amount ?? null;
+    src?.total ?? src?.amount ?? fallback?.total ?? fallback?.amount ?? posTx?.amount ?? cancelLog?.bill_amount ?? null;
   const total =
     rawTotal !== null && rawTotal !== undefined && !Number.isNaN(Number(rawTotal))
       ? Number(rawTotal)
       : null;
 
   const payment_method =
-    src?.payment_method || cancelLog?.payment_method || null;
+    src?.payment_method || fallback?.payment_method || posTx?.payment_method || cancelLog?.payment_method || null;
+  const table_name =
+    kitchenOrder?.table_number ||
+    src?.table_number ||
+    src?.table_name ||
+    fallback?.table_number ||
+    kitchenOrder?.source ||
+    null;
   const customer_name =
-    src?.customer_name || cancelLog?.customer_name || cancelLog?.bill_number || null;
-  const status = src?.status || cancelLog?.attempt_status || null;
+    src?.customer_name ||
+    fallback?.customer_name ||
+    posTx?.customer_name ||
+    kitchenOrder?.customer_name ||
+    cancelLog?.customer_name ||
+    cancelLog?.bill_number ||
+    null;
+  const status = src?.status || fallback?.status || kitchenOrder?.status || cancelLog?.attempt_status || null;
   const reason =
-    src?.cancellation_reason || src?.nc_reason || cancelLog?.reason || null;
+    src?.cancellation_reason || src?.nc_reason || fallback?.cancellation_reason || cancelLog?.reason || null;
   const cancelled_by_name =
-    src?.cancelled_by_name || cancelLog?.attempted_by_name || null;
+    src?.cancelled_by_name || fallback?.cancelled_by_name || cancelLog?.attempted_by_name || null;
+
+  const rawItems = Array.isArray(src?.items)
+    ? src.items
+    : Array.isArray(fallback?.items)
+      ? fallback.items
+      : Array.isArray(kitchenOrder?.items)
+        ? kitchenOrder.items
+        : null;
 
   let items: string[] = [];
-  if (Array.isArray(src?.items)) {
-    items = src.items.map((item: any) =>
+  if (rawItems) {
+    items = rawItems.map((item: any) =>
       typeof item === "string"
         ? item
-        : `${item?.quantity ?? 1}x ${item?.name ?? "Item"} @${item?.price ?? 0}`,
+        : `${item?.quantity ?? 1}x ${item?.name ?? "Item"}${item?.price != null ? ` @${item.price}` : ""}`,
     );
   } else if (typeof cancelLog?.items_summary === "string" && cancelLog.items_summary) {
     items = [cancelLog.items_summary];
@@ -128,6 +152,7 @@ function extractOrderSnapshot(
     total,
     payment_method,
     customer_name,
+    table_name,
     status,
     reason,
     items,
@@ -196,6 +221,8 @@ export function AuditLogTab() {
     const profileMap = new Map<string, ProfileLookup>();
     const orderMap = new Map<string, Record<string, any>>();
     const cancelLogMap = new Map<string, Record<string, any>>();
+    const txMap = new Map<string, Record<string, any>>();
+    const koMap = new Map<string, Record<string, any>>();
 
     const lookups: Promise<void>[] = [];
 
@@ -228,6 +255,27 @@ export function AuditLogTab() {
         })(),
       );
 
+      lookups.push(
+        (async () => {
+          const res = await supabase
+            .from("pos_transactions")
+            .select("order_id, kitchen_order_id, amount, payment_method, customer_name")
+            .in("order_id", orderRecordIds);
+          (res?.data || []).forEach((t: any) => {
+            if (t?.order_id) txMap.set(t.order_id, t);
+          });
+        })(),
+        (async () => {
+          const res = await supabase
+            .from("kitchen_orders")
+            .select("id, order_id, table_number, source, items, customer_name, status")
+            .in("order_id", orderRecordIds);
+          (res?.data || []).forEach((k: any) => {
+            if (k?.order_id) koMap.set(k.order_id, k);
+          });
+        })(),
+      );
+
       if (canViewCancellations) {
         lookups.push(
           (async () => {
@@ -254,6 +302,8 @@ export function AuditLogTab() {
         : "";
       const cancelLog = log.record_id ? cancelLogMap.get(log.record_id) : undefined;
       const liveOrder = log.record_id ? orderMap.get(log.record_id) : undefined;
+      const posTx = log.record_id ? txMap.get(log.record_id) : undefined;
+      const kitchenOrder = log.record_id ? koMap.get(log.record_id) : undefined;
 
       const ch = (log.changes && typeof log.changes === "object" ? log.changes : null) as Record<
         string,
@@ -281,9 +331,11 @@ export function AuditLogTab() {
             oldValues,
             newValues || liveOrder,
             cancelLog,
+            posTx,
+            kitchenOrder,
           ) ||
-          (liveOrder
-            ? extractOrderSnapshot(liveOrder, null, cancelLog)
+          (liveOrder || cancelLog || posTx || kitchenOrder
+            ? extractOrderSnapshot(liveOrder || null, null, cancelLog, posTx, kitchenOrder)
             : null)
         : null;
 
@@ -731,9 +783,20 @@ function AuditLogItem({
           {displayUser}
           {log.user_role ? ` (${log.user_role})` : ""}
         </span>
+        {os?.table_name && (
+          <span className="text-gray-500 dark:text-gray-400">
+            Table: <strong className="text-foreground">{os.table_name}</strong>
+          </span>
+        )}
         {os?.customer_name && (
           <span className="text-gray-500 dark:text-gray-400">
             Bill/Customer: <strong className="text-foreground">{os.customer_name}</strong>
+          </span>
+        )}
+        {os && os.items.length > 0 && !showDetails && (
+          <span className="text-xs text-muted-foreground max-w-xs truncate">
+            Items: {os.items.slice(0, 3).join(", ")}
+            {os.items.length > 3 ? ` (+${os.items.length - 3} more)` : ""}
           </span>
         )}
         {os?.reason && (
@@ -788,15 +851,22 @@ function AuditLogItem({
                 {log.record_id || "N/A"}
               </span>
               {os && (
-                <div className="mt-1">
-                  <span className="font-bold text-foreground">
-                    Total:{" "}
-                    {os.total !== null ? `${currencySymbol}${os.total.toFixed(2)}` : "N/A"}
-                  </span>
-                  {os.status && (
-                    <span className="ml-2 capitalize text-muted-foreground">
-                      ({os.status})
+                <div className="mt-1 space-y-0.5">
+                  <div>
+                    <span className="font-bold text-foreground">
+                      Total:{" "}
+                      {os.total !== null ? `${currencySymbol}${os.total.toFixed(2)}` : "N/A"}
                     </span>
+                    {os.status && (
+                      <span className="ml-2 capitalize text-muted-foreground">
+                        ({os.status})
+                      </span>
+                    )}
+                  </div>
+                  {os.table_name && (
+                    <div className="text-muted-foreground">
+                      Table/Source: <strong className="text-foreground">{os.table_name}</strong>
+                    </div>
                   )}
                 </div>
               )}

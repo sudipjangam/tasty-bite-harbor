@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { formatDistanceToNow, format } from "date-fns";
 import { Printer, Edit, DollarSign, Check, Percent, X } from "lucide-react";
-import { sanitizeOrderItemDisplay } from "@/lib/order-utils";
+import { sanitizeOrderItemDisplay, formatItemsSummary } from "@/lib/order-utils";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -1031,7 +1031,9 @@ const OrderDetailsDialog = ({
           orderId: (orderDetails as any)?.order_id || null,
           kitchenOrderId: order.id,
           billNumber: order.source,
+          tableName: order.source,
           customerName: orderDetails?.customer_name || order.source,
+          itemsSummary: formatItemsSummary(order.items),
           amount: Number(grandTotal) || 0,
           paymentMethod: orderDetails?.payment_method || null,
           orderStatus: order.status,

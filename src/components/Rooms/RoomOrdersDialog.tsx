@@ -33,7 +33,7 @@ import {
   ArrowLeft
 } from 'lucide-react';
 import { useCurrencyContext } from '@/contexts/CurrencyContext';
-import { sanitizeOrderItemDisplay, formatOrderItemString } from '@/lib/order-utils';
+import { sanitizeOrderItemDisplay, formatOrderItemString, formatItemsSummary } from '@/lib/order-utils';
 import { useAuth } from '@/hooks/useAuth';
 import { ManagerPinCancelModal, type ApprovedByRole } from '@/components/Orders/ManagerPinCancelModal';
 
@@ -672,7 +672,9 @@ const RoomOrdersDialog: React.FC<RoomOrdersDialogProps> = ({
             ? {
                 orderId: orderToCancel.id,
                 billNumber: `${roomName} Order`,
+                tableName: roomName,
                 customerName: customerName || roomName,
+                itemsSummary: formatItemsSummary(orderToCancel.items),
                 amount: Number(orderToCancel.total) || 0,
                 paymentMethod: orderToCancel.payment_method || "room",
                 orderStatus: orderToCancel.status,

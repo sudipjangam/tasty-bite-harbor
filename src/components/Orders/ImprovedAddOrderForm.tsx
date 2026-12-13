@@ -37,7 +37,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { Order } from "@/types/orders";
 import { useCurrencyContext } from "@/contexts/CurrencyContext";
 import { useAuth } from "@/hooks/useAuth";
-import { formatOrderItemString, toKitchenOrderType } from "@/lib/order-utils";
+import { formatOrderItemString, formatItemsSummary, toKitchenOrderType } from "@/lib/order-utils";
 import { useQueryClient } from "@tanstack/react-query";
 import { NC_REASON_OPTIONS } from "@/constants/ncReasons";
 import { useRestaurantId } from "@/hooks/useRestaurantId";
@@ -1391,7 +1391,9 @@ const ImprovedAddOrderForm = ({
                 orderId: pendingCancelSubmit.resolvedOrderId,
                 kitchenOrderId: pendingCancelSubmit.resolvedKitchenOrderId,
                 billNumber: editingOrder.customer_name || `#${editingOrder.id.slice(0, 6)}`,
+                tableName: editingOrder.customer_name,
                 customerName: editingOrder.customer_name,
+                itemsSummary: formatItemsSummary(editingOrder.items),
                 amount: Number(editingOrder.total) || Number(orderTotal) || 0,
                 paymentMethod: editingOrder.payment_method || null,
                 orderStatus: editingOrder.status,

@@ -99,3 +99,40 @@ export const toKitchenOrderType = (
   }
   return "dine_in";
 };
+
+/**
+ * Formats an order's items array (either string[] or object[]) into a compact
+ * single-line summary capped at `maxLen` chars for reports and audit logs.
+ */
+export const formatItemsSummary = (
+  items: unknown,
+  maxLen = 160,
+): string | null => {
+  if (!Array.isArray(items) || items.length === 0) return null;
+
+  const formatted: string[] = [];
+  for (const item of items) {
+    if (typeof item === "string") {
+      const clean = sanitizeOrderItemDisplay(item);
+      if (clean) formatted.push(clean);
+    } else if (item && typeof item === "object") {
+      const obj = item as { name?: unknown; quantity?: unknown; qty?: unknown };
+      const rawName = typeof obj.name === "string" ? sanitizeOrderItemDisplay(obj.name) : "";
+      if (!rawName) continue;
+      const qtyNum = Number(obj.quantity ?? obj.qty ?? 1);
+      const qty = Number.isFinite(qtyNum) && qtyNum > 0 ? qtyNum : 1;
+      formatted.push(`${qty}x ${rawName}`);
+    }
+  }
+
+  if (formatted.length === 0) return null;
+
+  const previewCount = 4;
+  const shown = formatted.slice(0, previewCount);
+  const remaining = formatted.length - shown.length;
+  const suffix = remaining > 0 ? ` (+${remaining} more)` : "";
+  const joined = `${shown.join(", ")}${suffix}`;
+
+  if (joined.length <= maxLen) return joined;
+  return `${joined.slice(0, Math.max(0, maxLen - 3)).trimEnd()}...`;
+};
