@@ -208,15 +208,17 @@ const CustomerOrderContent = ({
     clearCart,
   ]);
 
-  // Fetch active orders for this table to maintain running tab
+  // Fetch active orders for this table/room to maintain running tab
   const fetchActiveTableOrders = useCallback(async () => {
     if (!orderData.entityId) return;
+
+    const entityCol = orderData.entityType === "room" ? "room_id" : "table_id";
 
     try {
       let ordersQuery = supabase
         .from("orders")
         .select("id, status, total, items, created_at, payment_status, qr_session_id")
-        .eq("table_id", orderData.entityId);
+        .eq(entityCol, orderData.entityId);
 
       const sessionIdentifier =
         effectiveSessionId ||
@@ -253,7 +255,7 @@ const CustomerOrderContent = ({
                 const { data: legacyRows } = await supabase
                   .from("orders")
                   .select("id")
-                  .eq("table_id", orderData.entityId)
+                  .eq(entityCol, orderData.entityId)
                   .in("id", legacyParsed)
                   .or("payment_status.eq.pending,payment_status.eq.unpaid,payment_status.is.null")
                   .neq("status", "cancelled");
@@ -310,23 +312,25 @@ const CustomerOrderContent = ({
     } finally {
       setActiveOrdersLoaded(true);
     }
-  }, [orderData.entityId, orderData.sessionId, orderId, effectiveSessionId]);
+  }, [orderData.entityId, orderData.entityType, orderData.sessionId, orderId, effectiveSessionId]);
 
-  // Subscribe to table orders via Supabase Realtime
+  // Subscribe to table/room orders via Supabase Realtime
   useEffect(() => {
     fetchActiveTableOrders();
 
     if (!orderData.entityId) return;
 
+    const entityCol = orderData.entityType === "room" ? "room_id" : "table_id";
+
     const channel = supabase
-      .channel(`table-orders-${orderData.entityId}`)
+      .channel(`entity-orders-${orderData.entityType}-${orderData.entityId}`)
       .on(
         "postgres_changes",
         {
           event: "*",
           schema: "public",
           table: "orders",
-          filter: `table_id=eq.${orderData.entityId}`,
+          filter: `${entityCol}=eq.${orderData.entityId}`,
         },
         () => {
           fetchActiveTableOrders();
@@ -337,7 +341,7 @@ const CustomerOrderContent = ({
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [orderData.entityId, fetchActiveTableOrders]);
+  }, [orderData.entityId, orderData.entityType, fetchActiveTableOrders]);
 
   // Fetch venue profile, venue_config, categories, menu items, and payment settings
   useEffect(() => {
@@ -1079,7 +1083,7 @@ const CustomerOrder = () => {
             throw new Error(`Restaurant '${restaurantSlug}' not found.`);
           }
 
-          const rawTable = tableIdentifier ? tableIdentifier.trim() : "";
+          const rawEntity = tableIdentifier ? tableIdentifier.trim() : "";
 
           const { data: tables, error: tablesErr } = await supabase
             .from("restaurant_tables")
@@ -1090,24 +1094,46 @@ const CustomerOrder = () => {
             throw new Error("Failed to load restaurant tables.");
           }
 
-          const matchedTable =
-            tables?.find(
-              (t) =>
-                rawTable &&
-                (t.name.toLowerCase() === rawTable.toLowerCase() ||
-                  t.name.toLowerCase().replace(/\s+/g, "") ===
-                    rawTable.toLowerCase().replace(/\s+/g, "") ||
-                  t.id === rawTable),
-            ) ||
-            (!rawTable && tables?.length === 1 ? tables[0] : null);
+          const matchesIdentifier = (name: string, id: string) =>
+            Boolean(rawEntity) &&
+            (name.toLowerCase() === rawEntity.toLowerCase() ||
+              name.toLowerCase().replace(/\s+/g, "") ===
+                rawEntity.toLowerCase().replace(/\s+/g, "") ||
+              id === rawEntity);
 
-          if (!matchedTable) {
+          const matchedTable =
+            tables?.find((t) => matchesIdentifier(t.name, t.id)) ||
+            (!rawEntity && tables?.length === 1 ? tables[0] : null);
+
+          let resolvedEntityType: "table" | "room" = "table";
+          let matchedEntity = matchedTable;
+
+          if (!matchedEntity) {
+            const { data: rooms, error: roomsErr } = await supabase
+              .from("rooms")
+              .select("id, name")
+              .eq("restaurant_id", restaurant.id);
+
+            if (!roomsErr && rooms) {
+              const matchedRoom =
+                rooms.find((r) => matchesIdentifier(r.name, r.id)) ||
+                (!rawEntity && !tables?.length && rooms.length === 1
+                  ? rooms[0]
+                  : null);
+              if (matchedRoom) {
+                resolvedEntityType = "room";
+                matchedEntity = matchedRoom;
+              }
+            }
+          }
+
+          if (!matchedEntity) {
             throw new Error(
-              `Table '${rawTable || "unspecified"}' not configured for ${restaurant.name}.`,
+              `Table or Room '${rawEntity || "unspecified"}' not configured for ${restaurant.name}.`,
             );
           }
 
-          const sessionKey = `table_session_${matchedTable.id}`;
+          const sessionKey = `table_session_${matchedEntity.id}`;
           let sessionId = sessionStorage.getItem(sessionKey);
           if (!sessionId) {
             sessionId = crypto.randomUUID();
@@ -1117,9 +1143,9 @@ const CustomerOrder = () => {
           setServiceChargePercent(Number(restaurant.qr_service_charge_percent) || 0);
           setOrderData({
             restaurantId: restaurant.id,
-            entityType: "table",
-            entityId: matchedTable.id,
-            entityName: matchedTable.name,
+            entityType: resolvedEntityType,
+            entityId: matchedEntity.id,
+            entityName: matchedEntity.name,
             restaurantLogo: restaurant.logo_url || undefined,
             sessionId,
           });

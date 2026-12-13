@@ -87,6 +87,24 @@ export const OrderTracker = ({
     };
   }, [orderId, fetchStatus]);
 
+  // Fallback poll every 9s while order is active (in case anon RLS blocks Realtime SELECT)
+  useEffect(() => {
+    const normalized = status?.toLowerCase();
+    if (
+      normalized === "completed" ||
+      normalized === "served" ||
+      normalized === "cancelled"
+    ) {
+      return;
+    }
+
+    const timer = setInterval(() => {
+      fetchStatus();
+    }, 9000);
+
+    return () => clearInterval(timer);
+  }, [status, fetchStatus]);
+
   const handleGuestCancel = async () => {
     if (!sessionId) return;
     setCancelling(true);
