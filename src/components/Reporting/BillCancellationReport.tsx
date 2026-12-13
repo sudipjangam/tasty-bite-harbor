@@ -383,7 +383,7 @@ export const BillCancellationReport: React.FC = () => {
             <span className="font-bold">Database migration pending:</span>{" "}
             Apply{" "}
             <code>20261212000001_fix_kitchen_order_type_and_bill_cancel_theft_prevention.sql</code>{" "}
-            on your connected Supabase instance (<code>api.swadeshisolutions.co.in</code>) and run{" "}
+            in your Supabase SQL Editor and run{" "}
             <code>NOTIFY pgrst, &apos;reload schema&apos;;</code> to enable Manager PIN lock and{" "}
             <code>bill_cancellation_logs</code>.
           </div>
