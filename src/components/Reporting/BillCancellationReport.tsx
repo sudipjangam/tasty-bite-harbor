@@ -46,6 +46,7 @@ interface BillCancelLogRow {
   approved_by_role: string | null;
   reason: string | null;
   items_summary: string | null;
+  amount_missing?: boolean;
   source: string;
   created_at: string;
 }
@@ -255,6 +256,10 @@ export const BillCancellationReport: React.FC = () => {
             : rawBill ||
               tableLabel ||
               (a.record_id ? `#${String(a.record_id).slice(0, 6)}` : "Order");
+        const rawAmount = snap?.total ?? snap?.amount ?? tx?.amount ?? null;
+        const amountMissing =
+          rawAmount === null || rawAmount === undefined || rawAmount === "";
+        const rawReason = snap?.reason || snap?.cancellation_reason || null;
         merged.push({
           id: `audit-${a.id}`,
           restaurant_id: a.restaurant_id,
@@ -263,7 +268,8 @@ export const BillCancellationReport: React.FC = () => {
           kitchen_order_id: ko?.id || tx?.kitchen_order_id || null,
           bill_number: combinedBill,
           customer_name: snap?.customer_name || tx?.customer_name || ko?.customer_name || null,
-          bill_amount: Number(snap?.total ?? snap?.amount ?? tx?.amount ?? 0) || 0,
+          bill_amount: amountMissing ? 0 : Number(rawAmount) || 0,
+          amount_missing: amountMissing,
           payment_method: snap?.payment_method || tx?.payment_method || null,
           order_status_before: snap?.status || "deleted",
           attempt_status: "approved",
@@ -273,10 +279,10 @@ export const BillCancellationReport: React.FC = () => {
           staff_role: prof?.role || null,
           approved_by_role: "legacy_delete",
           reason:
-            snap?.reason ||
-            snap?.cancellation_reason ||
-            a.description ||
-            "Legacy order deletion (pre-PIN)",
+            rawReason ||
+            (a.description && !/^Deleted orders record/i.test(String(a.description))
+              ? a.description
+              : null),
           items_summary: formatItemsSummary(snap?.items || ko?.items),
           source: snap?.source || ko?.source || "audit_logs",
           created_at: a.created_at,
@@ -409,7 +415,7 @@ export const BillCancellationReport: React.FC = () => {
       l.staff_role || "",
       l.bill_number || l.customer_name || "",
       l.items_summary || "",
-      Number(l.bill_amount || 0).toFixed(2),
+      l.amount_missing ? "N/A (Pre-PIN delete)" : Number(l.bill_amount || 0).toFixed(2),
       l.payment_method || "unpaid",
       l.order_status_before || "",
       l.reason || "",
@@ -674,10 +680,9 @@ export const BillCancellationReport: React.FC = () => {
                     <th className="py-2 pr-4">Result</th>
                     <th className="py-2 pr-4">Staff (Who)</th>
                     <th className="py-2 pr-4">Table / Bill</th>
-                    <th className="py-2 pr-4">Items</th>
+                    <th className="py-2 pr-4">Menu Items</th>
                     <th className="py-2 pr-4">Amount</th>
-                    <th className="py-2 pr-4">Method</th>
-                    <th className="py-2">Reason</th>
+                    <th className="py-2">Method</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y">
@@ -727,17 +732,42 @@ export const BillCancellationReport: React.FC = () => {
                               </div>
                             )}
                         </td>
+                        <td className="py-2.5 pr-4 text-xs max-w-[260px]">
+                          <div
+                            className="font-medium text-foreground truncate"
+                            title={l.items_summary || ""}
+                          >
+                            {l.items_summary ||
+                              (l.approved_by_role === "legacy_delete"
+                                ? "Not recorded (pre-PIN hard delete)"
+                                : "—")}
+                          </div>
+                          {l.reason && (
+                            <div
+                              className="text-[11px] text-muted-foreground truncate"
+                              title={l.reason}
+                            >
+                              Reason: {l.reason}
+                            </div>
+                          )}
+                        </td>
                         <td
-                          className="py-2.5 pr-4 text-xs text-muted-foreground max-w-[220px] truncate"
-                          title={l.items_summary || ""}
+                          className="py-2.5 pr-4 font-bold"
+                          title={
+                            l.amount_missing
+                              ? "No amount saved before theft-prevention update"
+                              : ""
+                          }
                         >
-                          {l.items_summary || "—"}
+                          {l.amount_missing ? (
+                            <span className="text-xs font-normal text-muted-foreground">
+                              N/A
+                            </span>
+                          ) : (
+                            `${currencySymbol}${Number(l.bill_amount || 0).toFixed(2)}`
+                          )}
                         </td>
-                        <td className="py-2.5 pr-4 font-bold">
-                          {currencySymbol}
-                          {Number(l.bill_amount || 0).toFixed(2)}
-                        </td>
-                        <td className="py-2.5 pr-4">
+                        <td className="py-2.5">
                           <Badge
                             variant={isCash ? "default" : "secondary"}
                             className={
@@ -748,9 +778,6 @@ export const BillCancellationReport: React.FC = () => {
                           >
                             {(l.payment_method || "unpaid").toUpperCase()}
                           </Badge>
-                        </td>
-                        <td className="py-2.5 text-xs text-muted-foreground max-w-xs truncate">
-                          {l.reason || "—"}
                         </td>
                       </tr>
                     );
