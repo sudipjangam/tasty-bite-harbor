@@ -56,16 +56,22 @@ export const BillCancellationReport: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [search, setSearch] = useState<string>("");
 
-  const { data: logs = [], isLoading, refetch, isFetching } = useQuery({
+  const { data: queryResult, isLoading, refetch, isFetching } = useQuery({
     queryKey: ["bill-cancellation-logs", restaurantId, daysRange],
     enabled: !!restaurantId,
     queryFn: async () => {
-      if (!restaurantId) return [];
+      if (!restaurantId) {
+        return { rows: [] as BillCancelLogRow[], migrationPending: false, queryWarnings: [] as string[] };
+      }
       const since =
         daysRange === "1"
           ? startOfDay(new Date()).toISOString()
           : startOfDay(subDays(new Date(), Number(daysRange) || 30)).toISOString();
-      const { data, error } = await supabase
+
+      let migrationPending = false;
+      const dedicatedRows: BillCancelLogRow[] = [];
+
+      const { data: cancelData, error: cancelErr } = await supabase
         .from("bill_cancellation_logs" as any)
         .select(
           "id, restaurant_id, restaurant_name, order_id, kitchen_order_id, bill_number, customer_name, bill_amount, payment_method, order_status_before, attempt_status, attempted_by, attempted_by_name, staff_role, approved_by_role, reason, items_summary, source, created_at",
@@ -74,10 +80,152 @@ export const BillCancellationReport: React.FC = () => {
         .gte("created_at", since)
         .order("created_at", { ascending: false })
         .limit(200);
-      if (error) throw error;
-      return (data || []) as unknown as BillCancelLogRow[];
+
+      if (cancelErr) {
+        const msg = `${cancelErr.message || ""} ${cancelErr.code || ""}`.toLowerCase();
+        if (
+          msg.includes("does not exist") ||
+          msg.includes("42p01") ||
+          msg.includes("pgrst205") ||
+          msg.includes("schema cache")
+        ) {
+          migrationPending = true;
+        } else {
+          throw cancelErr;
+        }
+      } else {
+        dedicatedRows.push(...((cancelData || []) as unknown as BillCancelLogRow[]));
+      }
+
+      // Also include cancelled orders & historical DELETE audit_logs not yet in bill_cancellation_logs
+      const [cancelledOrdersRes, deletedAuditRes] = await Promise.all([
+        supabase
+          .from("orders")
+          .select(
+            "id, restaurant_id, customer_name, total, payment_method, status, source, created_at, updated_at",
+          )
+          .eq("restaurant_id", restaurantId)
+          .eq("status", "cancelled")
+          .gte("created_at", since)
+          .order("created_at", { ascending: false })
+          .limit(100),
+        supabase
+          .from("audit_logs")
+          .select("id, restaurant_id, user_id, action, table_name, record_id, old_values, new_values, created_at")
+          .eq("restaurant_id", restaurantId)
+          .eq("table_name", "orders")
+          .gte("created_at", since)
+          .order("created_at", { ascending: false })
+          .limit(200),
+      ]);
+
+      const queryWarnings: string[] = [];
+      if (cancelledOrdersRes.error) {
+        queryWarnings.push(`orders: ${cancelledOrdersRes.error.message}`);
+      }
+      if (deletedAuditRes.error) {
+        queryWarnings.push(`audit_logs: ${deletedAuditRes.error.message}`);
+      }
+
+      const relevantAuditRows = (deletedAuditRes.data || []).filter((a: any) => {
+        const act = String(a.action || "").trim().toUpperCase();
+        const newStatus = String(a.new_values?.status || "").trim().toLowerCase();
+        return act === "DELETE" || newStatus === "cancelled";
+      });
+
+      const auditUserIds = Array.from(
+        new Set(
+          relevantAuditRows
+            .map((a: any) => a.user_id)
+            .filter((id: unknown): id is string => typeof id === "string" && id.length > 0),
+        ),
+      );
+      const profileNameMap = new Map<string, { name: string; role: string | null }>();
+      if (auditUserIds.length > 0) {
+        const { data: profs } = await supabase
+          .from("profiles")
+          .select("id, first_name, last_name, email, role, role_name_text")
+          .in("id", auditUserIds);
+        (profs || []).forEach((p: any) => {
+          const full = [p.first_name, p.last_name].filter(Boolean).join(" ").trim();
+          profileNameMap.set(p.id, {
+            name: full || p.email || p.id.slice(0, 8),
+            role: p.role_name_text || p.role || null,
+          });
+        });
+      }
+
+      const seenOrderIds = new Set(
+        dedicatedRows.map((r) => r.order_id).filter(Boolean) as string[],
+      );
+      const merged: BillCancelLogRow[] = [...dedicatedRows];
+
+      for (const o of (cancelledOrdersRes.data || []) as any[]) {
+        if (seenOrderIds.has(o.id)) continue;
+        seenOrderIds.add(o.id);
+        merged.push({
+          id: `order-${o.id}`,
+          restaurant_id: o.restaurant_id,
+          restaurant_name: restaurantName || null,
+          order_id: o.id,
+          kitchen_order_id: null,
+          bill_number: o.customer_name || `#${String(o.id).slice(0, 6)}`,
+          customer_name: o.customer_name || null,
+          bill_amount: Number(o.total) || 0,
+          payment_method: o.payment_method || null,
+          order_status_before: "cancelled",
+          attempt_status: "approved",
+          attempted_by: o.cancelled_by || null,
+          attempted_by_name: o.cancelled_by_name || "Staff",
+          staff_role: null,
+          approved_by_role: o.cancel_approved_by || "cancelled_order",
+          reason: o.cancellation_reason || "Cancelled order",
+          items_summary: null,
+          source: o.source || "orders",
+          created_at: o.cancelled_at || o.updated_at || o.created_at,
+        });
+      }
+
+      for (const a of relevantAuditRows as any[]) {
+        if (a.record_id && seenOrderIds.has(a.record_id)) continue;
+        if (a.record_id) seenOrderIds.add(a.record_id);
+        const snap = a.old_values || a.new_values || {};
+        const prof = a.user_id ? profileNameMap.get(a.user_id) : undefined;
+        merged.push({
+          id: `audit-${a.id}`,
+          restaurant_id: a.restaurant_id,
+          restaurant_name: restaurantName || null,
+          order_id: a.record_id || null,
+          kitchen_order_id: null,
+          bill_number:
+            snap?.bill_number ||
+            snap?.customer_name ||
+            (a.record_id ? `#${String(a.record_id).slice(0, 6)}` : "Order"),
+          customer_name: snap?.customer_name || null,
+          bill_amount: Number(snap?.total ?? snap?.amount ?? 0) || 0,
+          payment_method: snap?.payment_method || null,
+          order_status_before: snap?.status || "deleted",
+          attempt_status: "approved",
+          attempted_by: a.user_id || null,
+          attempted_by_name:
+            prof?.name || snap?.attempted_by_name || (a.user_id ? String(a.user_id).slice(0, 8) : "Staff"),
+          staff_role: prof?.role || null,
+          approved_by_role: "legacy_delete",
+          reason: snap?.reason || snap?.cancellation_reason || "Legacy order deletion (pre-PIN)",
+          items_summary: null,
+          source: snap?.source || "audit_logs",
+          created_at: a.created_at,
+        });
+      }
+
+      merged.sort((x, y) => (y.created_at || "").localeCompare(x.created_at || ""));
+      return { rows: merged, migrationPending, queryWarnings };
     },
   });
+
+  const logs = queryResult?.rows || [];
+  const migrationPending = Boolean(queryResult?.migrationPending);
+  const queryWarnings = queryResult?.queryWarnings || [];
 
   const filteredLogs = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -211,6 +359,26 @@ export const BillCancellationReport: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {migrationPending && (
+        <div className="rounded-xl border border-amber-400/60 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+          <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+          <div>
+            <span className="font-bold">Database migration pending:</span>{" "}
+            Apply{" "}
+            <code>20261212000001_fix_kitchen_order_type_and_bill_cancel_theft_prevention.sql</code>{" "}
+            on your connected Supabase instance (<code>api.swadeshisolutions.co.in</code>) and run{" "}
+            <code>NOTIFY pgrst, &apos;reload schema&apos;;</code> to enable Manager PIN lock and{" "}
+            <code>bill_cancellation_logs</code>.
+          </div>
+        </div>
+      )}
+
+      {queryWarnings.length > 0 && (
+        <div className="rounded-xl border border-red-400/60 bg-red-50 dark:bg-red-950/30 p-3 text-xs text-red-900 dark:text-red-200">
+          <span className="font-bold">Query warning:</span> {queryWarnings.join(" | ")}
+        </div>
+      )}
+
       {/* KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <Card className="border-red-200 dark:border-red-900/40">
