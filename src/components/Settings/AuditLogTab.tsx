@@ -51,6 +51,8 @@ interface AuditLog {
   action: string;
   table_name: string;
   record_id: string | null;
+  changes: Record<string, any> | null;
+  description?: string | null;
   old_values: Record<string, any> | null;
   new_values: Record<string, any> | null;
   ip_address?: string | null;
@@ -253,11 +255,31 @@ export function AuditLogTab() {
       const cancelLog = log.record_id ? cancelLogMap.get(log.record_id) : undefined;
       const liveOrder = log.record_id ? orderMap.get(log.record_id) : undefined;
 
+      const ch = (log.changes && typeof log.changes === "object" ? log.changes : null) as Record<
+        string,
+        any
+      > | null;
+      const oldValues =
+        log.old_values ||
+        ch?.old ||
+        ch?.old_values ||
+        ch?.deleted ||
+        (String(log.action || "").toUpperCase() === "DELETE" && ch && !ch.new && !ch.new_values
+          ? ch
+          : null);
+      const newValues =
+        log.new_values ||
+        ch?.new ||
+        ch?.new_values ||
+        (String(log.action || "").toUpperCase() !== "DELETE" && ch && !ch.old && !ch.old_values
+          ? ch
+          : null);
+
       const isOrderLog = log.table_name === "orders";
       const orderSummary = isOrderLog
         ? extractOrderSnapshot(
-            log.old_values,
-            log.new_values || liveOrder,
+            oldValues,
+            newValues || liveOrder,
             cancelLog,
           ) ||
           (liveOrder
@@ -267,10 +289,13 @@ export function AuditLogTab() {
 
       return {
         ...log,
+        old_values: oldValues,
+        new_values: newValues,
         user_name:
           fullName ||
           orderSummary?.cancelled_by_name ||
-          log.new_values?.attempted_by_name ||
+          newValues?.attempted_by_name ||
+          oldValues?.attempted_by_name ||
           prof?.email ||
           null,
         user_email: prof?.email || null,
@@ -280,17 +305,20 @@ export function AuditLogTab() {
     });
   };
 
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   const loadAuditLogs = async (reset = false) => {
     if (!restaurantId) return;
 
     setLoading(true);
+    setLoadError(null);
     const currentOffset = reset ? 0 : offset;
     const { start, end } = getDateRange();
 
     const { data, error, count } = await supabase
       .from("audit_logs")
       .select(
-        "id, action, table_name, record_id, old_values, new_values, ip_address, created_at, user_id",
+        "id, action, table_name, record_id, changes, description, ip_address, created_at, user_id",
         { count: "exact" },
       )
       .eq("restaurant_id", restaurantId)
@@ -299,7 +327,9 @@ export function AuditLogTab() {
       .order("created_at", { ascending: false })
       .range(currentOffset, currentOffset + LIMIT - 1);
 
-    if (!error && data) {
+    if (error) {
+      setLoadError(error.message);
+    } else if (data) {
       const enriched = await enrichLogs(data);
       if (reset) {
         setAuditLogs(enriched);
@@ -549,6 +579,11 @@ export function AuditLogTab() {
               </div>
 
               {/* Audit Log List */}
+              {loadError && (
+                <div className="rounded-xl border border-red-400/60 bg-red-50 dark:bg-red-950/30 p-3 text-xs text-red-900 dark:text-red-200">
+                  Failed to load audit logs: {loadError}
+                </div>
+              )}
               <ScrollArea className="h-[520px] pr-4">
                 <div className="space-y-3">
                   {loading && auditLogs.length === 0 ? (
@@ -806,7 +841,15 @@ function AuditLogItem({
             </div>
           )}
 
+          {log.description && (
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700 p-3 text-xs text-foreground">
+              <span className="font-semibold">Description: </span>
+              {log.description}
+            </div>
+          )}
+
           {!os &&
+            !log.description &&
             (!log.old_values || Object.keys(log.old_values).length === 0) &&
             (!log.new_values || Object.keys(log.new_values).length === 0) && (
               <p className="text-xs text-muted-foreground italic">

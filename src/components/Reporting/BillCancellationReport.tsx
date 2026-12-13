@@ -111,7 +111,7 @@ export const BillCancellationReport: React.FC = () => {
           .limit(100),
         supabase
           .from("audit_logs")
-          .select("id, restaurant_id, user_id, action, table_name, record_id, old_values, new_values, created_at")
+          .select("id, restaurant_id, user_id, action, table_name, record_id, changes, description, created_at")
           .eq("restaurant_id", restaurantId)
           .eq("table_name", "orders")
           .gte("created_at", since)
@@ -129,7 +129,8 @@ export const BillCancellationReport: React.FC = () => {
 
       const relevantAuditRows = (deletedAuditRes.data || []).filter((a: any) => {
         const act = String(a.action || "").trim().toUpperCase();
-        const newStatus = String(a.new_values?.status || "").trim().toLowerCase();
+        const ch = (a.changes && typeof a.changes === "object" ? a.changes : {}) as Record<string, any>;
+        const newStatus = String(ch?.new?.status || ch?.new_values?.status || ch?.status || "").trim().toLowerCase();
         return act === "DELETE" || newStatus === "cancelled";
       });
 
@@ -189,7 +190,14 @@ export const BillCancellationReport: React.FC = () => {
       for (const a of relevantAuditRows as any[]) {
         if (a.record_id && seenOrderIds.has(a.record_id)) continue;
         if (a.record_id) seenOrderIds.add(a.record_id);
-        const snap = a.old_values || a.new_values || {};
+        const ch = (a.changes && typeof a.changes === "object" ? a.changes : {}) as Record<string, any>;
+        const snap =
+          ch.old ||
+          ch.old_values ||
+          ch.deleted ||
+          ch.new ||
+          ch.new_values ||
+          ch;
         const prof = a.user_id ? profileNameMap.get(a.user_id) : undefined;
         merged.push({
           id: `audit-${a.id}`,
@@ -211,8 +219,17 @@ export const BillCancellationReport: React.FC = () => {
             prof?.name || snap?.attempted_by_name || (a.user_id ? String(a.user_id).slice(0, 8) : "Staff"),
           staff_role: prof?.role || null,
           approved_by_role: "legacy_delete",
-          reason: snap?.reason || snap?.cancellation_reason || "Legacy order deletion (pre-PIN)",
-          items_summary: null,
+          reason:
+            snap?.reason ||
+            snap?.cancellation_reason ||
+            a.description ||
+            "Legacy order deletion (pre-PIN)",
+          items_summary: Array.isArray(snap?.items)
+            ? snap.items
+                .slice(0, 4)
+                .map((it: any) => (typeof it === "string" ? it : `${it?.quantity ?? 1}x ${it?.name ?? "Item"}`))
+                .join(", ")
+            : null,
           source: snap?.source || "audit_logs",
           created_at: a.created_at,
         });
