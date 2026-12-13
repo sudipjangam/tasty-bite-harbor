@@ -300,6 +300,8 @@ export interface GenerateQRCodeResponse {
     qrCodeUrl: string;
     scanUrl: string;
     nfcUrl: string;
+    qrScanCount?: number;
+    nfcTapCount?: number;
   };
 }
 

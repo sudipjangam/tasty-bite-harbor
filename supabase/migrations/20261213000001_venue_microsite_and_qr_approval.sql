@@ -153,7 +153,11 @@ CREATE POLICY "Staff and managers can insert device sessions"
     profile_id = auth.uid()
     OR (
       restaurant_id = ANY(public.get_user_accessible_restaurants(auth.uid()))
-      AND public.has_any_role(ARRAY['admin', 'owner', 'manager']::public.user_role[], auth.uid())
+      AND (
+        public.user_is_admin_or_owner(auth.uid())
+        OR public.has_any_role(auth.uid(), ARRAY['admin'::public.user_role, 'owner'::public.user_role, 'manager'::public.user_role])
+        OR lower(COALESCE(public.get_user_role_name(auth.uid()), '')) IN ('admin', 'owner', 'manager')
+      )
     )
     OR public.is_platform_admin()
   );
@@ -167,7 +171,11 @@ CREATE POLICY "Staff and managers can update device sessions"
     profile_id = auth.uid()
     OR (
       restaurant_id = ANY(public.get_user_accessible_restaurants(auth.uid()))
-      AND public.has_any_role(ARRAY['admin', 'owner', 'manager']::public.user_role[], auth.uid())
+      AND (
+        public.user_is_admin_or_owner(auth.uid())
+        OR public.has_any_role(auth.uid(), ARRAY['admin'::public.user_role, 'owner'::public.user_role, 'manager'::public.user_role])
+        OR lower(COALESCE(public.get_user_role_name(auth.uid()), '')) IN ('admin', 'owner', 'manager')
+      )
     )
     OR public.is_platform_admin()
   )
@@ -175,7 +183,11 @@ CREATE POLICY "Staff and managers can update device sessions"
     profile_id = auth.uid()
     OR (
       restaurant_id = ANY(public.get_user_accessible_restaurants(auth.uid()))
-      AND public.has_any_role(ARRAY['admin', 'owner', 'manager']::public.user_role[], auth.uid())
+      AND (
+        public.user_is_admin_or_owner(auth.uid())
+        OR public.has_any_role(auth.uid(), ARRAY['admin'::public.user_role, 'owner'::public.user_role, 'manager'::public.user_role])
+        OR lower(COALESCE(public.get_user_role_name(auth.uid()), '')) IN ('admin', 'owner', 'manager')
+      )
     )
     OR public.is_platform_admin()
   );
@@ -188,7 +200,11 @@ CREATE POLICY "Managers can delete device sessions"
   USING (
     (
       restaurant_id = ANY(public.get_user_accessible_restaurants(auth.uid()))
-      AND public.has_any_role(ARRAY['admin', 'owner', 'manager']::public.user_role[], auth.uid())
+      AND (
+        public.user_is_admin_or_owner(auth.uid())
+        OR public.has_any_role(auth.uid(), ARRAY['admin'::public.user_role, 'owner'::public.user_role, 'manager'::public.user_role])
+        OR lower(COALESCE(public.get_user_role_name(auth.uid()), '')) IN ('admin', 'owner', 'manager')
+      )
     )
     OR public.is_platform_admin()
   );
@@ -215,7 +231,7 @@ DECLARE
   v_session RECORD;
   v_effective_role TEXT;
 BEGIN
-  IF auth.uid() IS NULL OR NOT (
+  IF auth.uid() IS NULL OR p_restaurant_id IS NULL OR NOT (
     public.is_platform_admin()
     OR p_restaurant_id = ANY(public.get_user_accessible_restaurants(auth.uid()))
   ) THEN
@@ -235,9 +251,11 @@ BEGIN
     p.first_name,
     p.last_name,
     p.role::text AS profile_role,
-    p.role_name_text
+    p.role_name_text,
+    r.name AS custom_role_name
   INTO v_profile
   FROM public.profiles p
+  LEFT JOIN public.roles r ON r.id = p.role_id
   WHERE p.restaurant_id = p_restaurant_id
     AND p.pos_pin = v_clean_pin
     AND (
@@ -245,13 +263,29 @@ BEGIN
       OR v_clean_role = 'staff'
       OR p.role::text = v_clean_role
       OR lower(COALESCE(p.role_name_text, '')) = v_clean_role
+      OR lower(COALESCE(r.name, '')) = v_clean_role
+      OR (v_clean_role = 'kitchen' AND (
+        p.role::text = 'chef'
+        OR lower(COALESCE(p.role_name_text, '')) IN ('kitchen', 'chef')
+        OR lower(COALESCE(r.name, '')) IN ('kitchen', 'chef')
+      ))
+      OR (v_clean_role = 'counter' AND (
+        p.role::text IN ('staff', 'waiter')
+        OR lower(COALESCE(p.role_name_text, '')) IN ('counter', 'cashier', 'staff')
+        OR lower(COALESCE(r.name, '')) IN ('counter', 'cashier', 'staff')
+      ))
       OR p.role::text IN ('owner', 'admin', 'manager')
     )
   ORDER BY
     CASE
       WHEN v_clean_role IS NOT NULL AND p.role::text = v_clean_role THEN 0
-      WHEN v_clean_role IS NOT NULL AND lower(COALESCE(p.role_name_text, '')) = v_clean_role THEN 1
-      ELSE 2
+      WHEN v_clean_role IS NOT NULL AND (
+        lower(COALESCE(p.role_name_text, '')) = v_clean_role
+        OR lower(COALESCE(r.name, '')) = v_clean_role
+      ) THEN 1
+      WHEN v_clean_role = 'kitchen' AND p.role::text = 'chef' THEN 2
+      WHEN v_clean_role = 'counter' AND p.role::text = 'staff' THEN 2
+      ELSE 3
     END,
     p.updated_at DESC
   LIMIT 1;
@@ -263,7 +297,11 @@ BEGIN
     );
   END IF;
 
-  v_effective_role := COALESCE(v_clean_role, v_profile.profile_role);
+  v_effective_role := COALESCE(
+    v_clean_role,
+    NULLIF(lower(trim(COALESCE(v_profile.custom_role_name, v_profile.role_name_text, ''))), ''),
+    v_profile.profile_role
+  );
   v_session_token := encode(gen_random_bytes(32), 'hex');
   v_token_hash := encode(digest(v_session_token, 'sha256'), 'hex');
 
@@ -300,3 +338,78 @@ $$;
 
 REVOKE ALL ON FUNCTION public.verify_staff_pin_session(UUID, TEXT, TEXT, TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.verify_staff_pin_session(UUID, TEXT, TEXT, TEXT) TO authenticated;
+
+-- 9. Sync kitchen_orders.status -> orders.status & kitchen_status while preserving QR 'ready' step
+CREATE OR REPLACE FUNCTION public.sync_orders_status_from_kitchen()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $function$
+DECLARE
+  v_order RECORD;
+  v_is_qr BOOLEAN := FALSE;
+BEGIN
+  IF NEW.order_id IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.source ILIKE 'QuickServe%' THEN
+    RETURN NEW;
+  END IF;
+
+  SELECT status, is_qr_order, source
+  INTO v_order
+  FROM public.orders
+  WHERE id = NEW.order_id;
+
+  IF NOT FOUND THEN
+    RETURN NEW;
+  END IF;
+
+  IF v_order.status IN ('completed', 'cancelled', 'nc') THEN
+    RETURN NEW;
+  END IF;
+
+  v_is_qr := COALESCE(v_order.is_qr_order, FALSE)
+    OR lower(COALESCE(v_order.source, NEW.source, '')) = 'qr';
+
+  IF v_is_qr THEN
+    IF NEW.status = 'preparing' THEN
+      UPDATE public.orders
+      SET status = 'preparing', kitchen_status = 'preparing', updated_at = now()
+      WHERE id = NEW.order_id;
+    ELSIF NEW.status = 'ready' THEN
+      UPDATE public.orders
+      SET status = 'ready', kitchen_status = 'ready', updated_at = now()
+      WHERE id = NEW.order_id;
+    ELSIF NEW.status = 'completed' THEN
+      UPDATE public.orders
+      SET status = 'completed', kitchen_status = 'served', updated_at = now()
+      WHERE id = NEW.order_id;
+    ELSIF NEW.status = 'held' THEN
+      UPDATE public.orders
+      SET status = 'held', kitchen_status = 'held', updated_at = now()
+      WHERE id = NEW.order_id;
+    ELSIF NEW.status = 'new' THEN
+      UPDATE public.orders
+      SET status = CASE WHEN v_order.status = 'confirmed' THEN 'confirmed' ELSE 'pending' END,
+          kitchen_status = 'new',
+          updated_at = now()
+      WHERE id = NEW.order_id;
+    END IF;
+  ELSE
+    IF NEW.status = 'preparing' THEN
+      UPDATE public.orders SET status = 'preparing', updated_at = now() WHERE id = NEW.order_id;
+    ELSIF NEW.status = 'ready' OR NEW.status = 'completed' THEN
+      UPDATE public.orders SET status = 'completed', updated_at = now() WHERE id = NEW.order_id;
+    ELSIF NEW.status = 'new' THEN
+      UPDATE public.orders SET status = 'pending', updated_at = now() WHERE id = NEW.order_id;
+    ELSIF NEW.status = 'held' THEN
+      UPDATE public.orders SET status = 'held', updated_at = now() WHERE id = NEW.order_id;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$function$;

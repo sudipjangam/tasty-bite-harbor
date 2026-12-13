@@ -146,7 +146,8 @@ serve(async (req) => {
       cleanEventType === 'qr_scan' ||
       cleanEventType === 'nfc_tap' ||
       cleanEventType === 'scan' ||
-      cleanEventType === 'tap';
+      cleanEventType === 'tap' ||
+      (cleanEventType === 'page_view' && (cleanSource === 'qr' || cleanSource === 'nfc'));
 
     if (resolvedQrCodeId && isScanOrTapEvent) {
       const counterType =
