@@ -1,10 +1,8 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import {
   Search,
-  Sparkles,
   UtensilsCrossed,
   X,
   Flame,
@@ -13,14 +11,85 @@ import {
   BellRing,
   Receipt,
   Egg,
+  ArrowLeft,
+  Clock,
+  Sparkles,
 } from "lucide-react";
-import { MenuItemCard, CustomerMenuItem, isVegItem, isEggItem } from "./MenuItemCard";
+import {
+  MenuItemCard,
+  CustomerMenuItem,
+  isVegItem,
+  isEggItem,
+  normalizeDietaryTag,
+} from "./MenuItemCard";
+import {
+  VenueCategory,
+  VenueThemeTokens,
+  resolveVenueTheme,
+} from "./venueTheme";
+import {
+  GuestLang,
+  LANGUAGE_LABELS,
+  getGuestTranslations,
+  getLocalizedItemText,
+} from "./venueI18n";
+
+export type DietaryTagFilter =
+  | "all"
+  | "non_veg"
+  | "egg"
+  | "bestseller"
+  | "spicy"
+  | "jain"
+  | "gluten_free";
+
+const MENU_TYPE_ORDER = ["all_day", "room_service", "bar", "banquet"];
+
+function parseDbTimeMinutes(raw?: string | null): number | null {
+  if (!raw) return null;
+  const parts = raw.trim().split(":");
+  if (parts.length < 2) return null;
+  const h = parseInt(parts[0], 10);
+  const m = parseInt(parts[1], 10);
+  if (Number.isNaN(h) || Number.isNaN(m)) return null;
+  return h * 60 + m;
+}
+
+export function isCategoryActiveNow(
+  startTime?: string | null,
+  endTime?: string | null,
+  now: Date = new Date(),
+): boolean {
+  const startMin = parseDbTimeMinutes(startTime);
+  const endMin = parseDbTimeMinutes(endTime);
+  if (startMin === null || endMin === null) return true;
+  if (startMin === endMin) return true;
+
+  const currentMin = now.getHours() * 60 + now.getMinutes();
+  if (startMin < endMin) {
+    return currentMin >= startMin && currentMin <= endMin;
+  }
+  // Overnight window (e.g. 22:00 to 02:00)
+  return currentMin >= startMin || currentMin <= endMin;
+}
+
+function formatWindowShort(start?: string | null, end?: string | null): string {
+  if (!start || !end) return "";
+  return `${start.slice(0, 5)} – ${end.slice(0, 5)}`;
+}
 
 interface MenuBrowserProps {
   menuItems: CustomerMenuItem[];
+  categoriesMeta?: VenueCategory[];
   restaurantName: string;
   tableName?: string;
+  entityType?: "table" | "room";
   activeOrdersCount?: number;
+  theme?: VenueThemeTokens;
+  lang?: GuestLang;
+  enabledLanguages?: GuestLang[];
+  onChangeLang?: (lang: GuestLang) => void;
+  onBackToVenue?: () => void;
   onCustomize?: (item: CustomerMenuItem) => void;
   onCallWaiter?: () => void;
   onViewBill?: () => void;
@@ -28,92 +97,270 @@ interface MenuBrowserProps {
 
 export const MenuBrowser: React.FC<MenuBrowserProps> = ({
   menuItems,
+  categoriesMeta = [],
   restaurantName,
   tableName,
+  entityType = "table",
   activeOrdersCount = 0,
+  theme: providedTheme,
+  lang = "en",
+  enabledLanguages = ["en", "hi", "mr"],
+  onChangeLang,
+  onBackToVenue,
   onCustomize,
   onCallWaiter,
   onViewBill,
 }) => {
-  const [searchTerm, setSearchTerm] = useState("");
-  const [selectedCategory, setSelectedCategory] = useState<string>("All");
-  const [dietaryFilter, setDietaryFilter] = useState<
-    "all" | "veg" | "non_veg" | "egg" | "bestseller"
-  >("all");
+  const theme = providedTheme || resolveVenueTheme("classic_amber");
+  const t = getGuestTranslations(lang);
 
-  // Get unique categories with item counts
-  const categories = useMemo(() => {
-    const catCounts = menuItems.reduce((acc, item) => {
-      if (item.is_available) {
-        acc[item.category] = (acc[item.category] || 0) + 1;
+  const [searchTerm, setSearchTerm] = useState("");
+  const [selectedMenuType, setSelectedMenuType] = useState<string>("all_day");
+  const [selectedCategory, setSelectedCategory] = useState<string>("All");
+  const [vegOnly, setVegOnly] = useState(false);
+  const [tagFilter, setTagFilter] = useState<DietaryTagFilter>("all");
+
+  // Map category name -> category metadata (menu_type, active window)
+  const categoryMetaMap = useMemo(() => {
+    const map = new Map<string, VenueCategory>();
+    for (const cat of categoriesMeta) {
+      if (cat?.name) {
+        map.set(cat.name.trim().toLowerCase(), cat);
       }
+    }
+    return map;
+  }, [categoriesMeta]);
+
+  // Discover available menu_types from categoriesMeta and items
+  const availableMenuTypes = useMemo(() => {
+    const typesSet = new Set<string>();
+    for (const cat of categoriesMeta) {
+      typesSet.add(cat.menu_type?.trim() || "all_day");
+    }
+    for (const item of menuItems) {
+      if (!item.is_available) continue;
+      const meta = categoryMetaMap.get(item.category.trim().toLowerCase());
+      typesSet.add(meta?.menu_type?.trim() || "all_day");
+    }
+    if (typesSet.size === 0) typesSet.add("all_day");
+
+    return Array.from(typesSet).sort((a, b) => {
+      const ia = MENU_TYPE_ORDER.indexOf(a);
+      const ib = MENU_TYPE_ORDER.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    });
+  }, [categoriesMeta, menuItems, categoryMetaMap]);
+
+  useEffect(() => {
+    if (!availableMenuTypes.includes(selectedMenuType)) {
+      setSelectedMenuType(availableMenuTypes[0] || "all_day");
+    }
+  }, [availableMenuTypes, selectedMenuType]);
+
+  // Check if category is in selectedMenuType & active time window
+  const menuTypeItemsInfo = useMemo(() => {
+    const now = new Date();
+    const inMenuType: CustomerMenuItem[] = [];
+    const activeItems: CustomerMenuItem[] = [];
+    const closedWindows = new Set<string>();
+
+    for (const item of menuItems) {
+      if (!item.is_available) continue;
+      const meta = categoryMetaMap.get(item.category.trim().toLowerCase());
+      const itemMenuType = meta?.menu_type?.trim() || "all_day";
+      if (itemMenuType !== selectedMenuType) continue;
+
+      inMenuType.push(item);
+      if (isCategoryActiveNow(meta?.active_start_time, meta?.active_end_time, now)) {
+        activeItems.push(item);
+      } else if (meta?.active_start_time && meta?.active_end_time) {
+        closedWindows.add(
+          formatWindowShort(meta.active_start_time, meta.active_end_time),
+        );
+      }
+    }
+
+    return {
+      inMenuTypeCount: inMenuType.length,
+      activeItems,
+      closedWindows: Array.from(closedWindows),
+    };
+  }, [menuItems, categoryMetaMap, selectedMenuType]);
+
+  // Category pills for active items in selectedMenuType
+  const categories = useMemo(() => {
+    const catCounts = menuTypeItemsInfo.activeItems.reduce((acc, item) => {
+      acc[item.category] = (acc[item.category] || 0) + 1;
       return acc;
     }, {} as Record<string, number>);
 
     return [
-      { name: "All", count: menuItems.filter((i) => i.is_available).length },
+      { name: "All", count: menuTypeItemsInfo.activeItems.length },
       ...Object.entries(catCounts).map(([name, count]) => ({ name, count })),
     ];
-  }, [menuItems]);
+  }, [menuTypeItemsInfo.activeItems]);
 
-  // Filter menu items by Category + Search + Dietary
+  useEffect(() => {
+    if (
+      selectedCategory !== "All" &&
+      !categories.some((c) => c.name === selectedCategory)
+    ) {
+      setSelectedCategory("All");
+    }
+  }, [categories, selectedCategory]);
+
+  // Filter items by Category + Search + VegOnly + DietaryTag
   const filteredItems = useMemo(() => {
-    return menuItems.filter((item) => {
+    const query = searchTerm.trim().toLowerCase();
+
+    return menuTypeItemsInfo.activeItems.filter((item) => {
+      const localized = getLocalizedItemText(item, lang);
       const matchesSearch =
-        !searchTerm ||
-        item.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        item.description?.toLowerCase().includes(searchTerm.toLowerCase());
+        !query ||
+        item.name.toLowerCase().includes(query) ||
+        (item.description || "").toLowerCase().includes(query) ||
+        localized.name.toLowerCase().includes(query) ||
+        localized.description.toLowerCase().includes(query);
 
       const matchesCategory =
         selectedCategory === "All" || item.category === selectedCategory;
 
       const isVeg = isVegItem(item);
       const isEgg = isEggItem(item);
+      if (vegOnly && !isVeg) return false;
 
-      let matchesDietary = true;
-      if (dietaryFilter === "veg") matchesDietary = isVeg;
-      if (dietaryFilter === "non_veg") matchesDietary = !isVeg && !isEgg;
-      if (dietaryFilter === "egg") matchesDietary = isEgg;
-      if (dietaryFilter === "bestseller")
-        matchesDietary = !!item.is_bestseller || item.price > 250;
-
-      return (
-        matchesSearch && matchesCategory && matchesDietary && item.is_available
+      const tags = new Set(
+        (item.dietary_tags || []).map((tag) => normalizeDietaryTag(tag)),
       );
+
+      let matchesTag = true;
+      if (tagFilter === "non_veg") matchesTag = !isVeg && !isEgg;
+      if (tagFilter === "egg") matchesTag = isEgg;
+      if (tagFilter === "bestseller")
+        matchesTag = !!item.is_bestseller || tags.has("bestseller");
+      if (tagFilter === "spicy") matchesTag = tags.has("spicy");
+      if (tagFilter === "jain") matchesTag = tags.has("jain");
+      if (tagFilter === "gluten_free") matchesTag = tags.has("gluten_free");
+
+      return matchesSearch && matchesCategory && matchesTag;
     });
-  }, [menuItems, searchTerm, selectedCategory, dietaryFilter]);
+  }, [
+    menuTypeItemsInfo.activeItems,
+    searchTerm,
+    lang,
+    selectedCategory,
+    vegOnly,
+    tagFilter,
+  ]);
+
+  const getMenuTypeLabel = (menuType: string) => {
+    const key = menuType as keyof typeof t.menuTypes;
+    if (t.menuTypes[key]) return t.menuTypes[key];
+    return menuType
+      .replace(/_/g, " ")
+      .replace(/\b\w/g, (c) => c.toUpperCase());
+  };
+
+  const handleToggleVegOnly = () => {
+    const next = !vegOnly;
+    setVegOnly(next);
+    if (next && (tagFilter === "non_veg" || tagFilter === "egg")) {
+      setTagFilter("all");
+    }
+  };
+
+  const tagOptions: {
+    id: DietaryTagFilter;
+    label: string;
+    icon?: React.FC<{ className?: string }>;
+  }[] = [
+    { id: "all", label: t.all },
+    { id: "bestseller", label: t.bestseller, icon: Flame },
+    { id: "spicy", label: `🌶️ ${t.spicy}` },
+    { id: "jain", label: t.jain, icon: Sparkles },
+    { id: "gluten_free", label: t.glutenFree },
+    ...(!vegOnly
+      ? [
+          { id: "non_veg" as const, label: t.nonVeg, icon: Drumstick },
+          { id: "egg" as const, label: t.egg, icon: Egg },
+        ]
+      : []),
+  ];
+
+  const isClosedTimeWindow =
+    menuTypeItemsInfo.inMenuTypeCount > 0 &&
+    menuTypeItemsInfo.activeItems.length === 0 &&
+    menuTypeItemsInfo.closedWindows.length > 0;
 
   return (
-    <div className="space-y-3.5">
-      {/* Top Header Card */}
-      <div className="rounded-3xl bg-gradient-to-r from-stone-900 via-stone-800 to-black p-4 text-white shadow-lg border border-stone-800">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 font-black">
-              <UtensilsCrossed className="w-5 h-5" />
-            </div>
-            <div>
-              <h1 className="text-base sm:text-lg font-black tracking-tight leading-snug">
+    <div className="space-y-3">
+      {/* Top Venue Header Card */}
+      <div
+        className={`rounded-3xl ${theme.headerBg} p-3.5 sm:p-4 text-white shadow-lg border`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {onBackToVenue ? (
+              <button
+                type="button"
+                onClick={onBackToVenue}
+                aria-label={t.venueInfo}
+                className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 flex items-center justify-center shrink-0 transition-colors"
+              >
+                <ArrowLeft className="w-4 h-4 text-white" />
+              </button>
+            ) : (
+              <div className="w-9 h-9 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
+                <UtensilsCrossed className="w-4 h-4 text-amber-300" />
+              </div>
+            )}
+
+            <div className="min-w-0">
+              <h1 className="text-sm sm:text-base font-black tracking-tight leading-tight truncate">
                 {restaurantName}
               </h1>
-              <p className="text-[11px] text-stone-400 flex items-center gap-1 font-semibold">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                Dine-In • Table {tableName}
+              <p className="text-[11px] text-white/75 flex items-center gap-1.5 font-semibold truncate">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                <span>
+                  {entityType === "room" ? t.roomServiceLabel : t.dineIn} •{" "}
+                  {entityType === "room" ? t.room : t.table} {tableName}
+                </span>
               </p>
             </div>
           </div>
 
-          {/* Quick Header Service Actions */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
+            {enabledLanguages.length > 1 && onChangeLang && (
+              <div className="inline-flex items-center rounded-xl bg-black/35 p-0.5 border border-white/15">
+                {enabledLanguages.map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => onChangeLang(code)}
+                    className={`px-1.5 py-1 rounded-lg text-[10px] font-bold transition-all ${
+                      lang === code
+                        ? "bg-white text-stone-900"
+                        : "text-white/75 hover:text-white"
+                    }`}
+                  >
+                    {LANGUAGE_LABELS[code]?.short || code.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+            )}
+
             {onCallWaiter && (
               <Button
                 variant="outline"
                 size="sm"
                 onClick={onCallWaiter}
-                className="h-8 px-2.5 rounded-xl bg-stone-800 hover:bg-stone-700 text-stone-200 border-stone-700 text-[11px] font-bold"
+                className="h-8 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border-white/15 text-[11px] font-bold"
               >
-                <BellRing className="w-3.5 h-3.5 mr-1 text-emerald-400" />
-                Waiter
+                <BellRing className="w-3.5 h-3.5 sm:mr-1 text-emerald-300" />
+                <span className="hidden sm:inline">{t.waiter}</span>
               </Button>
             )}
 
@@ -122,140 +369,146 @@ export const MenuBrowser: React.FC<MenuBrowserProps> = ({
                 variant="outline"
                 size="sm"
                 onClick={onViewBill}
-                className="h-8 px-2.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border-amber-500/30 text-[11px] font-bold"
+                className="h-8 px-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white border-white/20 text-[11px] font-bold"
               >
-                <Receipt className="w-3.5 h-3.5 mr-1 text-amber-400" />
-                Bill {activeOrdersCount > 0 && `(${activeOrdersCount})`}
+                <Receipt className="w-3.5 h-3.5 mr-1 text-amber-300" />
+                {t.bill} {activeOrdersCount > 0 && `(${activeOrdersCount})`}
               </Button>
             )}
           </div>
         </div>
       </div>
 
-      {/* Sticky Search & Dietary Filter Strip */}
-      <div className="sticky top-2 z-30 space-y-2 bg-white/95 dark:bg-stone-900/95 backdrop-blur-xl p-3 rounded-3xl border border-stone-200/80 dark:border-stone-800 shadow-md">
-        {/* Search Bar */}
-        <div className="relative">
-          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-400" />
-          <Input
-            type="text"
-            placeholder="Search food, drinks, desserts..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="pl-9 pr-9 h-10 rounded-2xl text-xs bg-stone-50 dark:bg-stone-800/60 border-stone-200 dark:border-stone-700 focus-visible:ring-amber-500"
-          />
-          {searchTerm && (
-            <button
-              onClick={() => setSearchTerm("")}
-              className="absolute right-3.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-600"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
+      {/* Zero-Overlap Sticky Controls Bar */}
+      <div
+        className={`sticky top-0 z-30 -mx-4 px-4 pt-2.5 pb-2.5 space-y-2.5 border-b ${theme.stickyBg} ${theme.border} shadow-sm`}
+      >
+        {/* Multi-Menu Type Tabs */}
+        {availableMenuTypes.length > 1 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-hide">
+            {availableMenuTypes.map((mt) => {
+              const active = selectedMenuType === mt;
+              return (
+                <button
+                  key={mt}
+                  type="button"
+                  onClick={() => {
+                    setSelectedMenuType(mt);
+                    setSelectedCategory("All");
+                  }}
+                  className={`px-3.5 py-1.5 rounded-2xl text-xs font-extrabold whitespace-nowrap transition-all ${
+                    active ? theme.pillActive : theme.pillInactive
+                  }`}
+                >
+                  {getMenuTypeLabel(mt)}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Search + Veg-Only Toggle */}
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1 min-w-0">
+            <Search className={`absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 ${theme.textMuted}`} />
+            <Input
+              type="text"
+              placeholder={t.searchPlaceholder}
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className={`pl-9 pr-8 h-9 rounded-2xl text-xs ${theme.inputBg}`}
+            />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => setSearchTerm("")}
+                className={`absolute right-2.5 top-1/2 -translate-y-1/2 ${theme.textMuted}`}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleToggleVegOnly}
+            aria-pressed={vegOnly}
+            className={`h-9 px-3 rounded-2xl text-xs font-extrabold whitespace-nowrap flex items-center gap-1.5 border transition-all shrink-0 ${
+              vegOnly
+                ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
+                : `${theme.surface} ${theme.border} ${theme.textSecondary}`
+            }`}
+          >
+            <Leaf className="w-3.5 h-3.5" />
+            <span>{t.vegOnly}</span>
+          </button>
         </div>
 
-        {/* Dietary Quick Filter Pills (Petpooja style) */}
-        <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
-          <Button
-            size="sm"
-            variant={dietaryFilter === "all" ? "default" : "outline"}
-            onClick={() => setDietaryFilter("all")}
-            className={`rounded-xl text-[11px] font-bold h-7 px-2.5 ${
-              dietaryFilter === "all"
-                ? "bg-stone-900 text-white dark:bg-white dark:text-stone-900"
-                : "border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300"
-            }`}
-          >
-            All
-          </Button>
-
-          <Button
-            size="sm"
-            variant={dietaryFilter === "veg" ? "default" : "outline"}
-            onClick={() =>
-              setDietaryFilter(dietaryFilter === "veg" ? "all" : "veg")
-            }
-            className={`rounded-xl text-[11px] font-bold h-7 px-2.5 gap-1 ${
-              dietaryFilter === "veg"
-                ? "bg-emerald-600 hover:bg-emerald-700 text-white"
-                : "text-emerald-700 dark:text-emerald-400 border-emerald-300"
-            }`}
-          >
-            <Leaf className="w-3 h-3" /> Veg
-          </Button>
-
-          <Button
-            size="sm"
-            variant={dietaryFilter === "non_veg" ? "default" : "outline"}
-            onClick={() =>
-              setDietaryFilter(dietaryFilter === "non_veg" ? "all" : "non_veg")
-            }
-            className={`rounded-xl text-[11px] font-bold h-7 px-2.5 gap-1 ${
-              dietaryFilter === "non_veg"
-                ? "bg-rose-600 hover:bg-rose-700 text-white"
-                : "text-rose-700 dark:text-rose-400 border-rose-300"
-            }`}
-          >
-            <Drumstick className="w-3 h-3" /> Non-Veg
-          </Button>
-
-          <Button
-            size="sm"
-            variant={dietaryFilter === "egg" ? "default" : "outline"}
-            onClick={() =>
-              setDietaryFilter(dietaryFilter === "egg" ? "all" : "egg")
-            }
-            className={`rounded-xl text-[11px] font-bold h-7 px-2.5 gap-1 ${
-              dietaryFilter === "egg"
-                ? "bg-yellow-600 hover:bg-yellow-700 text-white"
-                : "text-yellow-700 dark:text-yellow-400 border-yellow-300"
-            }`}
-          >
-            <Egg className="w-3 h-3" /> Egg
-          </Button>
-
-          <Button
-            size="sm"
-            variant={dietaryFilter === "bestseller" ? "default" : "outline"}
-            onClick={() =>
-              setDietaryFilter(
-                dietaryFilter === "bestseller" ? "all" : "bestseller",
-              )
-            }
-            className={`rounded-xl text-[11px] font-bold h-7 px-2.5 gap-1 ${
-              dietaryFilter === "bestseller"
-                ? "bg-amber-600 hover:bg-amber-700 text-white"
-                : "text-amber-700 dark:text-amber-400 border-amber-300"
-            }`}
-          >
-            <Flame className="w-3 h-3" /> Bestsellers
-          </Button>
+        {/* Dietary Tag Pills */}
+        <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-hide">
+          {tagOptions.map((opt) => {
+            const Icon = opt.icon;
+            const active = tagFilter === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() =>
+                  setTagFilter(active && opt.id !== "all" ? "all" : opt.id)
+                }
+                className={`px-2.5 py-1 rounded-xl text-[11px] font-bold whitespace-nowrap flex items-center gap-1 transition-all shrink-0 ${
+                  active ? theme.pillActive : theme.pillInactive
+                }`}
+              >
+                {Icon && <Icon className="w-3 h-3" />}
+                <span>{opt.label}</span>
+              </button>
+            );
+          })}
         </div>
 
-        {/* Category Horizontal Scroll */}
-        <div className="flex gap-1.5 overflow-x-auto scrollbar-none pt-0.5">
-          {categories.map((category) => (
-            <button
-              key={category.name}
-              onClick={() => setSelectedCategory(category.name)}
-              className={`px-3 py-1 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
-                selectedCategory === category.name
-                  ? "bg-amber-500 text-white shadow-sm shadow-amber-500/30 scale-105"
-                  : "bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300 hover:bg-stone-200"
-              }`}
-            >
-              {category.name} ({category.count})
-            </button>
-          ))}
-        </div>
+        {/* Sticky Horizontal Category Pills */}
+        {categories.length > 1 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-hide pt-0.5">
+            {categories.map((category) => {
+              const active = selectedCategory === category.name;
+              return (
+                <button
+                  key={category.name}
+                  type="button"
+                  onClick={() => setSelectedCategory(category.name)}
+                  className={`px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap transition-all shrink-0 ${
+                    active ? theme.pillActive : theme.pillInactive
+                  }`}
+                >
+                  {category.name === "All" ? t.all : category.name} ({category.count})
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Menu Item Grid */}
-      {filteredItems.length === 0 ? (
-        <div className="text-center py-12 bg-white/60 dark:bg-stone-900/60 rounded-3xl border border-dashed border-stone-300 dark:border-stone-800 p-6">
-          <UtensilsCrossed className="w-10 h-10 text-stone-300 mx-auto mb-2" />
-          <p className="text-xs font-bold text-stone-600 dark:text-stone-300">
-            No items found matching your filters
+      {isClosedTimeWindow ? (
+        <div
+          className={`text-center py-12 ${theme.surface} rounded-3xl border border-dashed ${theme.border} p-6 space-y-2`}
+        >
+          <Clock className={`w-9 h-9 ${theme.accentText} mx-auto`} />
+          <p className={`text-sm font-bold ${theme.textPrimary}`}>
+            {t.menuClosedWindow}
+          </p>
+          <p className={`text-xs ${theme.textMuted}`}>
+            {menuTypeItemsInfo.closedWindows.join(" • ")}
+          </p>
+        </div>
+      ) : filteredItems.length === 0 ? (
+        <div
+          className={`text-center py-12 ${theme.surface} rounded-3xl border border-dashed ${theme.border} p-6`}
+        >
+          <UtensilsCrossed className={`w-10 h-10 ${theme.textMuted} mx-auto mb-2 opacity-60`} />
+          <p className={`text-xs font-bold ${theme.textSecondary}`}>
+            {t.noItemsMatch}
           </p>
           <Button
             variant="link"
@@ -263,19 +516,22 @@ export const MenuBrowser: React.FC<MenuBrowserProps> = ({
             onClick={() => {
               setSearchTerm("");
               setSelectedCategory("All");
-              setDietaryFilter("all");
+              setVegOnly(false);
+              setTagFilter("all");
             }}
-            className="text-amber-600 text-xs font-bold mt-1"
+            className={`${theme.accentText} text-xs font-bold mt-1`}
           >
-            Reset all filters
+            {t.resetFilters}
           </Button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
           {filteredItems.map((item) => (
             <MenuItemCard
               key={item.id}
               item={item}
+              theme={theme}
+              lang={lang}
               onCustomize={onCustomize}
             />
           ))}
