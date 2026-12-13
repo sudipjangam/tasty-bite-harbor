@@ -1,11 +1,11 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { encode } from 'https://deno.land/std@0.168.0/encoding/base64.ts';
 import { signQRPayload, buildSignablePayload } from '../_shared/qr-signing.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
 interface GenerateQRRequest {
@@ -14,7 +14,6 @@ interface GenerateQRRequest {
 }
 
 serve(async (req) => {
-  // Handle CORS preflight
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
   }
@@ -30,7 +29,6 @@ serve(async (req) => {
       }
     );
 
-    // Verify authentication
     const {
       data: { user },
       error: authError,
@@ -43,20 +41,15 @@ serve(async (req) => {
       });
     }
 
-    // Get request body
     const { entityType, entityId }: GenerateQRRequest = await req.json();
 
     if (!entityType || !entityId) {
       return new Response(
         JSON.stringify({ error: 'Missing required fields: entityType, entityId' }),
-        {
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-          status: 400,
-        }
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 400 }
       );
     }
 
-    // Get user's restaurant_id
     const { data: profile, error: profileError } = await supabaseClient
       .from('profiles')
       .select('restaurant_id')
@@ -66,17 +59,14 @@ serve(async (req) => {
     if (profileError || !profile?.restaurant_id) {
       return new Response(
         JSON.stringify({ error: 'Restaurant not found for user' }),
-        {
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-          status: 404,
-        }
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 404 }
       );
     }
 
     const restaurantId = profile.restaurant_id;
 
-    // Verify entity exists and belongs to restaurant
-    const tableName = entityType === 'table' ? 'restaurant_tables' : 'restaurant_rooms';
+    // Verify entity exists and belongs to restaurant (tables: restaurant_tables, rooms: rooms)
+    const tableName = entityType === 'table' ? 'restaurant_tables' : 'rooms';
     const { data: entity, error: entityError } = await supabaseClient
       .from(tableName)
       .select('id, name')
@@ -87,18 +77,13 @@ serve(async (req) => {
     if (entityError || !entity) {
       return new Response(
         JSON.stringify({ error: `${entityType} not found or doesn't belong to your restaurant` }),
-        {
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-          status: 404,
-        }
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 404 }
       );
     }
 
-    // Generate unique token and timestamp for this QR
     const token = crypto.randomUUID();
     const timestamp = Date.now();
 
-    // Build signable payload (deterministic field order, no 'sig' field)
     const signableData = buildSignablePayload({
       restaurantId,
       entityType,
@@ -108,7 +93,6 @@ serve(async (req) => {
       timestamp,
     });
 
-    // Sign the payload with HMAC-SHA256
     let sig = '';
     try {
       sig = await signQRPayload(signableData);
@@ -123,26 +107,23 @@ serve(async (req) => {
       entityName: entity.name,
       token,
       timestamp,
-      ...(sig ? { sig } : {}),  // Include signature only if signing succeeded
+      ...(sig ? { sig } : {}),
     });
 
-    // Generate QR code URL dynamically - intelligently detect environment
-    // Priority: APP_URL env var > request origin
-    const origin = req.headers.get('origin') || req.headers.get('referer')?.split('/').slice(0, 3).join('/') || 'http://localhost:5173';
+    const origin =
+      req.headers.get('origin') ||
+      req.headers.get('referer')?.split('/').slice(0, 3).join('/') ||
+      'http://localhost:5173';
     const isLocalhost = origin.includes('localhost') || origin.includes('127.0.0.1');
     const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
     const isProductionDB = !supabaseUrl.includes('localhost') && !supabaseUrl.includes('127.0.0.1');
-    
-    // Warn if generating localhost QRs while connected to production database
+
     if (isLocalhost && isProductionDB) {
       console.warn('⚠️  WARNING: Generating QR with localhost URL on PRODUCTION database!');
-      console.warn('   These QR codes will contain localhost URLs and will NOT work on mobile devices.');
-      console.warn('   Solution: Generate QR codes from your production app URL or set APP_URL environment variable.');
     }
-    
+
     const baseUrl = Deno.env.get('APP_URL') || origin;
-    
-    // Generate clean human-readable Petpooja-style URL
+
     const { data: restData } = await supabaseClient
       .from('restaurants')
       .select('slug')
@@ -150,15 +131,11 @@ serve(async (req) => {
       .maybeSingle();
 
     const restaurantIdentifier = restData?.slug || restaurantId;
-    const cleanQrUrl = `${baseUrl}/qr/${encodeURIComponent(restaurantIdentifier)}/${encodeURIComponent(entityName)}`;
+    const cleanQrUrl = `${baseUrl}/qr/${encodeURIComponent(restaurantIdentifier)}/${encodeURIComponent(entity.name)}`;
     const qrUrl = cleanQrUrl;
+    const scanUrl = `${qrUrl}?src=qr`;
+    const nfcUrl = `${qrUrl}?src=nfc`;
 
-    console.log(`🔗 Generated Clean QR URL: ${qrUrl}`);
-
-    // Note: QR code image will be generated on the frontend using the qrUrl
-    // Server-side QR generation doesn't work in Deno edge runtime (no canvas)
-
-    // Upsert QR code in database
     const { data: qrCode, error: qrError } = await supabaseClient
       .from('qr_codes')
       .upsert(
@@ -182,10 +159,7 @@ serve(async (req) => {
       console.error('Error saving QR code:', qrError);
       return new Response(
         JSON.stringify({ error: 'Failed to save QR code', details: qrError.message }),
-        {
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-          status: 500,
-        }
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 500 }
       );
     }
 
@@ -197,22 +171,19 @@ serve(async (req) => {
           entityType: qrCode.entity_type,
           entityId: qrCode.entity_id,
           qrCodeUrl: qrCode.qr_code_url,
-          scanUrl: qrUrl,
+          scanUrl,
+          nfcUrl,
+          qrScanCount: qrCode.qr_scan_count ?? 0,
+          nfcTapCount: qrCode.nfc_tap_count ?? 0,
         },
       }),
-      {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        status: 200,
-      }
+      { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 200 }
     );
-  } catch (error) {
+  } catch (error: any) {
     console.error('Error in generate-qr-code function:', error);
     return new Response(
-      JSON.stringify({ error: 'Internal server error', details: error.message }),
-      {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        status: 500,
-      }
+      JSON.stringify({ error: 'Internal server error', details: error?.message }),
+      { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 500 }
     );
   }
 });

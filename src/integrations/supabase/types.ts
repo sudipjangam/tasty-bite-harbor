@@ -691,22 +691,31 @@ export type Database = {
       }
       categories: {
         Row: {
+          active_end_time: string | null
+          active_start_time: string | null
           created_at: string
           id: string
+          menu_type: string | null
           name: string
           restaurant_id: string | null
           updated_at: string
         }
         Insert: {
+          active_end_time?: string | null
+          active_start_time?: string | null
           created_at?: string
           id?: string
+          menu_type?: string | null
           name: string
           restaurant_id?: string | null
           updated_at?: string
         }
         Update: {
+          active_end_time?: string | null
+          active_start_time?: string | null
           created_at?: string
           id?: string
+          menu_type?: string | null
           name?: string
           restaurant_id?: string | null
           updated_at?: string
@@ -3416,6 +3425,7 @@ export type Database = {
           category: string
           created_at: string
           description: string | null
+          dietary_tags: string[] | null
           id: string
           image_url: string | null
           is_available: boolean | null
@@ -3431,6 +3441,7 @@ export type Database = {
           pricing_unit: string | null
           restaurant_id: string
           source_item_id: string | null
+          translations: Json | null
           updated_at: string
         }
         Insert: {
@@ -3438,6 +3449,7 @@ export type Database = {
           category: string
           created_at?: string
           description?: string | null
+          dietary_tags?: string[] | null
           id?: string
           image_url?: string | null
           is_available?: boolean | null
@@ -3453,6 +3465,7 @@ export type Database = {
           pricing_unit?: string | null
           restaurant_id: string
           source_item_id?: string | null
+          translations?: Json | null
           updated_at?: string
         }
         Update: {
@@ -3460,6 +3473,7 @@ export type Database = {
           category?: string
           created_at?: string
           description?: string | null
+          dietary_tags?: string[] | null
           id?: string
           image_url?: string | null
           is_available?: boolean | null
@@ -3475,6 +3489,7 @@ export type Database = {
           pricing_unit?: string | null
           restaurant_id?: string
           source_item_id?: string | null
+          translations?: Json | null
           updated_at?: string
         }
         Relationships: [
@@ -3663,6 +3678,8 @@ export type Database = {
       }
       orders: {
         Row: {
+          approved_at: string | null
+          approved_by: string | null
           attendant: string | null
           bumped_at: string | null
           completed_at: string | null
@@ -3701,6 +3718,7 @@ export type Database = {
           promotion_code: string | null
           promotion_name: string | null
           qr_session_id: string | null
+          rejected_reason: string | null
           reservation_id: string | null
           restaurant_id: string
           restaurant_name: string | null
@@ -3716,6 +3734,8 @@ export type Database = {
           updated_at: string
         }
         Insert: {
+          approved_at?: string | null
+          approved_by?: string | null
           attendant?: string | null
           bumped_at?: string | null
           completed_at?: string | null
@@ -3754,6 +3774,7 @@ export type Database = {
           promotion_code?: string | null
           promotion_name?: string | null
           qr_session_id?: string | null
+          rejected_reason?: string | null
           reservation_id?: string | null
           restaurant_id: string
           restaurant_name?: string | null
@@ -3769,6 +3790,8 @@ export type Database = {
           updated_at?: string
         }
         Update: {
+          approved_at?: string | null
+          approved_by?: string | null
           attendant?: string | null
           bumped_at?: string | null
           completed_at?: string | null
@@ -3807,6 +3830,7 @@ export type Database = {
           promotion_code?: string | null
           promotion_name?: string | null
           qr_session_id?: string | null
+          rejected_reason?: string | null
           reservation_id?: string | null
           restaurant_id?: string
           restaurant_name?: string | null
@@ -5116,8 +5140,10 @@ export type Database = {
           entity_type: string
           id: string
           is_active: boolean | null
+          nfc_tap_count: number | null
           qr_code_data: string
           qr_code_url: string | null
+          qr_scan_count: number | null
           restaurant_id: string
           updated_at: string | null
         }
@@ -5127,8 +5153,10 @@ export type Database = {
           entity_type: string
           id?: string
           is_active?: boolean | null
+          nfc_tap_count?: number | null
           qr_code_data: string
           qr_code_url?: string | null
+          qr_scan_count?: number | null
           restaurant_id: string
           updated_at?: string | null
         }
@@ -5138,8 +5166,10 @@ export type Database = {
           entity_type?: string
           id?: string
           is_active?: boolean | null
+          nfc_tap_count?: number | null
           qr_code_data?: string
           qr_code_url?: string | null
+          qr_scan_count?: number | null
           restaurant_id?: string
           updated_at?: string | null
         }
@@ -5618,6 +5648,7 @@ export type Database = {
           time_format: string | null
           timezone: string | null
           updated_at: string
+          venue_config: Json | null
           whatsapp_meta_config: Json | null
           whatsapp_provider: string
         }
@@ -5642,6 +5673,7 @@ export type Database = {
           time_format?: string | null
           timezone?: string | null
           updated_at?: string
+          venue_config?: Json | null
           whatsapp_meta_config?: Json | null
           whatsapp_provider?: string
         }
@@ -5666,6 +5698,7 @@ export type Database = {
           time_format?: string | null
           timezone?: string | null
           updated_at?: string
+          venue_config?: Json | null
           whatsapp_meta_config?: Json | null
           whatsapp_provider?: string
         }
@@ -7194,6 +7227,57 @@ export type Database = {
           },
         ]
       }
+      staff_device_sessions: {
+        Row: {
+          device_label: string | null
+          id: string
+          last_seen_at: string
+          profile_id: string
+          restaurant_id: string
+          revoked_at: string | null
+          role: string | null
+          session_token_hash: string
+          signed_in_at: string
+        }
+        Insert: {
+          device_label?: string | null
+          id?: string
+          last_seen_at?: string
+          profile_id: string
+          restaurant_id: string
+          revoked_at?: string | null
+          role?: string | null
+          session_token_hash: string
+          signed_in_at?: string
+        }
+        Update: {
+          device_label?: string | null
+          id?: string
+          last_seen_at?: string
+          profile_id?: string
+          restaurant_id?: string
+          revoked_at?: string | null
+          role?: string | null
+          session_token_hash?: string
+          signed_in_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "staff_device_sessions_profile_id_fkey"
+            columns: ["profile_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "staff_device_sessions_restaurant_id_fkey"
+            columns: ["restaurant_id"]
+            isOneToOne: false
+            referencedRelation: "restaurants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       staff_documents: {
         Row: {
           created_at: string
@@ -8453,6 +8537,57 @@ export type Database = {
         }
         Relationships: []
       }
+      venue_analytics_events: {
+        Row: {
+          created_at: string
+          entity_id: string | null
+          entity_type: string | null
+          event_type: string
+          id: string
+          qr_code_id: string | null
+          restaurant_id: string
+          source: string | null
+          target: string | null
+        }
+        Insert: {
+          created_at?: string
+          entity_id?: string | null
+          entity_type?: string | null
+          event_type: string
+          id?: string
+          qr_code_id?: string | null
+          restaurant_id: string
+          source?: string | null
+          target?: string | null
+        }
+        Update: {
+          created_at?: string
+          entity_id?: string | null
+          entity_type?: string | null
+          event_type?: string
+          id?: string
+          qr_code_id?: string | null
+          restaurant_id?: string
+          source?: string | null
+          target?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "venue_analytics_events_qr_code_id_fkey"
+            columns: ["qr_code_id"]
+            isOneToOne: false
+            referencedRelation: "qr_codes"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "venue_analytics_events_restaurant_id_fkey"
+            columns: ["restaurant_id"]
+            isOneToOne: false
+            referencedRelation: "restaurants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       waitlist: {
         Row: {
           check_in_time: string
@@ -9140,6 +9275,10 @@ export type Database = {
         }
         Returns: boolean
       }
+      increment_qr_code_counter: {
+        Args: { p_qr_code_id: string; p_source?: string }
+        Returns: undefined
+      }
       is_platform_admin: { Args: never; Returns: boolean }
       notify_expiring_loyalty_points: {
         Args: { p_days_before?: number }
@@ -9214,6 +9353,15 @@ export type Database = {
       verify_kitchen_pin: {
         Args: { p_pin: string; p_restaurant_id: string }
         Returns: boolean
+      }
+      verify_staff_pin_session: {
+        Args: {
+          p_device_label?: string
+          p_pin: string
+          p_restaurant_id: string
+          p_role?: string
+        }
+        Returns: Json
       }
     }
     Enums: {

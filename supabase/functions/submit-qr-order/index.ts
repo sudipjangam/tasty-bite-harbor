@@ -10,12 +10,13 @@ import {
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
 interface OrderItem {
   menuItemId: string;
   quantity: number;
-  price: number;
+  price?: number;
   modifiers?: string[];
   specialInstructions?: string;
 }
@@ -29,11 +30,10 @@ interface SubmitOrderRequest {
   specialInstructions?: string;
   sessionId?: string;
   items: OrderItem[];
-  totalAmount: number;
+  totalAmount?: number;
 }
 
 serve(async (req) => {
-  // Handle CORS preflight
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
   }
@@ -46,13 +46,11 @@ serve(async (req) => {
   }
 
   try {
-    // Create Supabase client
     const supabaseClient = createClient(
       Deno.env.get('SUPABASE_URL') ?? '',
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
     );
 
-    // Get request body
     const requestBody: SubmitOrderRequest = await req.json();
     const {
       restaurantId,
@@ -63,19 +61,14 @@ serve(async (req) => {
       specialInstructions,
       sessionId,
       items,
-      totalAmount,
     } = requestBody;
 
-    // Validation
     if (!restaurantId || !entityType || !entityId || !items || items.length === 0) {
       return new Response(
         JSON.stringify({
           error: 'Missing required fields: restaurantId, entityType, entityId, items',
         }),
-        {
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-          status: 400,
-        }
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 400 }
       );
     }
 
@@ -84,11 +77,18 @@ serve(async (req) => {
         JSON.stringify({
           error: 'Customer name and phone are required',
         }),
-        {
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-          status: 400,
-        }
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 400 }
       );
+    }
+
+    // Validate quantities
+    for (const item of items) {
+      if (!item.menuItemId || typeof item.quantity !== 'number' || item.quantity <= 0) {
+        return new Response(
+          JSON.stringify({ error: 'Each item must have a valid menuItemId and positive quantity' }),
+          { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 400 }
+        );
+      }
     }
 
     // Validate the QR entity exists and is active — blocks table/room ID manipulation
@@ -115,15 +115,15 @@ serve(async (req) => {
         .from('restaurant_tables')
         .select('name')
         .eq('id', entityId)
-        .single();
+        .maybeSingle();
       entityName = table?.name || 'Unknown Table';
     } else {
       const { data: room } = await supabaseClient
         .from('rooms')
-        .select('room_number')
+        .select('name')
         .eq('id', entityId)
-        .single();
-      entityName = room?.room_number || 'Unknown Room';
+        .maybeSingle();
+      entityName = room?.name || 'Unknown Room';
     }
 
     // Fetch menu item details to build order items with names and AUTHORITATIVE prices
@@ -132,7 +132,7 @@ serve(async (req) => {
       .from('menu_items')
       .select('id, name, price')
       .in('id', menuItemIds)
-      .eq('restaurant_id', restaurantId);  // Ensure items belong to this restaurant
+      .eq('restaurant_id', restaurantId);
 
     if (menuFetchError || !menuItems) {
       return new Response(
@@ -141,7 +141,6 @@ serve(async (req) => {
       );
     }
 
-    // Validate all requested items exist in this restaurant's menu
     for (const item of items) {
       const menuItem = menuItems.find((mi) => mi.id === item.menuItemId);
       if (!menuItem) {
@@ -152,11 +151,9 @@ serve(async (req) => {
       }
     }
 
-    // Helper to calculate validated modifier surcharges (exact values & deduplicated)
     const calculateModifierExtra = (basePrice: number, modifiers?: string[]) => {
       if (!modifiers || !Array.isArray(modifiers) || modifiers.length === 0) return 0;
 
-      // Deduplicate to ensure each unique modifier contributes at most once
       const uniqueModifiers = new Set(
         modifiers
           .filter((m): m is string => typeof m === 'string')
@@ -166,37 +163,34 @@ serve(async (req) => {
       let extra = 0;
       for (const mod of uniqueModifiers) {
         switch (mod) {
-          case "Portion: Full / Large":
+          case 'Portion: Full / Large':
             extra += Math.round(basePrice * 0.4);
             break;
-          case "+ Extra Cheese":
+          case '+ Extra Cheese':
             extra += 40;
             break;
-          case "+ Extra Garlic Dip":
+          case '+ Extra Garlic Dip':
             extra += 25;
             break;
-          case "+ Peri Peri Seasoning":
+          case '+ Peri Peri Seasoning':
             extra += 20;
             break;
-          case "+ Extra Butter":
+          case '+ Extra Butter':
             extra += 20;
             break;
           default:
-            // Non-billable modifiers (e.g. "Spice: Mild") or combined/unsupported strings contribute 0
             break;
         }
       }
       return extra;
     };
 
-    // Server-side total calculation using DB prices + validated modifier extras (never trust client price)
     const calculatedTotal = items.reduce((sum, item) => {
       const menuItem = menuItems.find((mi) => mi.id === item.menuItemId)!;
       const modExtra = calculateModifierExtra(menuItem.price, item.modifiers);
-      return sum + ((menuItem.price + modExtra) * item.quantity);
+      return sum + (menuItem.price + modExtra) * item.quantity;
     }, 0);
 
-    // Format items for display (matching POS format)
     const formattedItems = items.map((item) => {
       const menuItem = menuItems.find((mi) => mi.id === item.menuItemId)!;
       const modExtra = calculateModifierExtra(menuItem.price, item.modifiers);
@@ -205,7 +199,6 @@ serve(async (req) => {
       return `${item.quantity}x ${menuItem.name}${modText} @${unitPrice}`;
     });
 
-    // Keep detailed items for kitchen order
     const orderItems = items.map((item) => {
       const menuItem = menuItems.find((mi) => mi.id === item.menuItemId)!;
       const modExtra = calculateModifierExtra(menuItem.price, item.modifiers);
@@ -219,11 +212,9 @@ serve(async (req) => {
       };
     });
 
-
-    // If sessionId provided, validate and ensure customer_order_session exists without overwriting
+    // Validate and establish customer_order_session when sessionId is provided
     let validSessionId: string | null = null;
     if (sessionId) {
-      // Validate UUID format
       const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId);
       if (!isUuid) {
         return new Response(
@@ -232,7 +223,6 @@ serve(async (req) => {
         );
       }
 
-      // Check if session already exists
       const { data: existingSession, error: sessionFetchErr } = await supabaseClient
         .from('customer_order_sessions')
         .select('id, restaurant_id, entity_type, entity_id, payment_status')
@@ -248,7 +238,6 @@ serve(async (req) => {
       }
 
       if (existingSession) {
-        // Reject if session belongs to another entity or restaurant
         if (
           existingSession.restaurant_id !== restaurantId ||
           existingSession.entity_type !== entityType ||
@@ -260,7 +249,6 @@ serve(async (req) => {
           );
         }
 
-        // Reject if session is already settled
         if (
           existingSession.payment_status === 'completed' ||
           existingSession.payment_status === 'settled' ||
@@ -272,14 +260,13 @@ serve(async (req) => {
           );
         }
 
-        // Preserve existing session fields and payment status
         validSessionId = existingSession.id;
       } else {
-        // Insert-only behavior to avoid overwriting conflicting sessions
         const { error: sessionInsertErr } = await supabaseClient
           .from('customer_order_sessions')
           .insert({
             id: sessionId,
+            qr_code_id: qrRecord.id,
             restaurant_id: restaurantId,
             entity_type: entityType,
             entity_id: entityId,
@@ -289,7 +276,6 @@ serve(async (req) => {
 
         if (sessionInsertErr) {
           if (sessionInsertErr.code === '23505') {
-            // Concurrent insert: re-fetch session and apply ownership & payment checks
             const { data: concurrentSession, error: refetchErr } = await supabaseClient
               .from('customer_order_sessions')
               .select('id, restaurant_id, entity_type, entity_id, payment_status')
@@ -331,7 +317,6 @@ serve(async (req) => {
             validSessionId = concurrentSession.id;
           } else {
             console.error('Failed to create customer order session:', sessionInsertErr);
-            // Stop submission so order is not created with an unestablished session ID
             return new Response(
               JSON.stringify({
                 error: 'Failed to establish order session',
@@ -346,81 +331,74 @@ serve(async (req) => {
       }
     }
 
-    // Create order in orders table
+    // Globally enforce staff approval for ALL restaurants:
+    // Insert order in pending_approval state and do NOT insert kitchen_orders yet.
     const { data: order, error: orderError } = await supabaseClient
       .from('orders')
       .insert({
         restaurant_id: restaurantId,
         customer_name: customerName,
         customer_phone: customerPhone,
-        items: formattedItems, // Use formatted strings like POS orders
-        total: calculatedTotal,  // Server-recalculated total — never trust client
-        status: 'pending',
+        items: formattedItems,
+        kitchen_items: orderItems,
+        total: calculatedTotal,
+        status: 'pending_approval',
+        kitchen_status: 'pending_approval',
         source: 'qr',
         order_type: entityType === 'table' ? 'dine-in' : 'room_service',
-        payment_status: 'pending', // Payment to be completed
+        payment_status: 'pending',
         is_qr_order: true,
-        // Add entity tracking
+        delivery_notes: specialInstructions || null,
         table_id: entityType === 'table' ? entityId : null,
         room_id: entityType === 'room' ? entityId : null,
-        entity_name: entityName, // Table number or room number for display
+        entity_name: entityName,
         qr_session_id: validSessionId || null,
       })
       .select()
       .single();
 
-    if (orderError) {
+    if (orderError || !order) {
       console.error('Error creating order:', orderError);
       return new Response(
         JSON.stringify({
           error: 'Failed to create order',
-          details: orderError.message,
+          details: orderError?.message,
         }),
-        {
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-          status: 500,
-        }
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 500 }
       );
     }
 
-    // Create kitchen order entry
-    const { error: kitchenOrderError } = await supabaseClient
-      .from('kitchen_orders')
-      .insert({
-        order_id: order.id,
-        restaurant_id: restaurantId,
-        table_number: entityName, // Use entity name directly (e.g., D1, S2, Room 101)
-        customer_name: customerName,
-        customer_phone: customerPhone,
-        server_name: 'QR Order', // Mark as QR order
-        items: orderItems.map(item => {
-          const notes = [...(item.modifiers || [])];
-          if (item.specialInstructions) {
-            notes.push(`Note: ${item.specialInstructions}`);
-          }
-          return {
-            name: item.name,
-            quantity: item.quantity,
-            price: item.price,
-            notes,
-          };
-        }),
-        status: 'new',
-        source: 'qr', // Column is 'source' not 'order_source'
-        order_type: entityType === 'table' ? 'dine_in' : 'room_service',
-      });
+    // Notify active restaurant staff via staff_notifications (type = 'qr_order_approval')
+    const totalItemCount = items.reduce((sum, item) => sum + item.quantity, 0);
+    try {
+      const { data: activeStaff } = await supabaseClient
+        .from('staff')
+        .select('id, status')
+        .eq('restaurant_id', restaurantId)
+        .or('status.eq.active,status.is.null');
 
-    if (kitchenOrderError) {
-      console.error('Error creating kitchen order:', kitchenOrderError);
-      // Don't fail the entire request, just log
-    }
+      if (activeStaff && activeStaff.length > 0) {
+        const notifications = activeStaff.map((s) => ({
+          restaurant_id: restaurantId,
+          staff_id: s.id,
+          title: `New QR Order (${entityName})`,
+          message: `${customerName} placed ${totalItemCount} item(s) for ₹${calculatedTotal.toFixed(2)} — awaiting staff approval.`,
+          type: 'qr_order_approval',
+          reference_type: 'order',
+          reference_id: order.id,
+          is_read: false,
+        }));
 
-    // Update table/room status
-    if (entityType === 'table') {
-      await supabaseClient
-        .from('restaurant_tables')
-        .update({ status: 'occupied' })
-        .eq('id', entityId);
+        const { error: notifErr } = await supabaseClient
+          .from('staff_notifications')
+          .insert(notifications);
+
+        if (notifErr) {
+          console.error('Error inserting staff_notifications:', notifErr);
+        }
+      }
+    } catch (notifCatchErr) {
+      console.error('Exception sending staff_notifications:', notifCatchErr);
     }
 
     // Fetch payment settings for UPI details
@@ -431,15 +409,13 @@ serve(async (req) => {
       .eq('is_active', true)
       .maybeSingle();
 
-    // Generate UPI payment link if UPI is configured
     let upiPaymentLink = null;
     if (paymentSettings?.upi_id) {
       const upiId = paymentSettings.upi_id;
       const businessName = paymentSettings.upi_name || 'Restaurant';
-      const amount = totalAmount.toFixed(2);
+      const amount = calculatedTotal.toFixed(2);
       const orderRef = order.id.substring(0, 8).toUpperCase();
-      
-      // UPI deep link format: upi://pay?pa=UPI_ID&pn=NAME&am=AMOUNT&cu=INR&tn=NOTE
+
       upiPaymentLink = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(businessName)}&am=${amount}&cu=INR&tn=Order%20${orderRef}`;
     }
 
@@ -452,65 +428,64 @@ serve(async (req) => {
         .single();
 
       const restaurantNameStr = restaurant?.name || 'Our Restaurant';
-      const totalItemCount = items.reduce((sum, item) => sum + item.quantity, 0);
-      const displayTotal = calculatedTotal;  // Use server-calculated total in notifications
 
       const whatsappPayload = {
         action: 'send_template',
         templateName: 'qr_order_created',
         recipientType: 'customer',
-        customerPhone: customerPhone,
-        restaurantId: restaurantId,
+        customerPhone,
+        restaurantId,
         orderId: order.id,
         templateParams: [
-          customerName, // {{1}} Customer Name
-          restaurantNameStr, // {{2}} Restaurant Name
-          order.id.substring(0, 8).toUpperCase(), // {{3}} Order Number
-          totalItemCount.toString(), // {{4}} Item count
-          `₹${displayTotal.toFixed(2)}` // {{5}} Total Amount
+          customerName,
+          restaurantNameStr,
+          order.id.substring(0, 8).toUpperCase(),
+          totalItemCount.toString(),
+          `₹${calculatedTotal.toFixed(2)}`,
         ],
-        buttonValues: [order.id] // Dynamic URL button for tracking
+        buttonValues: [order.id],
       };
 
       await supabaseClient.functions.invoke('send-whatsapp-unified', {
-        body: whatsappPayload
+        body: whatsappPayload,
       });
     } catch (waError) {
       console.error('Error sending WhatsApp notification:', waError);
-      // Don't fail the order creation if WA fails
     }
+
+    const orderNumber = order.id.substring(0, 8).toUpperCase();
 
     return new Response(
       JSON.stringify({
         success: true,
         orderId: order.id,
-        orderNumber: order.id.substring(0, 8).toUpperCase(),
+        order_id: order.id,
+        orderNumber,
+        order_number: orderNumber,
+        status: order.status,
+        kitchen_status: order.kitchen_status,
         sessionId: validSessionId || undefined,
-        message: 'Order placed successfully!',
+        message: 'Order submitted and awaiting staff approval.',
         payment: {
           required: true,
           method: paymentSettings?.upi_id ? 'upi' : 'pending',
-          upi: paymentSettings ? {
-            id: paymentSettings.upi_id,
-            name: paymentSettings.upi_name,
-            paymentLink: upiPaymentLink,
-            amount: calculatedTotal,  // Server-calculated amount for payment
-          } : null,
+          upi: paymentSettings
+            ? {
+                id: paymentSettings.upi_id,
+                name: paymentSettings.upi_name,
+                paymentLink: upiPaymentLink,
+                amount: calculatedTotal,
+              }
+            : null,
         },
       }),
-      {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        status: 201,
-      }
+      { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 201 }
     );
   } catch (error) {
     console.error('Error in submit-qr-order function:', error);
     return new Response(
       JSON.stringify({ error: 'Internal server error' }),
-      {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        status: 500,
-      }
+      { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 500 }
     );
   }
 });
