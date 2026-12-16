@@ -71,7 +71,7 @@ export const useReservations = () => {
         .order('reservation_time', { ascending: false });
 
       if (error) throw error;
-      return data as (TableReservation & { restaurant_tables: { name: string; capacity: number } })[];
+      return (data ?? []) as (TableReservation & { restaurant_tables: { name: string; capacity: number } })[];
     },
     enabled: !!restaurantId,
   });
@@ -92,7 +92,7 @@ export const useReservations = () => {
         .order('start_time', { ascending: false });
 
       if (error) throw error;
-      return data as RoomReservation[];
+      return (data ?? []) as RoomReservation[];
     },
     enabled: !!restaurantId,
   });

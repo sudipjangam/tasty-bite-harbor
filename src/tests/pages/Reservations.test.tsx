@@ -68,16 +68,16 @@ vi.mock('@/integrations/supabase/client', () => ({
       if (table === 'profiles') {
         return createChainable({ restaurant_id: 'test-restaurant-id' });
       }
-      if (table === 'reservations') {
+      if (table === 'reservations' || table === 'table_reservations') {
         return createChainable(mockReservations);
       }
-      if (table === 'tables') {
+      if (table === 'tables' || table === 'restaurant_tables') {
         return createChainable([
           { id: 't1', table_number: 'T1', capacity: 4, status: 'available' },
           { id: 't2', table_number: 'T2', capacity: 6, status: 'occupied' },
         ]);
       }
-      return createChainable(null);
+      return createChainable([]);
     }),
     auth: {
       getUser: vi.fn().mockResolvedValue({ data: { user: { id: 'test-user-id' } } }),

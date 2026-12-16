@@ -90,30 +90,35 @@ const Reservations = () => {
     deleteRoomReservation.mutateAsync(id);
   };
 
+  const safeTableReservations = reservations ?? [];
+  const safeRoomReservations = roomReservations ?? [];
+  const safeTables = tables ?? [];
+  const safeRooms = rooms ?? [];
+
   // Calculate stats
-  const todayTableReservations = reservations.filter(
+  const todayTableReservations = safeTableReservations.filter(
     r => r.reservation_date === new Date().toISOString().split('T')[0]
   );
   const seatedToday = todayTableReservations.filter(r => r.status === 'seated').length;
 
-  const todayRoomReservations = roomReservations.filter(r => {
+  const todayRoomReservations = safeRoomReservations.filter(r => {
     const startDate = new Date(r.start_time).toISOString().split('T')[0];
     return startDate === new Date().toISOString().split('T')[0];
   });
-  const checkedInToday = roomReservations.filter(r => r.status === 'checked_in').length;
+  const checkedInToday = safeRoomReservations.filter(r => r.status === 'checked_in').length;
 
   const totalTodayReservations = todayTableReservations.length + todayRoomReservations.length;
-  const upcomingTableReservations = reservations.filter(
+  const upcomingTableReservations = safeTableReservations.filter(
     r => new Date(r.reservation_date) > new Date()
   );
-  const upcomingRoomReservations = roomReservations.filter(
+  const upcomingRoomReservations = safeRoomReservations.filter(
     r => new Date(r.start_time) > new Date()
   );
   const totalUpcoming = upcomingTableReservations.length + upcomingRoomReservations.length;
 
   // Available resources
-  const availableTables = tables.filter(t => t.status === 'available').length;
-  const availableRooms = rooms.filter(r => r.status === 'available').length;
+  const availableTables = safeTables.filter(t => t.status === 'available').length;
+  const availableRooms = safeRooms.filter(r => r.status === 'available').length;
 
   if (isLoading) {
     return (

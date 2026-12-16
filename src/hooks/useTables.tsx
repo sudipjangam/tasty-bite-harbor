@@ -57,7 +57,7 @@ export const useTables = () => {
         .order('name');
 
       if (error) throw error;
-      return data as TableData[];
+      return (data ?? []) as TableData[];
     },
     enabled: !!restaurantId,
   });
