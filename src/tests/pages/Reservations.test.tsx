@@ -19,7 +19,9 @@ const mockReservations = [
     time: '12:00',
     party_size: 4,
     status: 'confirmed',
-  }),
+    reservation_date: today,
+    reservation_time: '12:00',
+  } as any),
   createMockReservation({ 
     id: '2', 
     customer_name: 'Priya Sharma', 
@@ -27,7 +29,9 @@ const mockReservations = [
     time: '13:00',
     party_size: 2,
     status: 'pending',
-  }),
+    reservation_date: today,
+    reservation_time: '13:00',
+  } as any),
   createMockReservation({ 
     id: '3', 
     customer_name: 'Amit Patel', 
@@ -35,7 +39,9 @@ const mockReservations = [
     time: '19:00',
     party_size: 6,
     status: 'confirmed',
-  }),
+    reservation_date: today,
+    reservation_time: '19:00',
+  } as any),
   createMockReservation({ 
     id: '4', 
     customer_name: 'Sneha Singh', 
@@ -43,7 +49,9 @@ const mockReservations = [
     time: '20:00',
     party_size: 4,
     status: 'seated',
-  }),
+    reservation_date: today,
+    reservation_time: '20:00',
+  } as any),
 ];
 
 // Mock Supabase client

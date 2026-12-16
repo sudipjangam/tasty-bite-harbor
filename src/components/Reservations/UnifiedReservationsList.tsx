@@ -64,18 +64,24 @@ const UnifiedReservationsList: React.FC<UnifiedReservationsListProps> = ({
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [dateFilter, setDateFilter] = useState<string>('today');
 
+  const parseDateSafe = (value?: string | null): Date | null => {
+    if (!value) return null;
+    const parsed = parseISO(value);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  };
+
   // Combine and sort reservations
   const combinedReservations = useMemo(() => {
-    const tables: UnifiedReservation[] = tableReservations.map(r => ({ ...r, type: 'table' as const }));
-    const rooms: UnifiedReservation[] = roomReservations.map(r => ({ ...r, type: 'room' as const }));
+    const tables: UnifiedReservation[] = (tableReservations ?? []).map(r => ({ ...r, type: 'table' as const }));
+    const rooms: UnifiedReservation[] = (roomReservations ?? []).map(r => ({ ...r, type: 'room' as const }));
     
     const all = [...tables, ...rooms];
     
     // Sort by date (most recent first for today, upcoming first for future)
     return all.sort((a, b) => {
-      const dateA = a.type === 'table' ? parseISO(a.reservation_date) : parseISO(a.start_time);
-      const dateB = b.type === 'table' ? parseISO(b.reservation_date) : parseISO(b.start_time);
-      return dateA.getTime() - dateB.getTime();
+      const dateA = parseDateSafe(a.type === 'table' ? a.reservation_date : a.start_time);
+      const dateB = parseDateSafe(b.type === 'table' ? b.reservation_date : b.start_time);
+      return (dateA?.getTime() ?? 0) - (dateB?.getTime() ?? 0);
     });
   }, [tableReservations, roomReservations]);
 
@@ -89,9 +95,10 @@ const UnifiedReservationsList: React.FC<UnifiedReservationsListProps> = ({
       if (statusFilter !== 'all' && r.status !== statusFilter) return false;
       
       // Date filter
-      const reservationDate = r.type === 'table' 
-        ? parseISO(r.reservation_date) 
-        : parseISO(r.start_time);
+      const reservationDate = parseDateSafe(
+        r.type === 'table' ? r.reservation_date : r.start_time
+      );
+      if (!reservationDate) return dateFilter === 'all';
       
       if (dateFilter === 'today' && !isToday(reservationDate)) return false;
       if (dateFilter === 'tomorrow' && !isTomorrow(reservationDate)) return false;
@@ -122,10 +129,12 @@ const UnifiedReservationsList: React.FC<UnifiedReservationsListProps> = ({
 
   const formatReservationTime = (reservation: UnifiedReservation) => {
     if (reservation.type === 'table') {
-      return `${format(parseISO(reservation.reservation_date), 'MMM dd')} at ${reservation.reservation_time}`;
+      const d = parseDateSafe(reservation.reservation_date);
+      return `${d ? format(d, 'MMM dd') : reservation.reservation_date || ''} at ${reservation.reservation_time || ''}`;
     } else {
-      const start = parseISO(reservation.start_time);
-      const end = parseISO(reservation.end_time);
+      const start = parseDateSafe(reservation.start_time);
+      const end = parseDateSafe(reservation.end_time);
+      if (!start || !end) return '';
       return `${format(start, 'MMM dd')} → ${format(end, 'MMM dd')}`;
     }
   };
