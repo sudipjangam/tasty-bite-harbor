@@ -10,6 +10,7 @@ android/local.properties
 # Scripts
 scripts/*
 !scripts/patch-bt-serial.js
+!scripts/sync-version.js
 
 # Dependencies
 node_modules

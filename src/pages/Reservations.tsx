@@ -95,24 +95,33 @@ const Reservations = () => {
   const safeTables = tables ?? [];
   const safeRooms = rooms ?? [];
 
+  const todayYmd = new Date().toISOString().split('T')[0];
+  const now = new Date();
+  const isValidDate = (value?: string | null) => {
+    if (!value) return false;
+    const d = new Date(value);
+    return !Number.isNaN(d.getTime());
+  };
+
   // Calculate stats
   const todayTableReservations = safeTableReservations.filter(
-    r => r.reservation_date === new Date().toISOString().split('T')[0]
+    r => r.reservation_date === todayYmd
   );
   const seatedToday = todayTableReservations.filter(r => r.status === 'seated').length;
 
   const todayRoomReservations = safeRoomReservations.filter(r => {
+    if (!isValidDate(r.start_time)) return false;
     const startDate = new Date(r.start_time).toISOString().split('T')[0];
-    return startDate === new Date().toISOString().split('T')[0];
+    return startDate === todayYmd;
   });
   const checkedInToday = safeRoomReservations.filter(r => r.status === 'checked_in').length;
 
   const totalTodayReservations = todayTableReservations.length + todayRoomReservations.length;
   const upcomingTableReservations = safeTableReservations.filter(
-    r => new Date(r.reservation_date) > new Date()
+    r => isValidDate(r.reservation_date) && new Date(r.reservation_date) > now
   );
   const upcomingRoomReservations = safeRoomReservations.filter(
-    r => new Date(r.start_time) > new Date()
+    r => isValidDate(r.start_time) && new Date(r.start_time) > now
   );
   const totalUpcoming = upcomingTableReservations.length + upcomingRoomReservations.length;
 

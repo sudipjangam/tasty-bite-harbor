@@ -1,13 +1,18 @@
 
 import { createClient } from '@supabase/supabase-js';
 
+const ORACLE_ANON_KEY =
+  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzk2NTI5MzY1LCJleHAiOjE5NTQyMDkzNjV9.-pmTYdgR04r31iQ9VSdYP4y02EObGTDi7XAEdJkx-Ew';
 const rawSupabaseUrl =
   import.meta.env.VITE_SUPABASE_URL ||
   'https://api.swadeshisolutions.co.in';
-const supabaseAnonKey =
+const rawEnvAnonKey =
   import.meta.env.VITE_SUPABASE_ANON_KEY ||
-  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzk2NTI5MzY1LCJleHAiOjE5NTQyMDkzNjV9.-pmTYdgR04r31iQ9VSdYP4y02EObGTDi7XAEdJkx-Ew';
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+// Avoid 401s if hosting dashboard env vars still inject the retired Cloud project's anon key.
+const isRetiredCloudKey = rawEnvAnonKey?.includes('ImNsbXNvZXRrdG12aGF6Y3RsYW5z');
+const supabaseAnonKey =
+  rawEnvAnonKey && !isRetiredCloudKey ? rawEnvAnonKey : ORACLE_ANON_KEY;
 
 if (!rawSupabaseUrl || !supabaseAnonKey) {
   throw new Error(
