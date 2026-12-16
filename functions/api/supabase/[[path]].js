@@ -5,7 +5,7 @@ export async function onRequest(context) {
   const path = params.path ? params.path.join('/') : '';
   
   // The target Supabase project URL
-  const supabaseUrl = 'https://clmsoetktmvhazctlans.supabase.co';
+  const supabaseUrl = 'https://api.swadeshisolutions.co.in';
   
   // Construct the new URL
   const originalUrl = new URL(request.url);

@@ -27,12 +27,14 @@ import { format } from 'date-fns';
 
 interface ReservationsListProps {
   reservations: (TableReservation & { restaurant_tables: { name: string; capacity: number } })[];
+  isLoading?: boolean;
   onUpdateStatus: (id: string, status: TableReservation['status']) => void;
   onDelete: (id: string) => void;
 }
 
 const ReservationsList: React.FC<ReservationsListProps> = ({
   reservations,
+  isLoading,
   onUpdateStatus,
   onDelete,
 }) => {
@@ -66,6 +68,14 @@ const ReservationsList: React.FC<ReservationsListProps> = ({
     
     return matchesStatus && matchesDate;
   });
+
+  if (isLoading) {
+    return (
+      <div className="py-8 text-center text-muted-foreground">
+        Loading reservations...
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">

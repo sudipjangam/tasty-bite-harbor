@@ -53,6 +53,7 @@ interface ActiveOrder {
   items: LocalOrderItem[];
   created_at: string;
   updated_at?: string;
+  server_name?: string;
   discount_amount?: number;
   discount_percentage?: number;
   discount_unavailable?: boolean;

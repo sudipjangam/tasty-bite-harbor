@@ -11,6 +11,7 @@ import {
   getLocalOrder,
   getLocalOrdersByRestaurant,
   commitLocalOrderAndWritesAtomic,
+  withLocalOrderLock,
   QueuedWrite,
   LOCAL_ORDERS_EVENT,
   OfflineQsrOrder,

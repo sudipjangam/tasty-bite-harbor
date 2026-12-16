@@ -3,11 +3,11 @@ import { createClient } from '@supabase/supabase-js';
 
 const rawSupabaseUrl =
   import.meta.env.VITE_SUPABASE_URL ||
-  'https://clmsoetktmvhazctlans.supabase.co';
+  'https://api.swadeshisolutions.co.in';
 const supabaseAnonKey =
   import.meta.env.VITE_SUPABASE_ANON_KEY ||
   import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNsbXNvZXRrdG12aGF6Y3RsYW5zIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Mzg1MTE5NTIsImV4cCI6MjA1NDA4Nzk1Mn0.4j8CLdQn9By5XawbdC4LlWhFumIQT6gqCl2lZnQwQWk';
+  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzk2NTI5MzY1LCJleHAiOjE5NTQyMDkzNjV9.-pmTYdgR04r31iQ9VSdYP4y02EObGTDi7XAEdJkx-Ew';
 
 if (!rawSupabaseUrl || !supabaseAnonKey) {
   throw new Error(
@@ -32,17 +32,20 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   },
 });
 
-// Direct Supabase URL for OAuth flows.
-// Google OAuth requires the browser to redirect through Supabase's actual domain
-// for the callback (Google → supabase.co/auth/v1/callback → your app).
-// This step cannot be proxied, so we use the direct URL for OAuth initiation.
-export const SUPABASE_DIRECT_URL = 'https://clmsoetktmvhazctlans.supabase.co';
+// Direct Supabase URL aligned with the configured endpoint (used for direct Storage/WebSocket URLs).
+// Preserves direct VITE_SUPABASE_URL overrides and falls back when a relative proxy (/api/supabase) is active.
+const rawDirectUrl =
+  import.meta.env.VITE_SUPABASE_DIRECT_URL ||
+  (rawSupabaseUrl.startsWith('http') && !rawSupabaseUrl.includes('/api/supabase')
+    ? rawSupabaseUrl
+    : 'https://api.swadeshisolutions.co.in');
+export const SUPABASE_DIRECT_URL = rawDirectUrl.replace(/\/+$/, '');
 
 // When using a proxy URL, override the realtime endpoint to connect directly to Supabase.
 // Derived from SUPABASE_DIRECT_URL to avoid duplicate hardcoding.
 if (!rawSupabaseUrl.startsWith('http')) {
   // @ts-ignore - accessing internal realtime client to set correct WSS endpoint
-  supabase.realtime.endPoint = `${SUPABASE_DIRECT_URL.replace('https://', 'wss://')}/realtime/v1/websocket`;
+  supabase.realtime.endPoint = `${SUPABASE_DIRECT_URL.replace(/^http/, 'ws')}/realtime/v1/websocket`;
 }
 
 // Re-export types from their proper locations for backwards compatibility

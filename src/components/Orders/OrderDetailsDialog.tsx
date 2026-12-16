@@ -9,7 +9,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { formatDistanceToNow, format } from "date-fns";
-import { Printer, Edit, DollarSign, Check, Percent, X } from "lucide-react";
+import { Printer, Edit, DollarSign, Check, Percent, X, Clock } from "lucide-react";
 import { sanitizeOrderItemDisplay, formatItemsSummary } from "@/lib/order-utils";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
@@ -167,12 +167,21 @@ const OrderDetailsDialog = ({
           .maybeSingle();
 
         return {
-          ...data,
+          discount_amount: data?.discount_amount ?? null,
+          discount_percentage: data?.discount_percentage ?? null,
+          payment_method: data?.payment_method ?? null,
+          payment_status: data?.payment_status ?? null,
+          order_id: kitchenOrder.order_id,
           customer_name: data?.customer_name || kitchenOrder.customer_name,
           customer_phone: data?.customer_phone || kitchenOrder.customer_phone,
         };
       }
       return {
+        discount_amount: null,
+        discount_percentage: null,
+        payment_method: null,
+        payment_status: null,
+        order_id: null,
         customer_name: kitchenOrder?.customer_name,
         customer_phone: kitchenOrder?.customer_phone,
       };

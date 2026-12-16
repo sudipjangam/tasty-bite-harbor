@@ -641,9 +641,7 @@ export const QSRPosMain: React.FC = () => {
             const cachedActive = activeOrders.find(
               (o) =>
                 o.id === table.activeOrderId &&
-                o.status !== "deleted" &&
-                o.status !== "completed" &&
-                o.status !== "cancelled",
+                o.status !== "completed",
             );
             if (cachedActive) {
               restoreRecalledOrder(

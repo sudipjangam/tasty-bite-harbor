@@ -414,6 +414,7 @@ const mobilePrimaryItems = [
 const FranchiseMobileNav: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
+  const { pendingApprovalsCount } = useFranchise();
   const [showMore, setShowMore] = useState(false);
 
   const isActive = (href: string) => {

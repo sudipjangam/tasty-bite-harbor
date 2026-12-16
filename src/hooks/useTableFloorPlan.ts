@@ -8,6 +8,8 @@ import {
   FloorSection,
   TableOccupancyStatus,
   TableShape,
+  TableActiveOrder,
+  SplitCheck,
   ArchitecturalElement,
   ArchitecturalElementType,
 } from "@/types/tableFloorPlan";
@@ -126,12 +128,17 @@ export function useTableFloorPlan() {
   );
 
   const addArchitecturalElement = useCallback(
-    (elem: Omit<ArchitecturalElement, "id" | "restaurant_id">) => {
+    (
+      elem: Omit<ArchitecturalElement, "id" | "restaurant_id" | "section" | "x_pos" | "y_pos"> &
+        Partial<Pick<ArchitecturalElement, "section" | "x_pos" | "y_pos">>,
+    ) => {
       const newElem: ArchitecturalElement = {
+        x_pos: 100,
+        y_pos: 100,
         ...elem,
         id: `arch-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
         restaurant_id: restaurantId || "",
-        section: activeSection === "All" ? "Main Dining" : activeSection,
+        section: elem.section || (activeSection === "All" ? "Main Dining" : activeSection),
       };
       saveArchitecturalElements([...architecturalElements, newElem]);
       toast({

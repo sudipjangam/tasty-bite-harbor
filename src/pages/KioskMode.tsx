@@ -114,6 +114,7 @@ export const KioskMode: React.FC = () => {
   const categories = useMemo(() => {
     const counts = menuItems.reduce((acc, item) => {
       acc[item.category] = (acc[item.category] || 0) + 1;
+      return acc;
     }, {} as Record<string, number>);
 
     const cats = Array.from(new Set(menuItems.map((m) => m.category)));

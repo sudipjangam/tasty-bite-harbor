@@ -249,8 +249,10 @@ const Tables: React.FC = () => {
             <ReservationsList
               reservations={reservations as any}
               isLoading={reservationsLoading}
-              onUpdateStatus={updateReservationStatus}
-              onDelete={deleteReservation}
+              onUpdateStatus={(id, status) =>
+                updateReservationStatus.mutate({ id, status })
+              }
+              onDelete={(id) => deleteReservation.mutate(id)}
             />
           </TabsContent>
 
@@ -345,7 +347,12 @@ const Tables: React.FC = () => {
             setSelectedTableForReservation(null);
           }}
           onSubmit={async (data) => {
-            await createReservation({ ...data, type: "table" });
+            await createReservation.mutateAsync({
+              ...data,
+              customer_phone: data.customer_phone ?? "",
+              customer_email: data.customer_email ?? "",
+              special_requests: data.special_requests ?? "",
+            });
             setIsReservationDialogOpen(false);
           }}
           tables={allTables.map((t) => ({ id: t.id, name: t.name, capacity: t.capacity }))}

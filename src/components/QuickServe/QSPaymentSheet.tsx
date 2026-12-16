@@ -1636,15 +1636,6 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
 
         if (kitchenError) throw kitchenError;
         kitchenOrder = createdKitchenOrder;
-        if (kitchenOrder?.id) {
-          pendingSplitLinkRef.current = {
-            fingerprint: splitFingerprint,
-            orderId: "",
-            kitchenOrderId: kitchenOrder.id,
-            orderNumber: nextOrderNumber,
-            splitPayments: splitPaymentsData,
-          };
-        }
 
         // 2. Create order record with token and completion tracking
         const { data: createdOrder, error: orderError } = await supabase

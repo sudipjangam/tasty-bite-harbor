@@ -91,7 +91,7 @@ export const useMarketingData = (dateRange: DateRange = '30d') => {
       const { data, error } = await supabase
         .from('promotion_campaigns')
         // Egress fix: select only columns displayed/used in campaign UI
-        .select('id, name, description, discount_percentage, discount_amount, promotion_code, start_date, end_date, is_active, created_at')
+        .select('id, name, description, status, discount_percentage, discount_amount, promotion_code, start_date, end_date, is_active, created_at')
         .eq('restaurant_id', restaurantId)
         .order('created_at', { ascending: false });
       if (error) throw error;

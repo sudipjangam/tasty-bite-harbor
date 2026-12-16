@@ -414,7 +414,7 @@ export const usePastOrders = (options: UsePastOrdersOptions = {}) => {
   // Get order by ID for printing (M-12: avoid stale synced local mirror when online)
   const getOrderById = async (orderId: string): Promise<PastOrder | null> => {
     const local = await getLocalOrder(orderId);
-    if (local && local.restaurantId === restaurantId) {
+    if (local && local.restaurant_id === restaurantId) {
       if (local.status === "deleted") return null;
       if (local.status === "completed" && local.synced !== true) {
         return mapLocalToPastOrder(local);
@@ -426,7 +426,7 @@ export const usePastOrders = (options: UsePastOrdersOptions = {}) => {
       if (fromList) return fromList;
       if (
         local &&
-        local.restaurantId === restaurantId &&
+        local.restaurant_id === restaurantId &&
         local.status === "completed"
       ) {
         return mapLocalToPastOrder(local);

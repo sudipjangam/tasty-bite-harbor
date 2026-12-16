@@ -4,7 +4,7 @@
   "path": "/functions/v1/mcp",
   "auth": {
     "type": "oauth",
-    "issuer": "https://clmsoetktmvhazctlans.supabase.co/auth/v1",
+    "issuer": "https://api.swadeshisolutions.co.in/auth/v1",
     "accepted_audiences": [
       "authenticated"
     ]

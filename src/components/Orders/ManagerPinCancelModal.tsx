@@ -311,7 +311,7 @@ export const ManagerPinCancelModal: React.FC<ManagerPinCancelModalProps> = ({
       await logBillCancellationAndNotify({
         restaurantId,
         restaurantName,
-        orderId: cancelResult?.clearOrderIdInLog ? null : target.orderId,
+        orderId: cancelResult && cancelResult.clearOrderIdInLog ? null : target.orderId,
         kitchenOrderId: target.kitchenOrderId,
         billNumber: resolvedBillLabel,
         customerName: target.customerName,

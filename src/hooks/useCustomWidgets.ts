@@ -9,6 +9,7 @@ import { CustomWidget, CustomWidgetQuota } from "@/types/customWidgets";
 export const useCustomWidgets = () => {
   const { restaurantId } = useRestaurantId();
   const { user } = useAuth();
+  const { toast } = useToast();
   const queryClient = useQueryClient();
   const { isLocked, loading: gateLoading, showUpgradeToast } = useFeatureGate("dashboard.ai_studio");
 

@@ -36,7 +36,6 @@ import { AppUpdateChecker } from "@/components/AppUpdateChecker";
 import {
   markBackgrounded,
   shouldLockOnResume,
-  isBiometricEnabled,
 } from "@/hooks/useBiometricAuth";
 
 // BUG-18 fix: defer isNativeApp() call — will be checked at render time, not import time

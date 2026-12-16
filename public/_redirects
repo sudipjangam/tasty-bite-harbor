@@ -1,6 +1,6 @@
 # Cloudflare Pages - SPA routing + Supabase proxy
 # Supabase proxy (bypass ISP blocks like Jio)
-/api/supabase/*  https://clmsoetktmvhazctlans.supabase.co/:splat  200
+/api/supabase/*  https://api.swadeshisolutions.co.in/:splat  200
 
 # SPA fallback - serve index.html for all client-side routes
 /*  /index.html  200

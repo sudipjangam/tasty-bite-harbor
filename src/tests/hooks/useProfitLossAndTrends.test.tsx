@@ -69,42 +69,36 @@ vi.mock("@/integrations/supabase/client", () => ({
             if (state.orFilter?.includes("order_type.is.null")) {
               return resolve({ data: dataset.chargeableOrders, error: null });
             }
-            const currentMonthPrefix = format(startOfMonth(new Date()), "yyyy-MM");
+            const currentMonthStart = startOfMonth(new Date());
+            const prevMonthStart = startOfMonth(subDays(currentMonthStart, 1));
+            const currentStartISO = currentMonthStart.toISOString();
+            const prevStartISO = prevMonthStart.toISOString();
             const gteDate = state.gte.created_at || "";
-            const prevMonthStart = startOfMonth(
-              subDays(startOfMonth(new Date()), 1),
-            );
-            const prevMonthPrefix = format(prevMonthStart, "yyyy-MM");
-            if (gteDate.startsWith(currentMonthPrefix)) {
+            if (gteDate === currentStartISO) {
               return resolve({ data: dataset.currentMonthOrders, error: null });
             }
-            if (gteDate.startsWith(prevMonthPrefix)) {
+            if (gteDate === prevStartISO) {
               return resolve({ data: dataset.previousMonthOrders, error: null });
             }
-            // Fallback for UTC shift around month start
-            const currentStartISO = startOfMonth(new Date()).toISOString();
+            const currentMonthPrefix = format(currentMonthStart, "yyyy-MM");
             return resolve({
-              data:
-                gteDate === currentStartISO
-                  ? dataset.currentMonthOrders
-                  : dataset.previousMonthOrders,
+              data: gteDate.startsWith(currentMonthPrefix)
+                ? dataset.currentMonthOrders
+                : dataset.previousMonthOrders,
               error: null,
             });
           }
 
           if (table === "expenses") {
-            if (!state.gte.expense_date) {
-              return resolve({ data: dataset.currentExpenses, error: null });
-            }
-            const currentMonthYMD = format(
-              startOfMonth(new Date()),
-              "yyyy-MM-dd",
+            const prevMonthStart = startOfMonth(
+              subDays(startOfMonth(new Date()), 1),
             );
+            const prevMonthYMD = format(prevMonthStart, "yyyy-MM-dd");
             return resolve({
               data:
-                state.gte.expense_date === currentMonthYMD
-                  ? dataset.currentExpenses
-                  : dataset.previousExpenses,
+                state.gte.expense_date === prevMonthYMD
+                  ? dataset.previousExpenses
+                  : dataset.currentExpenses,
               error: null,
             });
           }

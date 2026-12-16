@@ -79,7 +79,7 @@ export const SubscriberInvoiceModal: React.FC<SubscriberInvoiceModalProps> = ({
   const open = isControlled ? isOpen : internalOpen;
   const setOpen = isControlled ? (onOpenChange || (() => {})) : setInternalOpen;
 
-  const [paymentStatus, setPaymentStatus] = useState<'PAID' | 'DUE'>(initialPayment.status || 'PAID');
+  const [paymentStatus, setPaymentStatus] = useState<'PAID' | 'DUE' | 'PARTIALLY_PAID'>(initialPayment.status || 'PAID');
   const [includeGst, setIncludeGst] = useState<boolean>(false); // Skipped by default as business has no GST number yet
   const [discountType, setDiscountType] = useState<'percentage' | 'fixed'>(
     initialPayment.discount_type || 'percentage'

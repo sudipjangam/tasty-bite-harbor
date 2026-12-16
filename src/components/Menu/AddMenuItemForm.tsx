@@ -32,7 +32,7 @@ interface MenuItemTranslations {
 interface MenuItem {
   id: string;
   name: string;
-  description: string;
+  description?: string;
   category: string;
   price: number;
   image_url: string;
