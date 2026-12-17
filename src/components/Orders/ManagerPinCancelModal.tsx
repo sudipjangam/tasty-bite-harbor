@@ -347,21 +347,21 @@ export const ManagerPinCancelModal: React.FC<ManagerPinCancelModalProps> = ({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md rounded-2xl">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-red-600 dark:text-red-400">
-            <ShieldAlert className="h-5 w-5" />
-            Manager Authorization Required
+      <DialogContent className="w-[calc(100vw-1.5rem)] max-w-md rounded-2xl overflow-x-hidden [&>*]:min-w-0">
+        <DialogHeader className="text-left">
+          <DialogTitle className="flex items-center gap-2 pr-8 text-base sm:text-lg text-red-600 dark:text-red-400">
+            <ShieldAlert className="h-5 w-5 shrink-0" />
+            <span>Manager Authorization Required</span>
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="text-left">
             Bill cancellations are audited and reported to the owner in real time.
           </DialogDescription>
         </DialogHeader>
 
         {/* Bill Summary */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-3 space-y-1.5 text-sm">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+        <div className="min-w-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-3 space-y-1.5 text-sm">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <span className="font-semibold text-slate-900 dark:text-slate-100 truncate min-w-0">
               {target.tableName &&
               target.billNumber &&
               !target.billNumber.toLowerCase().includes(target.tableName.toLowerCase())
@@ -374,12 +374,12 @@ export const ManagerPinCancelModal: React.FC<ManagerPinCancelModalProps> = ({
             </span>
           </div>
           {target.itemsSummary && (
-            <p className="text-xs text-slate-600 dark:text-slate-300 truncate">
+            <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 break-words">
               Items: {target.itemsSummary}
             </p>
           )}
-          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-            <span>Cashier: {staffName}</span>
+          <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+            <span className="truncate">Cashier: {staffName}</span>
             <div className="flex items-center gap-1.5">
               {target.paymentMethod && (
                 <Badge
@@ -509,12 +509,13 @@ export const ManagerPinCancelModal: React.FC<ManagerPinCancelModalProps> = ({
               </div>
             )}
 
-            <DialogFooter className="gap-2 sm:gap-0">
+            <DialogFooter className="flex-col-reverse sm:flex-row gap-2">
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => onOpenChange(false)}
                 disabled={submitting}
+                className="w-full sm:w-auto"
               >
                 Keep Bill
               </Button>
@@ -522,6 +523,7 @@ export const ManagerPinCancelModal: React.FC<ManagerPinCancelModalProps> = ({
                 type="submit"
                 variant="destructive"
                 disabled={submitting}
+                className="w-full sm:w-auto"
               >
                 {submitting && (
                   <Loader2 className="h-4 w-4 mr-2 animate-spin" />
