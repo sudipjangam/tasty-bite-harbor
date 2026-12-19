@@ -14,6 +14,7 @@ import {
   Check,
   GripVertical,
   Loader2,
+  ArrowRightLeft,
 } from "lucide-react";
 import { DragDropContext, Droppable, Draggable, DropResult } from "@hello-pangea/dnd";
 import { cn } from "@/lib/utils";
@@ -48,6 +49,7 @@ interface QSROrderPadProps {
   onClearOrder: () => void;
   onAddCustomItem: () => void;
   onChangeTable?: () => void;
+  onShiftTable?: () => void;
   isLoading?: boolean;
   itemCompletionStatus?: boolean[];
   onToggleItemCompletion?: (index: number) => void;
@@ -97,6 +99,7 @@ export const QSROrderPad: React.FC<QSROrderPadProps> = ({
   onClearOrder,
   onAddCustomItem,
   onChangeTable,
+  onShiftTable,
   isLoading = false,
   itemCompletionStatus = [],
   onToggleItemCompletion,
@@ -143,13 +146,27 @@ export const QSROrderPad: React.FC<QSROrderPadProps> = ({
             </span>
           </div>
           {mode === "dine_in" && selectedTable && (
-            <button
-              onClick={onChangeTable}
-              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-white text-sm transition-colors"
-            >
-              <span>{selectedTable.name}</span>
-              <ChevronRight className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1.5">
+              {onShiftTable && (isRecalledOrder || selectedTable.status === "occupied") && (
+                <button
+                  type="button"
+                  onClick={onShiftTable}
+                  title="Shift / Merge Table"
+                  className="flex items-center gap-1 px-2 py-1 rounded-lg bg-white/25 hover:bg-white/35 text-white text-xs font-semibold transition-colors"
+                >
+                  <ArrowRightLeft className="w-3.5 h-3.5" />
+                  <span>Shift</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onChangeTable}
+                className="flex items-center gap-1 px-2 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-white text-sm transition-colors"
+              >
+                <span>{selectedTable.name}</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
           )}
         </div>
       </div>

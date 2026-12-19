@@ -11,6 +11,7 @@ import '../../../core/network/supabase_config.dart';
 import '../../../core/offline/connectivity_service.dart';
 import '../../../core/offline/offline_sync_manager.dart';
 import '../../../core/responsive/responsive_layout.dart';
+import '../../../core/services/table_shift_service.dart';
 import '../bloc/cart_bloc.dart';
 import '../models/pos_models.dart';
 import 'cart_drawer.dart';
@@ -134,9 +135,17 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
               final st = (o['status'] ?? '').toString().toLowerCase();
               if (st == 'completed' || st == 'cancelled') return false;
               final tn = (o['table_number'] ?? '').toString().trim().toLowerCase();
-              final src = (o['source'] ?? '').toString().toLowerCase();
+              final src = (o['source'] ?? '').toString().trim().toLowerCase();
               final norm = tName.trim().toLowerCase();
-              return tn == norm || src.contains(norm);
+              final bare = norm.replaceFirst(RegExp(r'^table\s+'), '');
+              if (tn.isNotEmpty) {
+                return tn == norm || tn == 'table $bare' || tn == bare;
+              }
+              return src == 'qsr-$norm' ||
+                  src == 'qsr-table $bare' ||
+                  src == 'pos-$norm' ||
+                  src == 'pos-table $bare' ||
+                  src == 'table $bare';
             },
             orElse: () => {},
           );
@@ -581,172 +590,52 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
     );
   }
 
-  void _showTransferTableDialog(Map<String, dynamic> sourceTable) {
-    final available = _tables
-        .where(
-          (t) => t['status'] == 'available' && t['id'] != sourceTable['id'],
-        )
-        .toList();
-    if (available.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('No available tables found to transfer to.'),
-          backgroundColor: AppColors.destructive,
-        ),
-      );
-      return;
-    }
+  Future<void> _showTransferTableDialog(Map<String, dynamic> sourceTable) async {
+    final rid = AccessController().restaurantId;
+    if (rid == null || rid.isEmpty) return;
 
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(
-          'Transfer Table ${sourceTable['name']}',
-          style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 17),
-        ),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('Select destination table:'),
-              const SizedBox(height: 12),
-              ...available.map((dest) {
-                return ListTile(
-                  leading: const Icon(
-                    LucideIcons.grid,
-                    color: AppColors.available,
-                  ),
-                  title: Text(
-                    'Table ${dest['name']}',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  subtitle: Text('Capacity: ${dest['capacity'] ?? 4} guests'),
-                  onTap: () async {
-                    Navigator.pop(ctx);
-                    await _executeTableTransfer(sourceTable, dest);
-                  },
-                );
-              }),
-            ],
-          ),
-        ),
-      ),
+    final activeOrder =
+        sourceTable['activeOrder'] is Map ? sourceTable['activeOrder'] as Map : null;
+    final srcInfo = ShiftableTableInfo(
+      id: sourceTable['id']?.toString() ?? '',
+      name: sourceTable['name']?.toString() ?? '',
+      capacity: (sourceTable['capacity'] as num?)?.toInt() ?? 4,
+      status: sourceTable['status']?.toString() ?? 'occupied',
+      activeTotal: (sourceTable['total'] as num?)?.toDouble(),
+      kitchenOrderId: activeOrder?['id']?.toString(),
+      orderId: activeOrder?['order_id']?.toString(),
     );
-  }
 
-  Future<void> _executeTableTransfer(
-    Map<String, dynamic> source,
-    Map<String, dynamic> dest,
-  ) async {
-    try {
-      final sId = source['id']?.toString();
-      final dId = dest['id']?.toString();
-      final sName = source['name']?.toString() ?? '';
-      final dName = dest['name']?.toString() ?? '';
-      final rid = AccessController().restaurantId;
-      final activeOrder = source['activeOrder'] is Map ? source['activeOrder'] as Map : null;
-      final currentOrderId = activeOrder?['order_id']?.toString();
-      final currentKoId = activeOrder?['id']?.toString();
-      final nowIso = DateTime.now().toUtc().toIso8601String();
+    final allInfos = _tables.map((t) {
+      final ao = t['activeOrder'] is Map ? t['activeOrder'] as Map : null;
+      return ShiftableTableInfo(
+        id: t['id']?.toString() ?? '',
+        name: t['name']?.toString() ?? '',
+        capacity: (t['capacity'] as num?)?.toInt() ?? 4,
+        status: t['status']?.toString() ?? 'available',
+        activeTotal: (t['total'] as num?)?.toDouble(),
+        kitchenOrderId: ao?['id']?.toString(),
+        orderId: ao?['order_id']?.toString(),
+      );
+    }).toList();
 
-      var syncedOnline = false;
-      if (ConnectivityService().isOnline.value) {
-        try {
-          if (sId != null && dId != null) {
-            await SupabaseConfig.client
-                .from('restaurant_tables')
-                .update({'status': 'available', 'updated_at': nowIso})
-                .eq('id', sId);
+    final result = await TableShiftService.showShiftDialog(
+      context,
+      restaurantId: rid,
+      sourceTable: srcInfo,
+      allTables: allInfos,
+    );
 
-            await SupabaseConfig.client
-                .from('restaurant_tables')
-                .update({'status': 'occupied', 'updated_at': nowIso})
-                .eq('id', dId);
-          }
-
-          if (currentOrderId != null && currentOrderId.isNotEmpty) {
-            await SupabaseConfig.client
-                .from('orders')
-                .update({
-                  'customer_name': 'Table $dName',
-                  'table_id': dId,
-                  'updated_at': nowIso,
-                })
-                .eq('id', currentOrderId);
-          }
-
-          if (currentKoId != null && currentKoId.isNotEmpty) {
-            await SupabaseConfig.client
-                .from('kitchen_orders')
-                .update({
-                  'table_number': dName,
-                  'source': 'QSR-$dName',
-                  'updated_at': nowIso,
-                })
-                .eq('id', currentKoId);
-          } else if (rid != null && rid.isNotEmpty && sName.isNotEmpty) {
-            await SupabaseConfig.client
-                .from('kitchen_orders')
-                .update({
-                  'table_number': dName,
-                  'source': 'QSR-$dName',
-                  'updated_at': nowIso,
-                })
-                .eq('restaurant_id', rid)
-                .eq('table_number', sName)
-                .neq('status', 'completed');
-          }
-          syncedOnline = true;
-        } catch (_) {
-          ConnectivityService().reportNetworkFailure();
-        }
-      }
-
-      if (!syncedOnline && sId != null && dId != null) {
-        await OfflineSyncManager().enqueueWrite(
-          type: 'restaurant_table',
-          operation: 'update',
-          payload: {'id': sId, 'status': 'available', 'updated_at': nowIso},
-        );
-        await OfflineSyncManager().enqueueWrite(
-          type: 'restaurant_table',
-          operation: 'update',
-          payload: {'id': dId, 'status': 'occupied', 'updated_at': nowIso},
-        );
-        if (currentKoId != null && currentKoId.isNotEmpty) {
-          await OfflineSyncManager().enqueueWrite(
-            type: 'kitchen_order',
-            operation: 'update',
-            payload: {
-              'id': currentKoId,
-              'table_number': dName,
-              'source': 'QSR-$dName',
-              'updated_at': nowIso,
-            },
-          );
-        }
-      }
-
+    if (result != null && mounted) {
       _loadTablesFromDb();
-      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            syncedOnline
-                ? 'Table $sName transferred to Table $dName ✓'
-                : 'Table $sName transfer queued offline ✓',
+            result.offlineQueued
+                ? '${result.fromTableName} → ${result.toTableName} queued offline ✓'
+                : '${result.fromTableName} → ${result.toTableName} updated ✓',
           ),
           backgroundColor: AppColors.available,
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Transfer failed: $e'),
-          backgroundColor: AppColors.destructive,
         ),
       );
     }

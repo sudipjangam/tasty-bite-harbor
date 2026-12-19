@@ -1,6 +1,10 @@
 -- Function to generate owner notifications based on various table events
-CREATE OR REPLACE FUNCTION generate_owner_notification()
-RETURNS TRIGGER AS $$
+CREATE OR REPLACE FUNCTION public.generate_owner_notification()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
 DECLARE
   v_restaurant_id UUID;
   v_title TEXT;
@@ -22,40 +26,50 @@ BEGIN
   IF TG_TABLE_NAME = 'orders' THEN
     IF TG_OP = 'INSERT' THEN
       v_title := 'New Order Created';
-      v_message := 'Order ' || COALESCE('#' || NEW.order_number::text, 'for ' || NEW.customer_name, 'from ' || NEW.source, '#Unknown') || ' has been placed (Total: ₹' || NEW.total || ').';
+      v_message := 'Order ' || COALESCE('#' || NEW.order_number::text, 'for ' || NEW.customer_name, 'from ' || NEW.source, '#Unknown') || ' has been placed (Total: ₹' || COALESCE(NEW.total::text, '0') || ').';
     ELSIF TG_OP = 'UPDATE' AND NEW.status IS DISTINCT FROM OLD.status THEN
       v_title := 'Order Status Updated';
-      v_message := 'Order ' || COALESCE('#' || NEW.order_number::text, 'for ' || NEW.customer_name, 'from ' || NEW.source, '#Unknown') || ' status changed to ' || NEW.status || '.';
+      v_message := 'Order ' || COALESCE('#' || NEW.order_number::text, 'for ' || NEW.customer_name, 'from ' || NEW.source, '#Unknown') || ' status changed to ' || COALESCE(NEW.status, 'updated') || '.';
     END IF;
 
-  -- 2. PAYMENTS
+  -- 2. KITCHEN ORDERS
+  ELSIF TG_TABLE_NAME = 'kitchen_orders' THEN
+    IF TG_OP = 'INSERT' THEN
+      v_title := 'New Kitchen Order';
+      v_message := 'Kitchen received a new order for ' || COALESCE(NEW.table_number, 'Unknown Table') || '.';
+    ELSIF TG_OP = 'UPDATE' AND NEW.status IS DISTINCT FROM OLD.status THEN
+      v_title := 'Kitchen Order ' || COALESCE(NEW.status, 'Updated');
+      v_message := 'Kitchen order for ' || COALESCE(NEW.table_number, 'Unknown Table') || ' is now ' || COALESCE(NEW.status, 'updated') || '.';
+    END IF;
+
+  -- 3. PAYMENTS
   ELSIF TG_TABLE_NAME = 'payments' THEN
     IF TG_OP = 'INSERT' THEN
       v_title := 'Payment Received';
       v_message := 'Received ' || COALESCE(NEW.payment_method, 'Unknown') || ' payment of ₹' || COALESCE(NEW.amount::text, '0') || '.';
     END IF;
 
-  -- 3. MENU ITEMS
+  -- 4. MENU ITEMS
   ELSIF TG_TABLE_NAME = 'menu_items' THEN
     IF TG_OP = 'INSERT' THEN
       v_title := 'New Menu Item Added';
-      v_message := NEW.name || ' was added to the menu.';
+      v_message := COALESCE(NEW.name, 'Item') || ' was added to the menu.';
     ELSIF TG_OP = 'UPDATE' AND NEW.price IS DISTINCT FROM OLD.price THEN
       v_title := 'Menu Price Changed';
-      v_message := 'The price for ' || NEW.name || ' changed from ₹' || COALESCE(OLD.price::text, '0') || ' to ₹' || COALESCE(NEW.price::text, '0') || '.';
+      v_message := 'The price for ' || COALESCE(NEW.name, 'Item') || ' changed from ₹' || COALESCE(OLD.price::text, '0') || ' to ₹' || COALESCE(NEW.price::text, '0') || '.';
     ELSIF TG_OP = 'DELETE' THEN
       v_title := 'Menu Item Deleted';
-      v_message := OLD.name || ' was removed from the menu.';
+      v_message := COALESCE(OLD.name, 'Item') || ' was removed from the menu.';
     END IF;
 
-  -- 4. INVENTORY TRANSACTIONS
+  -- 5. INVENTORY TRANSACTIONS
   ELSIF TG_TABLE_NAME = 'inventory_transactions' THEN
     IF TG_OP = 'INSERT' AND NEW.transaction_type IN ('adjustment', 'loss', 'return') THEN
       v_title := 'Inventory Alert';
       v_message := 'A ' || NEW.transaction_type || ' of ' || COALESCE(NEW.quantity_change::text, '0') || ' was recorded.';
     END IF;
 
-  -- 5. RESERVATIONS
+  -- 6. RESERVATIONS
   ELSIF TG_TABLE_NAME = 'reservations' THEN
     IF TG_OP = 'INSERT' THEN
       v_title := 'New Reservation';
@@ -69,11 +83,10 @@ BEGIN
     VALUES (v_restaurant_id, v_title, v_message, 'system_alert');
   END IF;
 
-  -- Return appropriate record
-  IF TG_OP = 'DELETE' THEN
-    RETURN OLD;
-  END IF;
-  
-  RETURN NEW;
+  RETURN COALESCE(NEW, OLD);
+EXCEPTION
+  WHEN OTHERS THEN
+    RAISE WARNING 'Failed to generate owner notification: %', SQLERRM;
+    RETURN COALESCE(NEW, OLD);
 END;
-$$ LANGUAGE plpgsql;
+$$;

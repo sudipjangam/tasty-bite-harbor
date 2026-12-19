@@ -220,7 +220,7 @@ export const TableActionModal: React.FC<TableActionModalProps> = ({
             </Button>
           )}
 
-          {order && (
+          {(order || (table.status !== "available" && table.status !== "dirty")) && (
             <Button
               size="sm"
               variant="outline"
@@ -231,7 +231,7 @@ export const TableActionModal: React.FC<TableActionModalProps> = ({
               className="rounded-xl text-xs font-semibold text-gray-700 dark:text-gray-300"
             >
               <ArrowRightLeft className="h-3.5 w-3.5 mr-1" />
-              Transfer / Merge
+              Shift / Merge
             </Button>
           )}
 

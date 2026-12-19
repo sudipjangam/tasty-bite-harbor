@@ -224,20 +224,26 @@ export const useQSRTables = () => {
           const customerName = order.customer_name?.toLowerCase() || "";
           const tableName = table.name?.toLowerCase() || "";
 
-          // Check table_number explicitly (supporting both "Table 1" and normalized "1")
-          if (order.table_number) {
+          // Check table_number explicitly (supporting both "Table 1" and normalized "1");
+          // return immediately when table_number is set so "1" cannot substring-match "Table 10" via source.
+          if (order.table_number && order.table_number.trim()) {
             const tn = order.table_number.trim().toLowerCase();
-            if (tn === tableName || `table ${tn}` === tableName || tn === tableName.replace(/^table\s+/, "")) {
-              return true;
-            }
+            return (
+              tn === tableName ||
+              `table ${tn}` === tableName ||
+              tn === tableName.replace(/^table\s+/, "")
+            );
           }
 
-          // Check source field
+          // Check source field (exact prefix variants to prevent "Table 1" matching "Table 10")
+          const bareName = tableName.replace(/^table\s+/, "");
           const sourceMatch =
-            source.includes(`table ${tableName}`) ||
-            source.includes(`table-${tableName}`) ||
-            source === `pos-table ${tableName}` ||
-            source === `qsr-${tableName}`;
+            source === `table ${bareName}` ||
+            source === `table-${bareName}` ||
+            source === `pos-table ${bareName}` ||
+            source === `qsr-table ${bareName}` ||
+            source === `qsr-${tableName}` ||
+            source === `pos-${tableName}`;
 
           // Check customer_name field (used for dine-in orders)
           const customerNameMatch =

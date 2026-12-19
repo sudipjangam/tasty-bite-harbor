@@ -14,6 +14,9 @@ import {
   ArchitecturalElementType,
 } from "@/types/tableFloorPlan";
 import { differenceInMinutes } from "date-fns";
+import { shiftTable } from "@/utils/tableShift";
+import type { TableTransferConfirmParams } from "@/components/Tables/TableMergeTransferDialog";
+import { isAutoTableLabel } from "@/utils/tableShiftRpc";
 
 export const DEFAULT_SECTIONS: FloorSection[] = [
   { id: "main", name: "Main Dining", isDefault: true },
@@ -205,7 +208,7 @@ export function useTableFloorPlan() {
     },
   });
 
-  // 2. Fetch Active Dine-in Orders for turn-times & live cart
+  // 2. Fetch Active Dine-in Orders + Kitchen Orders for turn-times & live cart
   const { data: activeOrders = [] } = useQuery({
     queryKey: ["active-table-orders", restaurantId],
     enabled: !!restaurantId,
@@ -214,22 +217,41 @@ export function useTableFloorPlan() {
     refetchIntervalInBackground: false,
     queryFn: async () => {
       if (!restaurantId) return [];
-      const { data, error } = await supabase
-        .from("orders")
-        .select("id, order_number, customer_name, customer_phone, total, status, items, notes, created_at, updated_at, table_number, split_payments")
-        .eq("restaurant_id", restaurantId)
-        .in("status", ["pending", "preparing", "ready", "held"])
-        .order("created_at", { ascending: false });
+      const [{ data: ordersData, error: ordersErr }, { data: kitchenData, error: koErr }] =
+        await Promise.all([
+          supabase
+            .from("orders")
+            .select(
+              "id, order_number, customer_name, customer_phone, total, status, items, kitchen_items, delivery_notes, created_at, updated_at, table_id, entity_name, split_payments",
+            )
+            .eq("restaurant_id", restaurantId)
+            .in("status", ["pending", "confirmed", "preparing", "ready", "held", "pending_approval"])
+            .order("created_at", { ascending: false }),
+          supabase
+            .from("kitchen_orders")
+            .select("id, order_id, source, table_number, customer_name, status, items, created_at")
+            .eq("restaurant_id", restaurantId)
+            .in("status", ["new", "pending", "preparing", "cooking", "ready", "held"]),
+        ]);
 
-      if (error) {
-        console.warn("[useTableFloorPlan] Orders fetch error:", error);
+      if (ordersErr) {
+        console.warn("[useTableFloorPlan] Orders fetch error:", ordersErr);
         return [];
       }
-      return data || [];
+      const koList = koErr ? [] : kitchenData || [];
+      const koByOrderId = new Map<string, (typeof koList)[number]>();
+      for (const ko of koList) {
+        if (ko.order_id) koByOrderId.set(ko.order_id, ko);
+      }
+
+      return (ordersData || []).map((o) => ({
+        ...o,
+        _kitchenOrder: koByOrderId.get(o.id) || null,
+      }));
     },
   });
 
-  // 3. Realtime Subscription on restaurant_tables & orders
+  // 3. Realtime Subscription on restaurant_tables, orders & kitchen_orders
   useEffect(() => {
     if (!restaurantId) return;
 
@@ -259,6 +281,18 @@ export function useTableFloorPlan() {
           queryClient.invalidateQueries({ queryKey: ["active-table-orders", restaurantId] });
         },
       )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "kitchen_orders",
+          filter: `restaurant_id=eq.${restaurantId}`,
+        },
+        () => {
+          queryClient.invalidateQueries({ queryKey: ["active-table-orders", restaurantId] });
+        },
+      )
       .subscribe((status) => {
         if (status === "SUBSCRIBED") {
           queryClient.invalidateQueries({ queryKey: ["floor-tables", restaurantId] });
@@ -275,12 +309,25 @@ export function useTableFloorPlan() {
   const tables: FloorTable[] = useMemo(() => {
     return rawTables.map((t, idx) => {
       // Find matching active order for this table
-      const matchingOrder = activeOrders.find(
-        (o: any) =>
-          o.table_number === t.name ||
-          o.table_number === t.id ||
-          o.notes?.toLowerCase().includes(`table ${t.name.toLowerCase()}`),
-      );
+      const matchingOrder = activeOrders.find((o: any) => {
+        if (o.table_id) return o.table_id === t.id;
+        if (isAutoTableLabel(o.entity_name, t.name)) return true;
+        const ko = o._kitchenOrder;
+        if (ko) {
+          if (isAutoTableLabel(ko.table_number, t.name)) return true;
+          const src = String(ko.source || "").toLowerCase();
+          const tLow = t.name.trim().toLowerCase();
+          if (
+            src === `qsr-${tLow}` ||
+            src === `qsr-table ${tLow}` ||
+            src === `pos-${tLow}` ||
+            src === `pos-table ${tLow}`
+          ) {
+            return true;
+          }
+        }
+        return isAutoTableLabel(o.customer_name, t.name);
+      });
 
       let activeOrder: TableActiveOrder | undefined;
       let computedStatus: TableOccupancyStatus = (t.status as TableOccupancyStatus) || "available";
@@ -316,6 +363,7 @@ export function useTableFloorPlan() {
 
         activeOrder = {
           orderId: matchingOrder.id,
+          kitchenOrderId: matchingOrder._kitchenOrder?.id,
           orderNumber: matchingOrder.order_number,
           customerName: matchingOrder.customer_name || "Dine-in Guest",
           customerPhone: matchingOrder.customer_phone,
@@ -568,46 +616,60 @@ export function useTableFloorPlan() {
     },
   });
 
-  // Transfer Table Mutation (moves running order from Table A to Table B)
+  // Transfer / Merge / Swap Table Mutation (atomic across orders, kitchen_orders, QR sessions & reservations)
   const transferTableMutation = useMutation({
     mutationFn: async ({
       fromTable,
       toTable,
-    }: {
-      fromTable: FloorTable;
-      toTable: FloorTable;
-    }) => {
-      if (!fromTable.activeOrder) throw new Error("Source table has no active order");
-
-      // 1. Update order table_number
-      await supabase
-        .from("orders")
-        .update({
-          table_number: toTable.name,
-          notes: `[Transferred from Table ${fromTable.name}]`,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", fromTable.activeOrder.orderId);
-
-      // 2. Update statuses
-      await supabase
-        .from("restaurant_tables")
-        .update({ status: "available" })
-        .eq("id", fromTable.id);
-
-      await supabase
-        .from("restaurant_tables")
-        .update({ status: fromTable.status })
-        .eq("id", toTable.id);
+      mode = "shift",
+      vacatedStatus = "available",
+      reason,
+      printSlip,
+    }: TableTransferConfirmParams<FloorTable>) => {
+      if (!restaurantId) throw new Error("No restaurant ID");
+      return shiftTable({
+        restaurantId,
+        fromTableId: fromTable.id,
+        fromTableName: fromTable.name,
+        toTableId: toTable.id,
+        toTableName: toTable.name,
+        mode,
+        vacatedStatus,
+        kitchenOrderId: (fromTable.activeOrder as any)?.kitchenOrderId || null,
+        reason,
+        printSlip,
+        forceBrowserPrint: Boolean(printSlip),
+        itemsCount: fromTable.activeOrder?.items?.length,
+      });
     },
-    onSuccess: (_, vars) => {
+    onSuccess: (result, vars) => {
+      const actionLabel =
+        result.mode === "merge"
+          ? "Merged"
+          : result.mode === "swap"
+            ? "Swapped"
+            : "Shifted";
       toast({
-        title: "Table Transferred! 🔄",
-        description: `Order successfully moved from Table ${vars.fromTable.name} to Table ${vars.toTable.name}.`,
+        title: `Table ${actionLabel}!`,
+        description: result.offlineQueued
+          ? `Queued ${vars.fromTable.name} → ${vars.toTable.name} for sync.`
+          : `${vars.fromTable.name} → ${vars.toTable.name} updated across POS, KDS & QR.`,
       });
       queryClient.invalidateQueries({ queryKey: ["floor-tables", restaurantId] });
       queryClient.invalidateQueries({ queryKey: ["active-table-orders", restaurantId] });
+      queryClient.invalidateQueries({ queryKey: ["qsr-tables", restaurantId] });
+      queryClient.invalidateQueries({ queryKey: ["active-kitchen-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["active-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["qs-active-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["all-orders"] });
       setSelectedTableId(null);
+    },
+    onError: (err: any) => {
+      toast({
+        title: "Table Shift Failed",
+        description: err?.message || "Could not shift table.",
+        variant: "destructive",
+      });
     },
   });
 
@@ -710,7 +772,8 @@ export function useTableFloorPlan() {
     updateTable: updateTableMutation.mutate,
     deleteTable: deleteTableMutation.mutate,
     setTableStatus: setTableStatusMutation.mutate,
-    transferTable: transferTableMutation.mutate,
+    transferTable: transferTableMutation.mutateAsync,
+    isTransferringTable: transferTableMutation.isPending,
     fireCourse: fireCourseMutation.mutate,
     settleSplitBill: settleSplitBillMutation.mutate,
     isSettlingBill: settleSplitBillMutation.isPending,

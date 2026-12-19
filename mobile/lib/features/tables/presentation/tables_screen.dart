@@ -8,6 +8,7 @@ import '../../../core/network/supabase_config.dart';
 import '../../../core/access/access_controller.dart';
 import '../../../core/offline/connectivity_service.dart';
 import '../../../core/offline/offline_sync_manager.dart';
+import '../../../core/services/table_shift_service.dart';
 import '../models/table_model.dart';
 import 'table_status_dialog.dart';
 
@@ -450,6 +451,64 @@ class _TablesScreenState extends State<TablesScreen> {
             const SizedBox(height: 20),
 
             // Action Buttons
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () async {
+                  Navigator.pop(ctx);
+                  final rid = AccessController().restaurantId;
+                  if (rid == null || rid.isEmpty) return;
+                  final result = await TableShiftService.showShiftDialog(
+                    context,
+                    restaurantId: rid,
+                    sourceTable: ShiftableTableInfo(
+                      id: table.id,
+                      name: table.name,
+                      capacity: table.capacity,
+                      status: table.status,
+                      activeTotal: table.activeTotal,
+                      orderId: table.currentOrderId,
+                    ),
+                    allTables: _tables
+                        .map(
+                          (t) => ShiftableTableInfo(
+                            id: t.id,
+                            name: t.name,
+                            capacity: t.capacity,
+                            status: t.status,
+                            activeTotal: t.activeTotal,
+                            orderId: t.currentOrderId,
+                          ),
+                        )
+                        .toList(),
+                  );
+                  if (result != null && mounted) {
+                    _loadTables();
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          result.offlineQueued
+                              ? '${result.fromTableName} → ${result.toTableName} queued offline ✓'
+                              : '${result.fromTableName} → ${result.toTableName} updated ✓',
+                        ),
+                        backgroundColor: AppColors.available,
+                      ),
+                    );
+                  }
+                },
+                icon: const Icon(LucideIcons.arrowRightLeft, size: 16),
+                label: const Text('Shift / Merge / Swap Table'),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 13),
+                  side: const BorderSide(color: AppColors.primary),
+                  foregroundColor: AppColors.primary,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
             Row(
               children: [
                 Expanded(

@@ -20,6 +20,7 @@ export interface QueuedWrite {
     | "pos_transaction"
     | "pos_transaction_clear_pending"
     | "table_status"
+    | "table_shift"
     | "kitchen_order_delete"
     | "order_delete"
     | "deduct_inventory"

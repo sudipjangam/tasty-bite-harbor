@@ -17,6 +17,7 @@ import {
   AlertTriangle,
   CheckCircle,
   Timer,
+  ArrowRightLeft,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { QSRTable } from "@/types/qsr";
@@ -28,6 +29,7 @@ interface QSRTableGridProps {
   tables: QSRTable[];
   selectedTableId: string | null;
   onSelectTable: (table: QSRTable) => void;
+  onShiftTable?: (table: QSRTable) => void;
   isLoading?: boolean;
   onRetry?: () => void;
 }
@@ -36,6 +38,7 @@ export const QSRTableGrid: React.FC<QSRTableGridProps> = ({
   tables,
   selectedTableId,
   onSelectTable,
+  onShiftTable,
   isLoading = false,
   onRetry,
 }) => {
@@ -109,51 +112,52 @@ export const QSRTableGrid: React.FC<QSRTableGridProps> = ({
           const isDelivered = isOccupied && table.allItemsDelivered;
 
           return (
-            <button
-              key={table.id}
-              onClick={() => {
-                if (isUnknown) {
-                  setPendingUnknownTable(table);
-                } else {
-                  onSelectTable(table);
-                }
-              }}
-              style={{ animationDelay: `${idx * 30}ms` }}
-              className={cn(
-                "relative p-3 rounded-xl border-2 transition-all duration-200 touch-manipulation",
-                "flex flex-col items-center justify-center gap-1 min-h-[88px]",
-                "animate-in fade-in duration-200",
-                isSelected && "ring-2 ring-offset-2 ring-blue-500",
-                // Available - Green
-                isAvailable &&
-                  !isSelected &&
-                  "bg-gradient-to-br from-green-100 to-emerald-200 border-green-400 dark:from-green-800/50 dark:to-emerald-800/50 dark:border-green-500 hover:shadow-lg hover:shadow-green-300/60 hover:scale-[1.02]",
-                // Unknown offline occupancy - Neutral slate
-                isUnknown &&
-                  !isSelected &&
-                  "bg-gradient-to-br from-slate-100 to-gray-200 border-slate-400 dark:from-slate-800/60 dark:to-gray-800/60 dark:border-slate-600 hover:shadow-md",
-                // Occupied & Delivered - Purple (ready for payment)
-                isOccupied &&
-                  !isSelected &&
-                  isDelivered &&
-                  "bg-gradient-to-br from-purple-100 to-indigo-200 border-purple-400 dark:from-purple-800/50 dark:to-indigo-800/50 dark:border-purple-500 hover:shadow-lg hover:shadow-purple-300/60 hover:scale-[1.02]",
-                // Occupied - Orange (pending items)
-                isOccupied &&
-                  !isSelected &&
-                  !isLate &&
-                  !isDelivered &&
-                  "bg-gradient-to-br from-amber-100 to-orange-200 border-amber-400 dark:from-amber-800/50 dark:to-orange-800/50 dark:border-amber-500 hover:shadow-lg hover:shadow-amber-300/60 hover:scale-[1.02]",
-                // Occupied & Late - Red
-                isOccupied &&
-                  !isSelected &&
-                  isLate &&
-                  !isDelivered &&
-                  "bg-gradient-to-br from-red-100 to-red-200 border-red-400 dark:from-red-800/50 dark:to-red-800/50 dark:border-red-500 hover:shadow-lg hover:shadow-red-300/60 hover:scale-[1.02]",
-                // Selected - Blue
-                isSelected &&
-                  "bg-gradient-to-br from-blue-50 to-indigo-100 border-blue-400 dark:from-blue-900/30 dark:to-indigo-900/30 dark:border-blue-600 shadow-lg shadow-blue-200/50"
-              )}
-            >
+            <div key={table.id} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  if (isUnknown) {
+                    setPendingUnknownTable(table);
+                  } else {
+                    onSelectTable(table);
+                  }
+                }}
+                style={{ animationDelay: `${idx * 30}ms` }}
+                className={cn(
+                  "w-full relative p-3 rounded-xl border-2 transition-all duration-200 touch-manipulation",
+                  "flex flex-col items-center justify-center gap-1 min-h-[88px]",
+                  "animate-in fade-in duration-200",
+                  isSelected && "ring-2 ring-offset-2 ring-blue-500",
+                  // Available - Green
+                  isAvailable &&
+                    !isSelected &&
+                    "bg-gradient-to-br from-green-100 to-emerald-200 border-green-400 dark:from-green-800/50 dark:to-emerald-800/50 dark:border-green-500 hover:shadow-lg hover:shadow-green-300/60 hover:scale-[1.02]",
+                  // Unknown offline occupancy - Neutral slate
+                  isUnknown &&
+                    !isSelected &&
+                    "bg-gradient-to-br from-slate-100 to-gray-200 border-slate-400 dark:from-slate-800/60 dark:to-gray-800/60 dark:border-slate-600 hover:shadow-md",
+                  // Occupied & Delivered - Purple (ready for payment)
+                  isOccupied &&
+                    !isSelected &&
+                    isDelivered &&
+                    "bg-gradient-to-br from-purple-100 to-indigo-200 border-purple-400 dark:from-purple-800/50 dark:to-indigo-800/50 dark:border-purple-500 hover:shadow-lg hover:shadow-purple-300/60 hover:scale-[1.02]",
+                  // Occupied - Orange (pending items)
+                  isOccupied &&
+                    !isSelected &&
+                    !isLate &&
+                    !isDelivered &&
+                    "bg-gradient-to-br from-amber-100 to-orange-200 border-amber-400 dark:from-amber-800/50 dark:to-orange-800/50 dark:border-amber-500 hover:shadow-lg hover:shadow-amber-300/60 hover:scale-[1.02]",
+                  // Occupied & Late - Red
+                  isOccupied &&
+                    !isSelected &&
+                    isLate &&
+                    !isDelivered &&
+                    "bg-gradient-to-br from-red-100 to-red-200 border-red-400 dark:from-red-800/50 dark:to-red-800/50 dark:border-red-500 hover:shadow-lg hover:shadow-red-300/60 hover:scale-[1.02]",
+                  // Selected - Blue
+                  isSelected &&
+                    "bg-gradient-to-br from-blue-50 to-indigo-100 border-blue-400 dark:from-blue-900/30 dark:to-indigo-900/30 dark:border-blue-600 shadow-lg shadow-blue-200/50"
+                )}
+              >
               {/* Table Name */}
               <span
                 className={cn(
@@ -283,6 +287,22 @@ export const QSRTableGrid: React.FC<QSRTableGridProps> = ({
                   </div>
                 )}
             </button>
+            {isOccupied && onShiftTable && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onShiftTable(table);
+                }}
+                title={`Shift / Merge ${table.name}`}
+                aria-label={`Shift ${table.name}`}
+                className="absolute bottom-1.5 right-1.5 z-10 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white/90 dark:bg-gray-900/90 border border-indigo-200 dark:border-indigo-700 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-600 hover:text-white shadow-sm transition-colors"
+              >
+                <ArrowRightLeft className="w-3 h-3" />
+                <span>Shift</span>
+              </button>
+            )}
+          </div>
           );
         })}
       </div>

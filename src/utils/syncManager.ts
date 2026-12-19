@@ -25,6 +25,11 @@ import {
 } from "./offlineDB";
 import { supabase } from "@/integrations/supabase/client";
 import { KitchenOrderType, toKitchenOrderType } from "@/lib/order-utils";
+import {
+  executeOnlineTableShift,
+  type TableShiftMode,
+  type VacatedTableStatus,
+} from "./tableShiftRpc";
 
 function normalizeKitchenOrderTypeForSync(
   orderType?: string | null,
@@ -764,6 +769,44 @@ async function replayWrite(item: QueuedWrite): Promise<void> {
         "update",
       );
       break;
+
+    case "table_shift": {
+      const restaurantId =
+        typeof payload.restaurant_id === "string" ? payload.restaurant_id : "";
+      const fromTableId =
+        typeof payload.from_table_id === "string" ? payload.from_table_id : "";
+      const toTableId =
+        typeof payload.to_table_id === "string" ? payload.to_table_id : "";
+      if (!restaurantId || !fromTableId || !toTableId) break;
+
+      await executeOnlineTableShift({
+        restaurantId,
+        fromTableId,
+        fromTableName:
+          typeof payload.from_table_name === "string"
+            ? payload.from_table_name
+            : "",
+        toTableId,
+        toTableName:
+          typeof payload.to_table_name === "string" ? payload.to_table_name : "",
+        mode:
+          (typeof payload.mode === "string"
+            ? (payload.mode as TableShiftMode)
+            : "shift") || "shift",
+        vacatedStatus:
+          payload.vacated_status === "dirty"
+            ? ("dirty" as VacatedTableStatus)
+            : "available",
+        kitchenOrderId:
+          typeof payload.kitchen_order_id === "string"
+            ? payload.kitchen_order_id
+            : null,
+        reason: typeof payload.reason === "string" ? payload.reason : null,
+        staffName:
+          typeof payload.staff_name === "string" ? payload.staff_name : null,
+      });
+      break;
+    }
 
     case "kitchen_order_delete": {
       if (payload.id) {

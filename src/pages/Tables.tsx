@@ -71,6 +71,7 @@ const Tables: React.FC = () => {
     deleteTable,
     setTableStatus,
     transferTable,
+    isTransferringTable,
     fireCourse,
     settleSplitBill,
     isSettlingBill,
@@ -302,6 +303,7 @@ const Tables: React.FC = () => {
           sourceTable={actionTable}
           availableTables={allTables}
           onTransfer={transferTable}
+          isSubmitting={isTransferringTable}
         />
 
         {/* Table Add / Edit Dialog */}

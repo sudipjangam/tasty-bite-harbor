@@ -991,6 +991,110 @@ class ThermalPrinterService {
   // Fallback: print via hidden iframe (works for USB/Windows thermal printers)
   await this.printReceiptViaBrowser(data);
 }
+
+  /**
+   * Print a compact kitchen/runner slip when an active table is shifted, merged, or swapped.
+   */
+  async printTableShiftSlip(
+    data: {
+      fromTable: string;
+      toTable: string;
+      mode?: "shift" | "merge" | "swap";
+      serverName?: string;
+      reason?: string;
+      itemsCount?: number;
+    },
+    options?: { forceBrowser?: boolean },
+  ): Promise<void> {
+    const isNat = isNativeEnv();
+    const nativeConnected = isNat && nativePrinterBridge.isConnected();
+    const webConnected = !isNat && this.isConnected();
+    const verb =
+      data.mode === "merge"
+        ? "TABLE MERGE"
+        : data.mode === "swap"
+          ? "TABLE SWAP"
+          : "TABLE SHIFT";
+    const now = new Date();
+    const dateStr = now.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+    const timeStr = now.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
+
+    if (nativeConnected || webConnected) {
+      const W = getPaperWidth();
+      const SEP = "-".repeat(W) + "\n";
+      let slip = this.INIT;
+      slip += this.ALIGN_CENTER;
+      slip += this.BOLD_ON;
+      slip += `*** ${verb} ***\n`;
+      slip += this.BOLD_OFF;
+      slip += SEP;
+      slip += this.ALIGN_LEFT;
+      slip += this.BOLD_ON;
+      slip += `FROM: ${data.fromTable}\n`;
+      slip += `TO:   ${data.toTable}\n`;
+      slip += this.BOLD_OFF;
+      slip += SEP;
+      slip += `By: ${data.serverName || "Staff"}\n`;
+      slip += `${dateStr} ${timeStr}\n`;
+      if (data.itemsCount !== undefined) {
+        slip += `Active Items: ${data.itemsCount}\n`;
+      }
+      if (data.reason) {
+        slip += `Reason: ${data.reason}\n`;
+      }
+      slip += "\n";
+      slip += this.CUT_PAPER;
+      await this.writeBytes(this.prependInitBytes(this.encodeText(slip)));
+      return;
+    }
+
+    if (!options?.forceBrowser || typeof document === "undefined") return;
+
+    const size = getPaperSize();
+    const is58 = size === "58";
+    const paperMm = is58 ? 58 : 80;
+    const bodyWidthMm = is58 ? 50 : 72;
+    const escapeHtml = (v: string) =>
+      v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+    const html = `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"/><title>${verb}</title>
+<style>
+@page { size: ${paperMm}mm auto; margin: 0 !important; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: 'Courier New', monospace; width: ${bodyWidthMm}mm; margin: 0 auto; color: #000; line-height: 1.2; font-size: ${is58 ? "11px" : "12px"}; }
+.center { text-align: center; font-weight: bold; font-size: ${is58 ? "14px" : "16px"}; }
+.dash { border-top: 1px dashed #000; margin: 4px 0; }
+.big { font-weight: bold; font-size: ${is58 ? "13px" : "14px"}; }
+</style></head>
+<body>
+  <div class="center">*** ${verb} ***</div>
+  <div class="dash"></div>
+  <div class="big">FROM: ${escapeHtml(data.fromTable)}</div>
+  <div class="big">TO:   ${escapeHtml(data.toTable)}</div>
+  <div class="dash"></div>
+  <div>By: ${escapeHtml(data.serverName || "Staff")}</div>
+  <div>${dateStr} ${timeStr}</div>
+  ${data.itemsCount !== undefined ? `<div>Active Items: ${data.itemsCount}</div>` : ""}
+  ${data.reason ? `<div>Reason: ${escapeHtml(data.reason)}</div>` : ""}
+</body></html>`;
+
+    const stale = document.getElementById("_kot_shift_frame") as HTMLIFrameElement | null;
+    if (stale) stale.remove();
+    const iframe = document.createElement("iframe");
+    iframe.id = "_kot_shift_frame";
+    iframe.style.cssText = "position:fixed;top:-9999px;left:-9999px;width:58mm;height:1px;border:none;visibility:hidden;";
+    document.body.appendChild(iframe);
+    const iframeDoc = iframe.contentDocument || iframe.contentWindow?.document;
+    if (!iframeDoc) return;
+    iframeDoc.open();
+    iframeDoc.write(html);
+    iframeDoc.close();
+    await new Promise((r) => setTimeout(r, 80));
+    iframe.contentWindow?.focus();
+    iframe.contentWindow?.print();
+  }
 }
 
 export const thermalPrinterService = new ThermalPrinterService();

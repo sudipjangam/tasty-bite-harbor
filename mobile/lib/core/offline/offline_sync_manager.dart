@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../network/supabase_config.dart';
+import '../services/table_shift_service.dart';
 import 'connectivity_service.dart';
 
 /// Persistent offline mutation queue + local snapshot cache mirroring `src/utils/syncManager.ts`.
@@ -637,6 +638,34 @@ class OfflineSyncManager {
 
       case 'audit_log':
         await client.from('audit_logs').insert(clean);
+        break;
+
+      case 'cash_drawer_reconciliation':
+        await _upsertOrUpdateTable(
+          client,
+          'cash_drawer_reconciliations',
+          operation,
+          clean,
+        );
+        break;
+
+      case 'table_shift':
+        final rid = clean['restaurant_id']?.toString() ?? '';
+        final fId = clean['from_table_id']?.toString() ?? '';
+        final tId = clean['to_table_id']?.toString() ?? '';
+        if (rid.isNotEmpty && fId.isNotEmpty && tId.isNotEmpty) {
+          await TableShiftService.executeOnlineShift(
+            restaurantId: rid,
+            fromTableId: fId,
+            fromTableName: clean['from_table_name']?.toString() ?? '',
+            toTableId: tId,
+            toTableName: clean['to_table_name']?.toString() ?? '',
+            mode: clean['mode']?.toString() ?? 'shift',
+            vacatedStatus: clean['vacated_status']?.toString() ?? 'available',
+            kitchenOrderId: clean['kitchen_order_id']?.toString(),
+            reason: clean['reason']?.toString(),
+          );
+        }
         break;
     }
   }

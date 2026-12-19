@@ -27,6 +27,7 @@ export interface TableOrderItem {
 
 export interface TableActiveOrder {
   orderId: string;
+  kitchenOrderId?: string;
   orderNumber?: string;
   customerName?: string;
   customerPhone?: string;

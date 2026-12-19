@@ -31,6 +31,7 @@ export const DigitalTwin: React.FC = () => {
     deleteTable,
     setTableStatus,
     transferTable,
+    isTransferringTable,
     fireCourse,
     settleSplitBill,
     isSettlingBill,
@@ -168,6 +169,7 @@ export const DigitalTwin: React.FC = () => {
           sourceTable={actionTable}
           availableTables={allTables}
           onTransfer={transferTable}
+          isSubmitting={isTransferringTable}
         />
       </div>
     </FeatureLock>

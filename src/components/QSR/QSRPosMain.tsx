@@ -75,6 +75,11 @@ import {
   type ApprovedByRole,
 } from "@/components/Orders/ManagerPinCancelModal";
 import AdaptivePaymentDialog from "@/components/Orders/POS/AdaptivePaymentDialog";
+import {
+  TableMergeTransferDialog,
+  type TableTransferConfirmParams,
+} from "@/components/Tables/TableMergeTransferDialog";
+import { shiftTable } from "@/utils/tableShift";
 
 // Helper: only prepend "Table " if name doesn't already start with "table"
 // Handles: "Table 1" → "Table 1", "Table1" → "Table1", "D1" → "Table D1"
@@ -93,6 +98,8 @@ export const QSRPosMain: React.FC = () => {
   const [showCustomItemDialog, setShowCustomItemDialog] = useState(false);
   const [showPaymentDialog, setShowPaymentDialog] = useState(false);
   const [showMobileCart, setShowMobileCart] = useState(false);
+  const [shiftSourceTable, setShiftSourceTable] = useState<QSRTable | null>(null);
+  const [isShiftingTable, setIsShiftingTable] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [recalledKitchenOrderId, setRecalledKitchenOrderId] = useState<
     string | null
@@ -1067,6 +1074,8 @@ export const QSRPosMain: React.FC = () => {
               status: "new",
               source: `QSR-${orderSource}`,
               round_number: currentRound,
+              ...(orderMode === "dine_in" &&
+                selectedTable && { table_number: selectedTable.name }),
               started_at: null,
               completed_at: null,
               bumped_at: null,
@@ -1082,6 +1091,11 @@ export const QSRPosMain: React.FC = () => {
                 id: existingOrderId,
                 items: formattedOrderItems,
                 total: effectiveOrderTotal,
+                ...(orderMode === "dine_in" &&
+                  selectedTable && {
+                    table_id: selectedTable.id,
+                    entity_name: selectedTable.name,
+                  }),
                 ...(isNCMode && {
                   status: "nc",
                   order_type: "non-chargeable",
@@ -1200,6 +1214,11 @@ export const QSRPosMain: React.FC = () => {
                     orderMode === "nc"
                       ? "non-chargeable"
                       : orderMode.replace("_", "-"),
+                  ...(orderMode === "dine_in" &&
+                    selectedTable && {
+                      table_id: selectedTable.id,
+                      entity_name: selectedTable.name,
+                    }),
                   nc_reason: isNCMode ? ncReason : null,
                   ...(isNCMode && {
                     original_subtotal: subtotal,
@@ -1355,6 +1374,8 @@ export const QSRPosMain: React.FC = () => {
             status: "new",
             source: `QSR-${orderSource}`,
             round_number: currentRound,
+            ...(orderMode === "dine_in" &&
+              selectedTable && { table_number: selectedTable.name }),
             // Note: NOT resetting created_at - preserves original order timing
             started_at: null, // Reset preparation status
             completed_at: null,
@@ -1374,6 +1395,11 @@ export const QSRPosMain: React.FC = () => {
                 formatOrderItemString(item.quantity, item.name, item.price, item.notes)
               ),
               total: effectiveOrderTotal,
+              ...(orderMode === "dine_in" &&
+                selectedTable && {
+                  table_id: selectedTable.id,
+                  entity_name: selectedTable.name,
+                }),
               ...(isNCMode && {
                 order_type: "non-chargeable",
                 nc_reason: ncReason,
@@ -1428,6 +1454,8 @@ export const QSRPosMain: React.FC = () => {
             status: "new",
             items: finalKitchenItems,
             order_type: orderTypeMap[orderMode],
+            ...(orderMode === "dine_in" &&
+              selectedTable && { table_number: selectedTable.name }),
             ...(isNCMode && { nc_reason: ncReason }),
             customer_name: finalCustomerName, // Use actual customer name
             customer_phone: customerPhone || null, // Add phone
@@ -1458,6 +1486,11 @@ export const QSRPosMain: React.FC = () => {
               orderMode === "nc"
                 ? "non-chargeable"
                 : orderMode.replace("_", "-"),
+            ...(orderMode === "dine_in" &&
+              selectedTable && {
+                table_id: selectedTable.id,
+                entity_name: selectedTable.name,
+              }),
             nc_reason: orderMode === "nc" ? ncReason : null, // Store NC reason
             ...(isNCMode && {
               original_subtotal: subtotal,
@@ -1765,6 +1798,11 @@ export const QSRPosMain: React.FC = () => {
                     orderMode === "nc"
                       ? "non-chargeable"
                       : orderMode.replace("_", "-"),
+                  ...(orderMode === "dine_in" &&
+                    selectedTable && {
+                      table_id: selectedTable.id,
+                      entity_name: selectedTable.name,
+                    }),
                   nc_reason: orderMode === "nc" ? ncReason : null,
                   ...(isNCMode && {
                     original_subtotal: rawHoldTotal,
@@ -1791,6 +1829,8 @@ export const QSRPosMain: React.FC = () => {
                   items: kitchenItems,
                   server_name: attendantName,
                   order_type: orderMode,
+                  ...(orderMode === "dine_in" &&
+                    selectedTable && { table_number: selectedTable.name }),
                   ...(isNCMode && { nc_reason: ncReason }),
                   customer_name: finalCustomerName,
                   customer_phone: customerPhone || null,
@@ -1830,6 +1870,8 @@ export const QSRPosMain: React.FC = () => {
             items: kitchenItems,
             status: "held",
             source: `QSR-${orderSource}`,
+            ...(orderMode === "dine_in" &&
+              selectedTable && { table_number: selectedTable.name }),
             ...(isNCMode && { nc_reason: ncReason }),
           })
           .eq("id", recalledKitchenOrderId);
@@ -1851,6 +1893,11 @@ export const QSRPosMain: React.FC = () => {
               orderMode === "nc"
                 ? "non-chargeable"
                 : orderMode.replace("_", "-"),
+            ...(orderMode === "dine_in" &&
+              selectedTable && {
+                table_id: selectedTable.id,
+                entity_name: selectedTable.name,
+              }),
             nc_reason: orderMode === "nc" ? ncReason : null, // Store NC reason
             ...(isNCMode && {
               original_subtotal: rawHoldTotal,
@@ -1878,6 +1925,8 @@ export const QSRPosMain: React.FC = () => {
             server_name: attendantName,
             order_id: createdOrder?.id, // Link to orders record
             order_type: orderMode, // Save order type for recall
+            ...(orderMode === "dine_in" &&
+              selectedTable && { table_number: selectedTable.name }),
             ...(isNCMode && { nc_reason: ncReason }),
           });
 
@@ -2153,25 +2202,44 @@ export const QSRPosMain: React.FC = () => {
         if (!currentTable && currentMode === "dine_in" && effectiveKitchenOrderId) {
           try {
             const localKo = await getLocalOrder(effectiveKitchenOrderId);
-            const koSource =
-              localKo?.source ||
-              activeOrders.find((o) => o.id === effectiveKitchenOrderId)?.source ||
-              (!wasQueuedOffline && !isOfflineNow()
-                ? (
-                    await supabase
-                      .from("kitchen_orders")
-                      .select("source")
-                      .eq("id", effectiveKitchenOrderId)
-                      .maybeSingle()
-                  ).data?.source
-                : undefined);
+            if (localKo?.tableId) {
+              const byId = tables.find((t) => t.id === localKo.tableId);
+              if (byId) currentTable = byId;
+            }
+            if (!currentTable) {
+              const onlineKo =
+                !wasQueuedOffline && !isOfflineNow()
+                  ? (
+                      await supabase
+                        .from("kitchen_orders")
+                        .select("source, table_number")
+                        .eq("id", effectiveKitchenOrderId)
+                        .maybeSingle()
+                    ).data
+                  : null;
+              const koTableNum = localKo?.tableName || onlineKo?.table_number;
+              const koSource =
+                localKo?.source ||
+                activeOrders.find((o) => o.id === effectiveKitchenOrderId)?.source ||
+                onlineKo?.source;
 
-            if (koSource) {
               const sortedTables = [...tables].sort((a, b) => b.name.length - a.name.length);
-              const matched = sortedTables.find((t) =>
-                koSource.toLowerCase().includes(t.name.toLowerCase()),
-              );
-              if (matched) currentTable = matched;
+              if (koTableNum) {
+                const tn = koTableNum.trim().toLowerCase();
+                const byNum = sortedTables.find(
+                  (t) =>
+                    t.name.toLowerCase() === tn ||
+                    `table ${t.name.toLowerCase()}` === tn ||
+                    t.name.toLowerCase().replace(/^table\s+/, "") === tn.replace(/^table\s+/, ""),
+                );
+                if (byNum) currentTable = byNum;
+              }
+              if (!currentTable && koSource) {
+                const matched = sortedTables.find((t) =>
+                  koSource.toLowerCase().includes(t.name.toLowerCase()),
+                );
+                if (matched) currentTable = matched;
+              }
             }
           } catch (e) {
             console.warn("[QSR] Could not resolve table from kitchen order source:", e);
@@ -2311,6 +2379,11 @@ export const QSRPosMain: React.FC = () => {
               status: isNC ? "nc" : "completed",
               total: isNC ? 0 : orderTotal,
               order_type: isNC ? "non-chargeable" : currentMode,
+              ...(currentMode === "dine_in" &&
+                currentTable && {
+                  table_id: currentTable.id,
+                  entity_name: currentTable.name,
+                }),
               nc_reason: isNC ? effectiveNcReason : null,
               source: "pos",
               payment_status: finalPaymentStatus,
@@ -2342,6 +2415,8 @@ export const QSRPosMain: React.FC = () => {
               status: "completed",
               items: kitchenItems,
               order_type: isNC ? "nc" : currentMode,
+              ...(currentMode === "dine_in" &&
+                currentTable && { table_number: currentTable.name }),
               nc_reason: isNC ? effectiveNcReason : null,
               customer_name: paymentCustomerName,
               customer_phone: finalCustomerPhone,
@@ -2633,6 +2708,11 @@ export const QSRPosMain: React.FC = () => {
                   status: isNC ? "nc" : "completed",
                   total: isNC ? 0 : orderTotal,
                   order_type: isNC ? "non-chargeable" : currentMode.replace("_", "-"),
+                  ...(currentMode === "dine_in" &&
+                    currentTable && {
+                      table_id: currentTable.id,
+                      entity_name: currentTable.name,
+                    }),
                   nc_reason: isNC ? effectiveNcReason : null,
                   ...(isNC && {
                     original_subtotal: effectiveSubtotal,
@@ -2851,6 +2931,8 @@ export const QSRPosMain: React.FC = () => {
                   status: "completed",
                   items: kitchenItems,
                   order_type: isNC ? "nc" : currentMode,
+                  ...(currentMode === "dine_in" &&
+                    currentTable && { table_number: currentTable.name }),
                   nc_reason: isNC ? effectiveNcReason : null,
                   customer_name: paymentCustomerName,
                   server_name: attendantName,
@@ -2875,6 +2957,11 @@ export const QSRPosMain: React.FC = () => {
                   status: isNC ? "nc" : "completed",
                   total: isNC ? 0 : orderTotal,
                   order_type: isNC ? "non-chargeable" : currentMode,
+                  ...(currentMode === "dine_in" &&
+                    currentTable && {
+                      table_id: currentTable.id,
+                      entity_name: currentTable.name,
+                    }),
                   nc_reason: isNC ? effectiveNcReason : null,
                   ...(isNC && { original_subtotal: effectiveSubtotal }),
                   source: "pos",
@@ -3270,6 +3357,117 @@ export const QSRPosMain: React.FC = () => {
     toast({ title: "Refreshed", description: "Tables status updated", duration: 1500 });
   }, [refetchTables, toast]);
 
+  // Execute table shift, merge, or swap from QSR Table Grid or Order Pad
+  const handleConfirmTableShift = useCallback(
+    async ({
+      fromTable,
+      toTable,
+      mode,
+      vacatedStatus,
+      reason,
+      printSlip,
+    }: TableTransferConfirmParams<QSRTable>) => {
+      if (!restaurantId) return;
+      setIsShiftingTable(true);
+      try {
+        const result = await shiftTable({
+          restaurantId,
+          fromTableId: fromTable.id,
+          fromTableName: fromTable.name,
+          toTableId: toTable.id,
+          toTableName: toTable.name,
+          mode,
+          vacatedStatus,
+          kitchenOrderId:
+            fromTable.activeOrderId ||
+            (selectedTable?.id === fromTable.id
+              ? recalledKitchenOrderId || pendingKitchenOrderId
+              : null),
+          reason,
+          printSlip,
+          forceBrowserPrint: Boolean(printSlip),
+          staffName: attendantName,
+          itemsCount:
+            fromTable.activeOrderItems ||
+            (selectedTable?.id === fromTable.id ? orderItems.length : undefined),
+          isOffline: isOfflineNow(),
+        });
+
+        // Keep open POS workspace synchronized with the new table
+        if (selectedTable?.id === fromTable.id) {
+          if (mode === "shift") {
+            setSelectedTable({
+              ...toTable,
+              status: "occupied",
+              activeOrderId:
+                fromTable.activeOrderId ||
+                recalledKitchenOrderId ||
+                pendingKitchenOrderId ||
+                toTable.activeOrderId,
+            });
+            if (
+              customerName.trim().toLowerCase() === fromTable.name.trim().toLowerCase() ||
+              customerName.trim().toLowerCase() === tableLabel(fromTable.name).toLowerCase()
+            ) {
+              setCustomerName(tableLabel(toTable.name));
+            }
+          } else {
+            // Merge or Swap changed combined/swapped items on server — clear cart so next tap recalls clean state
+            setSelectedTable(null);
+            setOrderItems([]);
+            setRecalledKitchenOrderId(null);
+            setPendingOrderId(null);
+            setPendingKitchenOrderId(null);
+            setPaymentOrderItems([]);
+            setItemCompletionStatus([]);
+            setCustomerName("");
+            setCustomerPhone("");
+          }
+        }
+
+        refetchTables();
+        queryClient.invalidateQueries({ queryKey: ["qsr-tables"] });
+        queryClient.invalidateQueries({ queryKey: ["active-kitchen-orders"] });
+        queryClient.invalidateQueries({ queryKey: ["qs-active-orders"] });
+        queryClient.invalidateQueries({ queryKey: ["active-orders"] });
+        queryClient.invalidateQueries({ queryKey: ["all-orders"] });
+        queryClient.invalidateQueries({ queryKey: ["floor-tables"] });
+        queryClient.invalidateQueries({ queryKey: ["active-table-orders"] });
+
+        const verb =
+          mode === "merge" ? "Merged" : mode === "swap" ? "Swapped" : "Shifted";
+        toast({
+          title: result.offlineQueued
+            ? `Table ${verb} (Queued Offline) ✓`
+            : `Table ${verb} ✓`,
+          description: `${fromTable.name} → ${toTable.name} updated across POS & KDS.`,
+        });
+      } catch (err: any) {
+        toast({
+          variant: "destructive",
+          title: "Table Shift Failed",
+          description: err?.message || "Could not shift table.",
+        });
+        throw err;
+      } finally {
+        setIsShiftingTable(false);
+      }
+    },
+    [
+      restaurantId,
+      selectedTable,
+      recalledKitchenOrderId,
+      pendingKitchenOrderId,
+      attendantName,
+      orderItems.length,
+      customerName,
+      isOfflineNow,
+      refetchTables,
+      queryClient,
+      toast,
+    ],
+  );
+
   return (
     <div className="h-full flex flex-col bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-100 dark:from-gray-900 dark:via-slate-900 dark:to-indigo-950">
 
@@ -3494,6 +3692,11 @@ export const QSRPosMain: React.FC = () => {
                 setOrderItems([]);
               }
             }}
+            onShiftTable={
+              selectedTable
+                ? () => setShiftSourceTable(selectedTable)
+                : undefined
+            }
             isLoading={isLoading}
             itemCompletionStatus={itemCompletionStatus}
             onToggleItemCompletion={handleToggleItemCompletion}
@@ -3521,6 +3724,7 @@ export const QSRPosMain: React.FC = () => {
                 tables={tables}
                 selectedTableId={selectedTable?.id || null}
                 onSelectTable={handleSelectTable}
+                onShiftTable={(table) => setShiftSourceTable(table)}
                 isLoading={tablesLoading}
                 onRetry={refetchTables}
               />
@@ -3577,6 +3781,15 @@ export const QSRPosMain: React.FC = () => {
             setOrderItems([]);
           }
         }}
+        onShiftTable={
+          selectedTable
+            ? () => {
+                setShowMobileCart(false);
+                setShiftSourceTable(selectedTable);
+              }
+            : undefined
+        }
+        isRecalledOrder={!!(recalledKitchenOrderId || pendingKitchenOrderId)}
         isLoading={isLoading}
         menuItems={menuItems}
         onAddMenuItem={handleAddItem}
@@ -3692,6 +3905,15 @@ export const QSRPosMain: React.FC = () => {
           onClose={() => setShow86Modal(false)}
         />
       )}
+      {/* Table Shift / Merge / Swap Dialog */}
+      <TableMergeTransferDialog
+        isOpen={Boolean(shiftSourceTable)}
+        onClose={() => setShiftSourceTable(null)}
+        sourceTable={shiftSourceTable}
+        availableTables={tables}
+        onTransfer={handleConfirmTableShift}
+        isSubmitting={isShiftingTable}
+      />
     </div>
   );
 };
