@@ -17,16 +17,8 @@ const BUILD_TIMESTAMP = BUILD_DATE.getTime().toString();
 
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
-  // Update service worker and generate version files on build
+  // Generate version.json on production build; SW timestamp stamping runs in closeBundle on dist/sw.js
   if (mode === 'production') {
-    // Update service worker with build timestamp
-    const swPath = path.resolve(__dirname, 'public/sw.js');
-    let swContent = fs.readFileSync(swPath, 'utf-8');
-    swContent = swContent.replace('__BUILD_TIMESTAMP__', BUILD_TIMESTAMP);
-    fs.writeFileSync(swPath, swContent);
-    console.log(`[Build] Service Worker cache version: swadeshi-${BUILD_TIMESTAMP}`);
-
-    // Generate version.json for runtime version checking
     const versionInfo = {
       version: APP_VERSION,
       buildTimestamp: BUILD_TIMESTAMP,
@@ -36,8 +28,6 @@ export default defineConfig(({ mode }) => {
       path.resolve(__dirname, 'public/version.json'),
       JSON.stringify(versionInfo, null, 2)
     );
-    console.log(`[Build] App version: ${APP_VERSION}`);
-
     console.log(`[Build] App version: ${APP_VERSION} (tracked in version.json)`);
   }
 
@@ -56,14 +46,11 @@ export default defineConfig(({ mode }) => {
     },
     proxy: {
       // Proxy /api/supabase to the real Supabase URL during local development.
-      // In production, Vercel/Netlify rewrites handle this instead.
-      // This bypasses Jio and other ISP blocks on *.supabase.co domains.
+      // In production, Netlify/Cloudflare rewrites handle this instead.
       '/api/supabase': {
-        target: 'https://swadeshisolutions.co.in',
+        target: 'https://api.swadeshisolutions.co.in',
         changeOrigin: true,
-        // When proxying to Vercel, we actually DON'T want to rewrite the path 
-        // because Vercel handles the /api/supabase -> real supabase routing.
-        // We just want to forward the request as-is to the Vercel app.
+        rewrite: (reqPath: string) => reqPath.replace(/^\/api\/supabase/, ''),
         secure: true,
         configure: (proxy: any) => {
           proxy.on('error', (err: any) => {
@@ -78,6 +65,17 @@ export default defineConfig(({ mode }) => {
     mcpPlugin(),
     mode === 'development' &&
     componentTagger(),
+    mode === 'production' && {
+      name: 'stamp-dist-service-worker',
+      closeBundle() {
+        const distSwPath = path.resolve(__dirname, 'dist/sw.js');
+        if (fs.existsSync(distSwPath)) {
+          const swContent = fs.readFileSync(distSwPath, 'utf-8');
+          fs.writeFileSync(distSwPath, swContent.replace(/__BUILD_TIMESTAMP__/g, BUILD_TIMESTAMP));
+          console.log(`[Build] Stamped dist/sw.js cache version: swadeshi-${BUILD_TIMESTAMP}`);
+        }
+      },
+    },
     mode === 'production' && {
       name: 'strip-unsafe-inline-csp',
       transformIndexHtml(html: string) {

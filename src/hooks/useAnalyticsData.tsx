@@ -9,22 +9,27 @@ import { DateRange } from "react-day-picker";
 export const useAnalyticsData = (dateRange?: DateRange) => {
   const { restaurantId, isLoading: isRestaurantLoading } = useRestaurantId();
 
-  // Calculate date boundaries from dateRange or default to 30 days
-  const rangeFrom = dateRange?.from || subDays(new Date(), 30);
-  const rangeTo = dateRange?.to || new Date();
-  const dayCount = Math.ceil((rangeTo.getTime() - rangeFrom.getTime()) / (1000 * 60 * 60 * 24));
+  // Calculate date boundaries from dateRange or default to 30 days (stable day-level cache key)
+  const todayKey = format(new Date(), "yyyy-MM-dd");
+  const rangeFrom = dateRange?.from;
+  const rangeTo = dateRange?.to;
+  const resolvedFromKey = rangeFrom ? format(rangeFrom, "yyyy-MM-dd") : format(subDays(new Date(), 30), "yyyy-MM-dd");
+  const resolvedToKey = rangeTo ? format(rangeTo, "yyyy-MM-dd") : todayKey;
+  const resolvedFrom = rangeFrom || subDays(new Date(), 30);
+  const resolvedTo = rangeTo || new Date();
+  const dayCount = Math.ceil((resolvedTo.getTime() - resolvedFrom.getTime()) / (1000 * 60 * 60 * 24));
 
   const query = useQuery({
-    queryKey: ["analytics-data", restaurantId, rangeFrom.toISOString(), rangeTo.toISOString()],
+    queryKey: ["analytics-data", restaurantId, resolvedFromKey, resolvedToKey],
     queryFn: async () => {
       if (!restaurantId) {
         throw new Error("No restaurant found for user");
       }
 
-      const startISO = rangeFrom.toISOString();
-      const endISO = rangeTo.toISOString();
-      const startDate = format(rangeFrom, "yyyy-MM-dd");
-      const endDate = format(rangeTo, "yyyy-MM-dd");
+      const startISO = resolvedFrom.toISOString();
+      const endISO = resolvedTo.toISOString();
+      const startDate = resolvedFromKey;
+      const endDate = resolvedToKey;
 
       // Fetch revenue stats for the selected date range
       // daily_revenue_stats is a small aggregated table — select * is fine here
@@ -173,8 +178,8 @@ export const useAnalyticsData = (dateRange?: DateRange) => {
       const consolidatedRevenue = calculateConsolidatedRevenue(
         revenueStats || [],
         roomBillings || [],
-        rangeFrom,
-        rangeTo
+        resolvedFrom,
+        resolvedTo
       );
 
       return {

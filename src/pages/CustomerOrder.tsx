@@ -16,7 +16,7 @@ import { CartProvider, useCart, CartItem } from "@/contexts/CartContext";
 import { MenuBrowser } from "@/components/CustomerOrder/MenuBrowser";
 import { CartDrawer } from "@/components/CustomerOrder/CartDrawer";
 import { CheckoutForm } from "@/components/CustomerOrder/CheckoutForm";
-import { supabase } from "@/integrations/supabase/client";
+import { supabase, SUPABASE_ANON_KEY, SUPABASE_DIRECT_URL } from "@/integrations/supabase/client";
 import { OrderTracker } from "@/components/CustomerOrder/OrderTracker";
 import { DynamicUPIQRCode } from "@/components/CustomerOrder/DynamicUPIQRCode";
 import { WelcomeScreen } from "@/components/CustomerOrder/WelcomeScreen";
@@ -354,24 +354,19 @@ const CustomerOrderContent = ({
         // 1. Fetch from customer-menu-api (GET ?token= for /order/:encodedData, POST for /qr/:slug/:table)
         if (orderData.encodedData) {
           try {
-            const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
-            const anonKey =
-              import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-              import.meta.env.VITE_SUPABASE_ANON_KEY;
-            if (supabaseUrl) {
-              const res = await fetch(
-                `${supabaseUrl}/functions/v1/customer-menu-api?token=${encodeURIComponent(orderData.encodedData)}`,
-                {
-                  headers: anonKey
-                    ? { apikey: anonKey, Authorization: `Bearer ${anonKey}` }
-                    : undefined,
+            const res = await fetch(
+              `${SUPABASE_DIRECT_URL}/functions/v1/customer-menu-api?token=${encodeURIComponent(orderData.encodedData)}`,
+              {
+                headers: {
+                  apikey: SUPABASE_ANON_KEY,
+                  Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
                 },
-              );
-              if (res.ok) {
-                const json = await res.json();
-                if (json?.success) {
-                  apiPayload = json;
-                }
+              },
+            );
+            if (res.ok) {
+              const json = await res.json();
+              if (json?.success) {
+                apiPayload = json;
               }
             }
           } catch {

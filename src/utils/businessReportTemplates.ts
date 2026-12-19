@@ -9,9 +9,9 @@
  */
 
 import { format } from "date-fns";
-import { loadPDFTableEngine } from "@/utils/lazyExportLoaders";
-import ExcelJS from "exceljs";
-import pptxgen from "pptxgenjs";
+import { loadExcelJSEngine, loadPDFTableEngine, loadPPTXEngine } from "@/utils/lazyExportLoaders";
+import type ExcelJS from "exceljs";
+import type pptxgen from "pptxgenjs";
 import { supabase } from "@/integrations/supabase/client";
 import type { ReportData } from "@/hooks/useReportsData";
 
@@ -594,6 +594,7 @@ export const generateBusinessReportPDF = async (
 export const generateBusinessReportXLSX = async (
   payload: BusinessReportPayload
 ): Promise<string> => {
+  const ExcelJS = await loadExcelJSEngine();
   const workbook = new ExcelJS.Workbook();
   const business = resolveBusinessProfile(payload.business);
   const now = payload.generatedAt || new Date();
@@ -943,7 +944,8 @@ export const generateBusinessReportXLSX = async (
 export const generateBusinessReportPPTX = async (
   payload: BusinessReportPayload
 ): Promise<string> => {
-  const pptx = new pptxgen();
+  const PPTXGen = await loadPPTXEngine();
+  const pptx = new PPTXGen();
   const business = resolveBusinessProfile(payload.business);
   const now = payload.generatedAt || new Date();
 

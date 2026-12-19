@@ -5,25 +5,25 @@ import { useAuth } from "@/hooks/useAuth";
 import { AppRoutes } from "./AppRoutes";
 import { isNativeApp } from "@/utils/platform";
 import SubscriptionGate from "./SubscriptionGate";
-import Auth from "@/pages/Auth";
-import AuthCallback from "@/pages/AuthCallback";
 import NotFound from "@/pages/NotFound";
-import LandingWebsite from "@/pages/LandingWebsite";
-import PublicEnrollmentPage from "@/pages/PublicEnrollmentPage";
-import PrivacyPolicy from "@/pages/PrivacyPolicy";
-import TermsAndConditions from "@/pages/TermsAndConditions";
-import RefundPolicy from "@/pages/RefundPolicy";
-import ReturnPolicy from "@/pages/ReturnPolicy";
-import ShippingPolicy from "@/pages/ShippingPolicy";
-import DeleteAccount from "@/pages/DeleteAccount";
-import CustomerOrder from "@/pages/CustomerOrder";
-import PublicBillPage from "@/pages/PublicBillPage";
-import PublicTruckPage from "@/pages/PublicTruckPage";
-import BlogZomatoSwiggyIntegration from "@/pages/BlogZomatoSwiggyIntegration";
-import OAuthConsent from "@/pages/OAuthConsent";
 import { PageLoader } from "@/components/ui/page-loader";
 import { isAdminSubdomain } from "@/utils/subdomain";
 
+const Auth = lazy(() => import("@/pages/Auth"));
+const AuthCallback = lazy(() => import("@/pages/AuthCallback"));
+const LandingWebsite = lazy(() => import("@/pages/LandingWebsite"));
+const PublicEnrollmentPage = lazy(() => import("@/pages/PublicEnrollmentPage"));
+const PrivacyPolicy = lazy(() => import("@/pages/PrivacyPolicy"));
+const TermsAndConditions = lazy(() => import("@/pages/TermsAndConditions"));
+const RefundPolicy = lazy(() => import("@/pages/RefundPolicy"));
+const ReturnPolicy = lazy(() => import("@/pages/ReturnPolicy"));
+const ShippingPolicy = lazy(() => import("@/pages/ShippingPolicy"));
+const DeleteAccount = lazy(() => import("@/pages/DeleteAccount"));
+const CustomerOrder = lazy(() => import("@/pages/CustomerOrder"));
+const PublicBillPage = lazy(() => import("@/pages/PublicBillPage"));
+const PublicTruckPage = lazy(() => import("@/pages/PublicTruckPage"));
+const BlogZomatoSwiggyIntegration = lazy(() => import("@/pages/BlogZomatoSwiggyIntegration"));
+const OAuthConsent = lazy(() => import("@/pages/OAuthConsent"));
 const AdminPortalAuth = lazy(() => import("@/pages/Platform/AdminPortalAuth"));
 const AdminAccessDenied = lazy(() => import("@/pages/Platform/AdminAccessDenied"));
 
@@ -59,6 +59,14 @@ const PostAuthRedirect = () => {
     }
   }, [searchParams, signOut]);
 
+  if (searchParams.get("mode") === "reset") {
+    return (
+      <Suspense fallback={<PageLoader />}>
+        <Auth />
+      </Suspense>
+    );
+  }
+
   if (searchParams.get("switch") === "true" || searchParams.get("action") === "switch") {
     return <Navigate to="/login" replace />;
   }
@@ -82,25 +90,13 @@ const Routes = () => {
   if (isAdminPortal) {
     if (!user) {
       return (
-        <RouterRoutes>
-          <Route path="/auth/callback" element={<AuthCallback />} />
-          <Route
-            path="/reset-password"
-            element={
-              <Suspense fallback={<PageLoader />}>
-                <AdminPortalAuth />
-              </Suspense>
-            }
-          />
-          <Route
-            path="*"
-            element={
-              <Suspense fallback={<PageLoader />}>
-                <AdminPortalAuth />
-              </Suspense>
-            }
-          />
-        </RouterRoutes>
+        <Suspense fallback={<PageLoader />}>
+          <RouterRoutes>
+            <Route path="/auth/callback" element={<AuthCallback />} />
+            <Route path="/reset-password" element={<Auth />} />
+            <Route path="*" element={<AdminPortalAuth />} />
+          </RouterRoutes>
+        </Suspense>
       );
     }
 
@@ -135,11 +131,49 @@ const Routes = () => {
 
   if (!user) {
     return (
+      <Suspense fallback={<PageLoader />}>
+        <RouterRoutes>
+          <Route path="/" element={isNativeApp() ? <Auth /> : <LandingWebsite />} />
+          <Route path="/auth" element={<Auth />} />
+          <Route path="/login" element={<Auth />} />
+          <Route path="/auth/callback" element={<AuthCallback />} />
+          <Route path="/enroll/:slug" element={<PublicEnrollmentPage />} />
+          <Route path="/privacy" element={<PrivacyPolicy />} />
+          <Route path="/terms" element={<TermsAndConditions />} />
+          <Route path="/refund" element={<RefundPolicy />} />
+          <Route path="/return" element={<ReturnPolicy />} />
+          <Route path="/shipping" element={<ShippingPolicy />} />
+          <Route path="/delete-account" element={<DeleteAccount />} />
+          <Route path="/order/:encodedData" element={<CustomerOrder />} />
+          <Route path="/qr/:restaurantSlug/:tableIdentifier" element={<CustomerOrder />} />
+          <Route path="/qr/:restaurantSlug" element={<CustomerOrder />} />
+          <Route path="/bill/:encodedData" element={<PublicBillPage />} />
+          <Route path="/truck/:slug" element={<PublicTruckPage />} />
+          <Route path="/blog/zomato-swiggy-integration" element={<BlogZomatoSwiggyIntegration />} />
+          <Route path="/.lovable/oauth/consent" element={<OAuthConsent />} />
+          <Route path="/reset-password" element={<Auth />} />
+          <Route path="/invoice/*" element={<InvoicePage />} />
+          <Route path="/order-status/*" element={<OrderStatusPage />} />
+          <Route path="/kitchen-tv" element={<KitchenTV />} />
+          <Route path="/live-experience" element={<LiveExperience />} />
+          <Route path="/kiosk" element={<KioskMode />} />
+          <Route path="/offer/:discountId" element={<SpecialOfferPage />} />
+          <Route path="/subscription-success" element={<SubscriptionSuccess />} />
+          <Route path="*" element={isNativeApp() ? <Auth /> : <LandingWebsite />} />
+        </RouterRoutes>
+      </Suspense>
+    );
+  }
+
+  return (
+    <Suspense fallback={<PageLoader />}>
       <RouterRoutes>
-        <Route path="/" element={isNativeApp() ? <Auth /> : <LandingWebsite />} />
-        <Route path="/auth" element={<Auth />} />
-        <Route path="/login" element={<Auth />} />
-        <Route path="/auth/callback" element={<AuthCallback />} />
+        <Route path="/auth" element={<PostAuthRedirect />} />
+        <Route path="/login" element={<PostAuthRedirect />} />
+        <Route path="/reset-password" element={<Auth />} />
+        <Route path="/website" element={<LandingWebsite />} />
+        <Route path="/live-experience" element={<LiveExperience />} />
+        <Route path="/kiosk" element={<KioskMode />} />
         <Route path="/enroll/:slug" element={<PublicEnrollmentPage />} />
         <Route path="/privacy" element={<PrivacyPolicy />} />
         <Route path="/terms" element={<TermsAndConditions />} />
@@ -154,67 +188,27 @@ const Routes = () => {
         <Route path="/truck/:slug" element={<PublicTruckPage />} />
         <Route path="/blog/zomato-swiggy-integration" element={<BlogZomatoSwiggyIntegration />} />
         <Route path="/.lovable/oauth/consent" element={<OAuthConsent />} />
-        <Route path="/reset-password" element={<Auth />} />
-        <Route path="/invoice/*" element={<Suspense fallback={<PageLoader />}><InvoicePage /></Suspense>} />
-        <Route path="/order-status/*" element={<Suspense fallback={<PageLoader />}><OrderStatusPage /></Suspense>} />
-        <Route path="/kitchen-tv" element={<Suspense fallback={<PageLoader />}><KitchenTV /></Suspense>} />
-        <Route path="/live-experience" element={<Suspense fallback={<PageLoader />}><LiveExperience /></Suspense>} />
-        <Route path="/kiosk" element={<Suspense fallback={<PageLoader />}><KioskMode /></Suspense>} />
-        <Route path="/offer/:discountId" element={<Suspense fallback={<PageLoader />}><SpecialOfferPage /></Suspense>} />
-        <Route path="/subscription-success" element={<Suspense fallback={<PageLoader />}><SubscriptionSuccess /></Suspense>} />
-        <Route path="*" element={isNativeApp() ? <Auth /> : <LandingWebsite />} />
+        <Route path="/invoice/*" element={<InvoicePage />} />
+        <Route path="/order-status/*" element={<OrderStatusPage />} />
+        <Route path="/kitchen-tv" element={<KitchenTV />} />
+        <Route path="/offer/:discountId" element={<SpecialOfferPage />} />
+        <Route path="/subscription-success" element={<SubscriptionSuccess />} />
+
+        {/* Standalone subscription page — NO sidebar, NO subscription gate */}
+        <Route path="/subscription" element={<SubscriptionPage />} />
+
+        {/* All app routes — wrapped with SubscriptionGate */}
+        <Route
+          path="/*"
+          element={
+            <SubscriptionGate>
+              <AppRoutes />
+            </SubscriptionGate>
+          }
+        />
+        <Route path="*" element={<NotFound />} />
       </RouterRoutes>
-    );
-  }
-
-  return (
-    <RouterRoutes>
-      <Route path="/auth" element={<PostAuthRedirect />} />
-      <Route path="/login" element={<PostAuthRedirect />} />
-      <Route path="/website" element={<LandingWebsite />} />
-      <Route path="/live-experience" element={<Suspense fallback={<PageLoader />}><LiveExperience /></Suspense>} />
-      <Route path="/kiosk" element={<Suspense fallback={<PageLoader />}><KioskMode /></Suspense>} />
-      <Route path="/enroll/:slug" element={<PublicEnrollmentPage />} />
-      <Route path="/privacy" element={<PrivacyPolicy />} />
-      <Route path="/terms" element={<TermsAndConditions />} />
-      <Route path="/refund" element={<RefundPolicy />} />
-      <Route path="/return" element={<ReturnPolicy />} />
-      <Route path="/shipping" element={<ShippingPolicy />} />
-      <Route path="/delete-account" element={<DeleteAccount />} />
-      <Route path="/order/:encodedData" element={<CustomerOrder />} />
-      <Route path="/qr/:restaurantSlug/:tableIdentifier" element={<CustomerOrder />} />
-      <Route path="/qr/:restaurantSlug" element={<CustomerOrder />} />
-      <Route path="/bill/:encodedData" element={<PublicBillPage />} />
-      <Route path="/truck/:slug" element={<PublicTruckPage />} />
-      <Route path="/blog/zomato-swiggy-integration" element={<BlogZomatoSwiggyIntegration />} />
-      <Route path="/.lovable/oauth/consent" element={<OAuthConsent />} />
-      <Route path="/invoice/*" element={<Suspense fallback={<PageLoader />}><InvoicePage /></Suspense>} />
-      <Route path="/order-status/*" element={<Suspense fallback={<PageLoader />}><OrderStatusPage /></Suspense>} />
-      <Route path="/kitchen-tv" element={<Suspense fallback={<PageLoader />}><KitchenTV /></Suspense>} />
-      <Route path="/offer/:discountId" element={<Suspense fallback={<PageLoader />}><SpecialOfferPage /></Suspense>} />
-      <Route path="/subscription-success" element={<Suspense fallback={<PageLoader />}><SubscriptionSuccess /></Suspense>} />
-
-      {/* Standalone subscription page — NO sidebar, NO subscription gate */}
-      <Route
-        path="/subscription"
-        element={
-          <Suspense fallback={<PageLoader />}>
-            <SubscriptionPage />
-          </Suspense>
-        }
-      />
-
-      {/* All app routes — wrapped with SubscriptionGate */}
-      <Route
-        path="/*"
-        element={
-          <SubscriptionGate>
-            <AppRoutes />
-          </SubscriptionGate>
-        }
-      />
-      <Route path="*" element={<NotFound />} />
-    </RouterRoutes>
+    </Suspense>
   );
 };
 

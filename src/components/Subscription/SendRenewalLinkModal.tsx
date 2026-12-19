@@ -336,28 +336,40 @@ export const SendRenewalLinkModal: React.FC<SendRenewalLinkModalProps> = ({
     setIsGenerating(true);
     setLinkSnapshot(null);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) throw new Error('Not authenticated');
-
-      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/create-discounted-payment-link`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
-        body: JSON.stringify({
-          restaurantId: restaurant.id,
-          planId:       snap.plan.id,
-          expiresAt:    new Date(expiresAt + 'T23:59:59').toISOString(),
-          notes:        customNote || undefined,
-          description:  isDiscountActive
-            ? `Renewal (${snap.discountPercentage}% OFF): ${snap.plan.name} (${intervalLabel(snap.plan.interval)}) — ${restaurant.name}`
-            : `Subscription Renewal: ${snap.plan.name} (${intervalLabel(snap.plan.interval)}) — ${restaurant.name}`,
-          discountType:  snap.mode,
-          discountValue: snap.val,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok || !json.paymentLink) {
-        const detailStr = json.details ? ` (${typeof json.details === 'string' ? json.details : JSON.stringify(json.details)})` : '';
-        throw new Error((json.error || 'Failed to generate link') + detailStr);
+      const { data: json, error: fnError } = await supabase.functions.invoke(
+        'create-discounted-payment-link',
+        {
+          body: {
+            restaurantId: restaurant.id,
+            planId:       snap.plan.id,
+            expiresAt:    new Date(expiresAt + 'T23:59:59').toISOString(),
+            notes:        customNote || undefined,
+            description:  isDiscountActive
+              ? `Renewal (${snap.discountPercentage}% OFF): ${snap.plan.name} (${intervalLabel(snap.plan.interval)}) — ${restaurant.name}`
+              : `Subscription Renewal: ${snap.plan.name} (${intervalLabel(snap.plan.interval)}) — ${restaurant.name}`,
+            discountType:  snap.mode,
+            discountValue: snap.val,
+          },
+        },
+      );
+      if (fnError) {
+        let msg = fnError.message || 'Failed to generate link';
+        try {
+          if (fnError.context) {
+            const errBody = await fnError.context.json();
+            const detailStr = errBody?.details
+              ? ` (${typeof errBody.details === 'string' ? errBody.details : JSON.stringify(errBody.details)})`
+              : '';
+            if (errBody?.error) msg = errBody.error + detailStr;
+          }
+        } catch {
+          // Ignore non-JSON error body
+        }
+        throw new Error(msg);
+      }
+      if (!json?.paymentLink) {
+        const detailStr = json?.details ? ` (${typeof json.details === 'string' ? json.details : JSON.stringify(json.details)})` : '';
+        throw new Error((json?.error || 'Failed to generate link') + detailStr);
       }
       if (myId !== generationIdRef.current) return;
 

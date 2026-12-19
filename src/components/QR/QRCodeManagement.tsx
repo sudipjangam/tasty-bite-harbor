@@ -111,28 +111,27 @@ const QRCodeManagement: React.FC<QRCodeManagementProps> = ({ entityType = "table
   // Generate QR code mutation
   const generateQRMutation = useMutation({
     mutationFn: async (entityId: string) => {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-
-      const response = await fetch(
-        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/generate-qr-code`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${session?.access_token}`,
-          },
-          body: JSON.stringify({ entityType, entityId }),
-        },
+      const { data: result, error: fnError } = await supabase.functions.invoke(
+        "generate-qr-code",
+        { body: { entityType, entityId } },
       );
 
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || "Failed to generate QR code");
+      if (fnError) {
+        let msg = fnError.message || "Failed to generate QR code";
+        try {
+          if (fnError.context) {
+            const errBody = await fnError.context.json();
+            if (errBody?.error) msg = errBody.error;
+          }
+        } catch {
+          // Ignore non-JSON error body
+        }
+        throw new Error(msg);
       }
 
-      const result = await response.json();
+      if (!result?.qrCode) {
+        throw new Error(result?.error || "Failed to generate QR code");
+      }
 
       // Ensure printed QR code carries ?src=qr so guest analytics separates QR scans from NFC taps
       const rawUrl: string = result.qrCode.scanUrl || result.qrCode.qrCodeUrl || "";

@@ -1,5 +1,6 @@
-import pptxgen from "pptxgenjs";
-import ExcelJS from "exceljs";
+import type pptxgen from "pptxgenjs";
+import type ExcelJS from "exceljs";
+import { loadExcelJSEngine, loadPPTXEngine } from "@/utils/lazyExportLoaders";
 import { format } from "date-fns";
 import { ReportData } from "@/hooks/useReportsData";
 import { sanitizeOrderItemDisplay } from "@/lib/order-utils";
@@ -80,7 +81,8 @@ export const generateEditablePPTX = async (
   restaurantName: string | null,
   dateRange?: { from?: Date; to?: Date }
 ) => {
-  const pptx = new pptxgen();
+  const PPTXGen = await loadPPTXEngine();
+  const pptx = new PPTXGen();
 
   // Set presentation properties
   pptx.author = "Swadeshi Solutions";
@@ -500,6 +502,7 @@ export const generateRichExcel = async (
     console.error("Error loading logo for excel", e);
   }
 
+  const ExcelJS = await loadExcelJSEngine();
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "Swadeshi Solutions";
   workbook.lastModifiedBy = "Swadeshi Solutions";
@@ -626,6 +629,7 @@ export const generateBrandedDataExcel = async (
     console.error("Error loading logo for excel", e);
   }
 
+  const ExcelJS = await loadExcelJSEngine();
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "Swadeshi Solutions";
   workbook.created = new Date();
@@ -676,6 +680,7 @@ export const generateBrandedMultiSheetExcel = async (
     console.error("Error loading logo for excel", e);
   }
 
+  const ExcelJS = await loadExcelJSEngine();
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "Swadeshi Solutions";
   workbook.created = new Date();

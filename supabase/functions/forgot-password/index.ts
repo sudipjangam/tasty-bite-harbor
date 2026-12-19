@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { findAuthUserByEmail } from "../_shared/auth-users.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -258,11 +259,13 @@ serve(async (req: Request) => {
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey);
 
-    // Check if user exists
-    const { data: users, error: listError } = await supabaseAdmin.auth.admin.listUsers();
-    if (listError) throw new Error("Failed to verify email");
-
-    const user = users.users.find((u: any) => u.email?.toLowerCase() === email.toLowerCase());
+    // Check if user exists (paginated beyond default 50-user limit)
+    let user: any = null;
+    try {
+      user = await findAuthUserByEmail(supabaseAdmin, email);
+    } catch {
+      throw new Error("Failed to verify email");
+    }
 
     if (user) {
       // Invalidate existing tokens

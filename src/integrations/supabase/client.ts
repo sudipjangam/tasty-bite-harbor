@@ -13,6 +13,7 @@ const rawEnvAnonKey =
 const isRetiredCloudKey = rawEnvAnonKey?.includes('ImNsbXNvZXRrdG12aGF6Y3RsYW5z');
 const supabaseAnonKey =
   rawEnvAnonKey && !isRetiredCloudKey ? rawEnvAnonKey : ORACLE_ANON_KEY;
+export const SUPABASE_ANON_KEY = supabaseAnonKey;
 
 if (!rawSupabaseUrl || !supabaseAnonKey) {
   throw new Error(

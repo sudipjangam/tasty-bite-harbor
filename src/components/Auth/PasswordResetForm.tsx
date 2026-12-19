@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
+import { useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -13,17 +14,42 @@ interface ResetPasswordFormProps {
 }
 
 export const ResetPasswordForm: React.FC<ResetPasswordFormProps> = ({ setAuthMode, token, email }) => {
+  const navigate = useNavigate();
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [recoverySessionEmail, setRecoverySessionEmail] = useState<string | null>(null);
+  const [checkingSession, setCheckingSession] = useState(!token || !email);
+
+  useEffect(() => {
+    if (token && email) {
+      setCheckingSession(false);
+      return;
+    }
+    let cancelled = false;
+    supabase.auth.getSession().then(({ data }) => {
+      if (cancelled) return;
+      setRecoverySessionEmail(data.session?.user?.email ?? null);
+      setCheckingSession(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, email]);
+
+  const isTokenFlow = Boolean(token && email);
+  const isRecoverySessionFlow = !isTokenFlow && Boolean(recoverySessionEmail);
+  const displayEmail = email || recoverySessionEmail || "";
 
   const validate = (): string | null => {
     if (password.length < 8) return "Password must be at least 8 characters";
     if (password !== confirmPassword) return "Passwords do not match";
-    if (!token || !email) return "Invalid reset link. Please request a new one.";
+    if (!isTokenFlow && !isRecoverySessionFlow) {
+      return "Invalid reset link. Please request a new one.";
+    }
     return null;
   };
 
@@ -43,30 +69,42 @@ export const ResetPasswordForm: React.FC<ResetPasswordFormProps> = ({ setAuthMod
     setLoading(true);
 
     try {
-      const { data: result, error: fnError } = await supabase.functions.invoke('reset-password', {
-        body: { token, email, password },
-      });
+      if (isTokenFlow) {
+        const { error: fnError } = await supabase.functions.invoke('reset-password', {
+          body: { token, email, password },
+        });
 
-      if (fnError) {
-        let msg = fnError.message || "Failed to reset password";
-        try {
-          if (fnError.context) {
-            const body = await fnError.context.json();
-            if (body?.error) msg = body.error;
-          }
-        } catch (_) {}
-        throw new Error(msg);
+        if (fnError) {
+          let msg = fnError.message || "Failed to reset password";
+          try {
+            if (fnError.context) {
+              const body = await fnError.context.json();
+              if (body?.error) msg = body.error;
+            }
+          } catch (_) {}
+          throw new Error(msg);
+        }
+      } else {
+        const { error: updateError } = await supabase.auth.updateUser({ password });
+        if (updateError) throw updateError;
       }
 
       setSuccess(true);
       toast({
         title: "Password updated!",
-        description: "Your password has been successfully reset. You can now sign in.",
+        description: isRecoverySessionFlow
+          ? "Your password has been updated. Redirecting to dashboard..."
+          : "Your password has been successfully reset. You can now sign in.",
         className: "bg-green-50 border-green-200 text-green-800",
       });
 
-      // Redirect to sign in after 3 seconds
-      setTimeout(() => setAuthMode("signin"), 3000);
+      setTimeout(() => {
+        if (isRecoverySessionFlow) {
+          navigate("/dashboard", { replace: true });
+        } else {
+          setAuthMode("signin");
+        }
+      }, 2000);
     } catch (err: any) {
       console.error("Reset password error:", err);
       toast({
@@ -79,8 +117,16 @@ export const ResetPasswordForm: React.FC<ResetPasswordFormProps> = ({ setAuthMod
     }
   };
 
-  // No token or email — show invalid link message
-  if (!token || !email) {
+  if (checkingSession) {
+    return (
+      <div className="flex items-center justify-center py-10 px-8">
+        <Loader2 className="w-6 h-6 animate-spin text-indigo-600" />
+      </div>
+    );
+  }
+
+  // No token/email and no active recovery session — show invalid link message
+  if (!isTokenFlow && !isRecoverySessionFlow) {
     return (
       <div className="space-y-6 px-8 pb-8">
         <div className="text-center space-y-4">
@@ -133,10 +179,10 @@ export const ResetPasswordForm: React.FC<ResetPasswordFormProps> = ({ setAuthMod
 
         <Button
           type="button"
-          onClick={() => setAuthMode("signin")}
+          onClick={() => (isRecoverySessionFlow ? navigate("/dashboard", { replace: true }) : setAuthMode("signin"))}
           className="w-full h-12 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white font-semibold rounded-xl"
         >
-          Sign in now
+          {isRecoverySessionFlow ? "Continue to dashboard" : "Sign in now"}
         </Button>
       </div>
     );
@@ -150,7 +196,7 @@ export const ResetPasswordForm: React.FC<ResetPasswordFormProps> = ({ setAuthMod
           <ShieldCheck className="w-6 h-6 text-indigo-600 dark:text-indigo-400" />
         </div>
         <p className="text-sm text-gray-500 dark:text-gray-400">
-          Resetting password for <strong className="text-gray-900 dark:text-white">{email}</strong>
+          Resetting password for <strong className="text-gray-900 dark:text-white">{displayEmail}</strong>
         </p>
         <p className="text-sm text-gray-600 dark:text-gray-400">
           Enter your new password below. It must be at least 8 characters long.

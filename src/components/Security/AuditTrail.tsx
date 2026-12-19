@@ -87,29 +87,64 @@ export const AuditTrail = () => {
     }
   }, [user, hasPermission, currentPage]);
 
+  const applyAuditFilters = <T extends { or: Function; eq: Function; gte: Function; lte: Function }>(
+    query: T,
+  ): T => {
+    let filtered = query;
+    if (searchTerm) {
+      filtered = filtered.or(
+        `action.ilike.%${searchTerm}%,table_name.ilike.%${searchTerm}%`,
+      );
+    }
+    if (actionFilter !== "all") {
+      filtered = filtered.eq("action", actionFilter);
+    }
+    if (dateRange.from) {
+      filtered = filtered.gte("created_at", dateRange.from.toISOString());
+    }
+    if (dateRange.to) {
+      filtered = filtered.lte("created_at", dateRange.to.toISOString());
+    }
+    return filtered;
+  };
+
+  const mapLogsWithProfiles = async (rows: any[]): Promise<AuditLogEntry[]> => {
+    const { data: profiles } = await supabase
+      .from("profiles")
+      .select("id, email, first_name, last_name");
+
+    const profileMap = new Map<string, { email: string; name: string }>();
+    if (profiles) {
+      profiles.forEach((p) => {
+        const email = p.email || "";
+        const name =
+          p.first_name || p.last_name
+            ? `${p.first_name || ""} ${p.last_name || ""}`.trim()
+            : "";
+        profileMap.set(p.id, { email, name });
+      });
+    }
+
+    return rows.map((log: any) => {
+      const profile = log.user_id ? profileMap.get(log.user_id) : null;
+      return {
+        ...log,
+        user_email: log.user_email || profile?.email || null,
+        user_name: profile?.name || null,
+      };
+    });
+  };
+
   const fetchAuditLogs = async () => {
     try {
       setLoading(true);
 
       // Get total count first
-      let countQuery = supabase
-        .from("audit_logs")
-        .select("*", { count: "exact", head: true });
-
-      if (searchTerm) {
-        countQuery = countQuery.or(
-          `action.ilike.%${searchTerm}%,table_name.ilike.%${searchTerm}%`,
-        );
-      }
-      if (actionFilter !== "all") {
-        countQuery = countQuery.eq("action", actionFilter);
-      }
-      if (dateRange.from) {
-        countQuery = countQuery.gte("created_at", dateRange.from.toISOString());
-      }
-      if (dateRange.to) {
-        countQuery = countQuery.lte("created_at", dateRange.to.toISOString());
-      }
+      const countQuery = applyAuditFilters(
+        supabase
+          .from("audit_logs")
+          .select("*", { count: "exact", head: true }),
+      );
 
       const { count, error: countError } = await countQuery;
 
@@ -126,29 +161,13 @@ export const AuditTrail = () => {
       const from = (currentPage - 1) * ITEMS_PER_PAGE;
       const to = from + ITEMS_PER_PAGE - 1;
 
-      let query = supabase
-        .from("audit_logs")
-        .select("*")
-        .order("created_at", { ascending: false })
-        .range(from, to);
-
-      if (searchTerm) {
-        query = query.or(
-          `action.ilike.%${searchTerm}%,table_name.ilike.%${searchTerm}%`,
-        );
-      }
-
-      if (actionFilter !== "all") {
-        query = query.eq("action", actionFilter);
-      }
-
-      if (dateRange.from) {
-        query = query.gte("created_at", dateRange.from.toISOString());
-      }
-
-      if (dateRange.to) {
-        query = query.lte("created_at", dateRange.to.toISOString());
-      }
+      const query = applyAuditFilters(
+        supabase
+          .from("audit_logs")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .range(from, to),
+      );
 
       const { data, error } = await query;
 
@@ -157,33 +176,7 @@ export const AuditTrail = () => {
         return;
       }
 
-      // Fetch profiles to map user_id to email and name
-      const { data: profiles } = await supabase
-        .from("profiles")
-        .select("id, email, first_name, last_name");
-
-      const profileMap = new Map<string, { email: string; name: string }>();
-      if (profiles) {
-        profiles.forEach((p) => {
-          const email = p.email || "";
-          const name = p.first_name || p.last_name
-            ? `${p.first_name || ""} ${p.last_name || ""}`.trim()
-            : "";
-          profileMap.set(p.id, { email, name });
-        });
-      }
-
-      // Use the data directly without profile join
-      const mappedData = (data || []).map((log: any) => {
-        const profile = log.user_id ? profileMap.get(log.user_id) : null;
-        return {
-          ...log,
-          user_email: log.user_email || profile?.email || null,
-          user_name: profile?.name || null,
-        };
-      });
-
-      setAuditLogs(mappedData);
+      setAuditLogs(await mapLogsWithProfiles(data || []));
     } catch (error) {
       setAuditLogs([]);
     } finally {
@@ -194,6 +187,11 @@ export const AuditTrail = () => {
   const handleSearch = () => {
     setCurrentPage(1);
     fetchAuditLogs();
+  };
+
+  const escapeCsvCell = (value: unknown): string => {
+    const str = value == null ? "" : typeof value === "string" ? value : JSON.stringify(value);
+    return `"${str.replace(/"/g, '""')}"`;
   };
 
   const exportAuditLogs = async () => {
@@ -207,17 +205,50 @@ export const AuditTrail = () => {
     }
 
     try {
-      const { data, error } = await supabase.functions.invoke(
-        "export-audit-logs",
-        {
-          body: { filters: { searchTerm, actionFilter, dateRange } },
-        },
+      const { data, error } = await applyAuditFilters(
+        supabase
+          .from("audit_logs")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(5000),
       );
 
       if (error) throw error;
 
-      // Create download link
-      const blob = new Blob([data], { type: "text/csv" });
+      const mappedRows = await mapLogsWithProfiles(data || []);
+      const headers = [
+        "Timestamp",
+        "User Name",
+        "User Email",
+        "Action",
+        "Table",
+        "Record ID",
+        "IP Address",
+        "Old Values",
+        "New Values",
+      ];
+      const csvLines = [
+        headers.join(","),
+        ...mappedRows.map((entry) =>
+          [
+            entry.created_at,
+            entry.user_name || "",
+            entry.user_email || "",
+            entry.action,
+            entry.table_name || "",
+            entry.record_id || "",
+            entry.ip_address || "",
+            entry.old_values,
+            entry.new_values,
+          ]
+            .map(escapeCsvCell)
+            .join(","),
+        ),
+      ];
+
+      const blob = new Blob([csvLines.join("\n")], {
+        type: "text/csv;charset=utf-8;",
+      });
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -227,7 +258,7 @@ export const AuditTrail = () => {
 
       toast({
         title: "Success",
-        description: "Audit logs exported successfully",
+        description: `Exported ${mappedRows.length} audit log(s)`,
       });
     } catch (error) {
       console.error("Error exporting audit logs:", error);

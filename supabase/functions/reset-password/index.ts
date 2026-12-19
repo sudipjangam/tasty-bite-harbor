@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { findAuthUserByEmail } from "../_shared/auth-users.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -60,13 +61,13 @@ serve(async (req: Request) => {
       );
     }
 
-    // Find the user in Supabase Auth
-    const { data: users, error: listError } = await supabaseAdmin.auth.admin.listUsers();
-    if (listError) throw new Error("Failed to find user");
-
-    const user = users.users.find(
-      (u: any) => u.email?.toLowerCase() === email.toLowerCase()
-    );
+    // Find the user in Supabase Auth (paginated beyond default 50-user limit)
+    let user: any = null;
+    try {
+      user = await findAuthUserByEmail(supabaseAdmin, email);
+    } catch {
+      throw new Error("Failed to find user");
+    }
 
     if (!user) {
       return new Response(

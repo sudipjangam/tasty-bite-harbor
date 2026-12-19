@@ -6,7 +6,7 @@ import {
   CardDescription,
 } from "@/components/ui/card";
 import { supabase } from "@/integrations/supabase/client";
-import { Navigate, useSearchParams } from "react-router-dom";
+import { Navigate, useLocation, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { LogOut, RefreshCw, Sparkles, ArrowRight } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
@@ -22,11 +22,12 @@ const Auth = () => {
   const [authMode, setAuthMode] = useState<AuthMode>("signin");
   const { toast } = useToast();
   const [searchParams] = useSearchParams();
+  const location = useLocation();
 
   // Detect Supabase recovery token or error in URL (from password reset email link)
   useEffect(() => {
     const mode = searchParams.get('mode');
-    if (mode === 'reset') {
+    if (mode === 'reset' || location.pathname === '/reset-password') {
       setAuthMode('reset');
     }
 
@@ -67,7 +68,7 @@ const Auth = () => {
     });
 
     return () => subscription.unsubscribe();
-  }, [searchParams]);
+  }, [searchParams, location.pathname]);
 
   const handleClearAuth = async () => {
     try {

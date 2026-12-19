@@ -32,3 +32,13 @@ export async function loadXLSXEngine() {
   const xlsxModule = await import("xlsx");
   return (xlsxModule as any).default || xlsxModule;
 }
+
+export async function loadExcelJSEngine() {
+  const exceljsModule = await import("exceljs");
+  return (exceljsModule as any).default || exceljsModule;
+}
+
+export async function loadPPTXEngine() {
+  const pptxModule = await import("pptxgenjs");
+  return (pptxModule as any).default || pptxModule;
+}
