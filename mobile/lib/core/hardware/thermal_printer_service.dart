@@ -430,7 +430,8 @@ class ThermalPrinterService {
     return latin1.encode(buffer.toString());
   }
 
-  /// Generate ESC/POS invoice receipt matching web app 1:1
+  /// Generate ESC/POS invoice receipt matching web app / Image 8 1:1.
+  /// All new parameters are optional for full backward compatibility.
   Uint8List buildReceiptBytes({
     required String restaurantName,
     String? restaurantAddress,
@@ -445,9 +446,16 @@ class ThermalPrinterService {
     required List<Map<String, dynamic>> items,
     required double subtotal,
     double discount = 0.0,
+    double promoDiscount = 0.0,
+    double manualDiscount = 0.0,
+    double loyaltyDiscount = 0.0,
     double tax = 0.0,
     double cgst = 0.0,
     double sgst = 0.0,
+    double tipAmount = 0.0,
+    double roundOff = 0.0,
+    double customAdjustment = 0.0,
+    String? paymentMethod,
     required double total,
     String? upiId,
     int? customWidth,
@@ -467,10 +475,14 @@ class ThermalPrinterService {
       final restLen = 1 + qLen + 1 + rLen + 1 + aLen;
       final nameLen = W - restLen;
 
-      final n = (name.length > nameLen ? name.substring(0, nameLen) : name).padRight(nameLen);
-      final q = (qty.length > qLen ? qty.substring(0, qLen) : qty).padLeft(qLen);
-      final r = (rate.length > rLen ? rate.substring(0, rLen) : rate).padLeft(rLen);
-      final a = (amt.length > aLen ? amt.substring(0, aLen) : amt).padLeft(aLen);
+      final n = (name.length > nameLen ? name.substring(0, nameLen) : name)
+          .padRight(nameLen);
+      final q = (qty.length > qLen ? qty.substring(0, qLen) : qty)
+          .padLeft(qLen);
+      final r = (rate.length > rLen ? rate.substring(0, rLen) : rate)
+          .padLeft(rLen);
+      final a = (amt.length > aLen ? amt.substring(0, aLen) : amt)
+          .padLeft(aLen);
 
       return '$n $q $r $a\n';
     }
@@ -480,10 +492,8 @@ class ThermalPrinterService {
     // ESC @: Initialize printer
     bytes.addAll([0x1B, 0x40]);
 
-    // ESC a 1: Center alignment
+    // 1. Header (centered)
     bytes.addAll([0x1B, 0x61, 0x01]);
-
-    // Double height text for restaurant name
     bytes.addAll([0x1D, 0x21, 0x01]); // Double height
     bytes.addAll([0x1B, 0x45, 0x01]); // Bold on
     bytes.addAll(_encodeText('$restaurantName\n'));
@@ -504,13 +514,15 @@ class ThermalPrinterService {
 
     bytes.addAll(_encodeText(sep));
 
-    // ESC a 0: Left alignment
+    // 2. Metadata (left aligned)
     bytes.addAll([0x1B, 0x61, 0x00]);
-
-    // Metadata
     final displayTable = (tableName != null && tableName.isNotEmpty)
-        ? (tableName.toLowerCase().startsWith('table') ? tableName : 'Table $tableName')
-        : (customerName != null && customerName.isNotEmpty ? customerName : 'POS');
+        ? (tableName.toLowerCase().startsWith('table')
+            ? tableName
+            : 'Table $tableName')
+        : (customerName != null && customerName.isNotEmpty
+            ? customerName
+            : 'POS');
 
     final leftBill = 'Bill#: #$orderNumber';
     final rightTarget = 'To: $displayTable';
@@ -529,17 +541,16 @@ class ThermalPrinterService {
       bytes.addAll(_encodeText('$dateStr  $timeStr\n'));
     }
 
-    if (serverName != null && serverName.isNotEmpty) {
-      final sLine = 'Server: $serverName';
-      final mLine = (customerMobile != null && customerMobile.isNotEmpty)
-          ? 'Ph: $customerMobile'
-          : '';
-      if (mLine.isNotEmpty && sLine.length + mLine.length + 1 <= W) {
-        bytes.addAll(_encodeText(row2(sLine, mLine)));
-      } else {
-        bytes.addAll(_encodeText('$sLine\n'));
-        if (mLine.isNotEmpty) bytes.addAll(_encodeText('$mLine\n'));
-      }
+    final sLine =
+        (serverName != null && serverName.isNotEmpty) ? 'Server: $serverName' : '';
+    final mLine = (customerMobile != null && customerMobile.isNotEmpty)
+        ? 'Ph: $customerMobile'
+        : '';
+    if (sLine.isNotEmpty && mLine.isNotEmpty && sLine.length + mLine.length + 1 <= W) {
+      bytes.addAll(_encodeText(row2(sLine, mLine)));
+    } else {
+      if (sLine.isNotEmpty) bytes.addAll(_encodeText('$sLine\n'));
+      if (mLine.isNotEmpty) bytes.addAll(_encodeText('$mLine\n'));
     }
 
     if (customerName != null &&
@@ -551,32 +562,80 @@ class ThermalPrinterService {
 
     bytes.addAll(_encodeText(sep));
 
-    // Items table header
+    // 3. Items table header
     bytes.addAll([0x1B, 0x45, 0x01]); // Bold on
     bytes.addAll(_encodeText(formatItemRow('Item', 'Qty', 'Rate', 'Amt')));
     bytes.addAll([0x1B, 0x45, 0x00]); // Bold off
     bytes.addAll(_encodeText(sep));
 
-    // Items
+    // 4. Items
     for (final item in items) {
-      final name = item['name']?.toString() ?? 'Item';
-      final qty = (item['qty'] ?? item['quantity'] ?? 1).toString();
-      final rateNum = (item['rate'] ?? item['price'] ?? 0.0);
-      final rate = (rateNum is num) ? rateNum.toDouble().toStringAsFixed(0) : '0';
-      final amtNum = item['amount'] ??
-          ((rateNum is num ? rateNum.toDouble() : 0.0) * (int.tryParse(qty) ?? 1));
-      final amt = (amtNum is num) ? amtNum.toDouble().toStringAsFixed(0) : '0';
+      final isComp = item['is_complimentary'] == true ||
+          item['isComplimentary'] == true;
+      final baseName = item['name']?.toString() ?? 'Item';
+      final name = isComp ? '$baseName [COMP]' : baseName;
+      final qtyRaw = item['qty'] ?? item['quantity'] ?? 1;
+      final qtyNum =
+          qtyRaw is num ? qtyRaw.toDouble() : (double.tryParse(qtyRaw.toString()) ?? 1.0);
+      final qty = qtyNum == qtyNum.roundToDouble()
+          ? qtyNum.toInt().toString()
+          : qtyNum.toStringAsFixed(1);
+      final rateRaw = isComp
+          ? 0.0
+          : (item['custom_price'] ??
+              item['customPrice'] ??
+              item['rate'] ??
+              item['price'] ??
+              0.0);
+      final rateVal = rateRaw is num
+          ? rateRaw.toDouble()
+          : (double.tryParse(rateRaw.toString()) ?? 0.0);
+      final rate = rateVal.toStringAsFixed(0);
+      final amtRaw = isComp
+          ? 0.0
+          : (item['amount'] ?? (rateVal * qtyNum));
+      final amtVal = amtRaw is num
+          ? amtRaw.toDouble()
+          : (double.tryParse(amtRaw.toString()) ?? 0.0);
+      final amt = amtVal.toStringAsFixed(0);
 
       bytes.addAll(_encodeText(formatItemRow(name, qty, rate, amt)));
+
+      final notes = item['notes']?.toString().trim() ?? '';
+      if (notes.isNotEmpty) {
+        bytes.addAll(_encodeText('  * $notes\n'));
+      }
     }
 
     bytes.addAll(_encodeText(sep));
 
-    // Totals
+    // 5. Totals breakdown
     bytes.addAll(_encodeText(row2('Sub Total:', subtotal.toStringAsFixed(2))));
-    if (discount > 0) {
-      bytes.addAll(_encodeText(row2('Discount:', '-${discount.toStringAsFixed(2)}')));
+
+    final hasSplitDiscounts =
+        promoDiscount > 0 || manualDiscount > 0 || loyaltyDiscount > 0;
+    if (hasSplitDiscounts) {
+      if (promoDiscount > 0) {
+        bytes.addAll(
+          _encodeText(row2('Promo Discount:', '-${promoDiscount.toStringAsFixed(2)}')),
+        );
+      }
+      if (manualDiscount > 0) {
+        bytes.addAll(
+          _encodeText(row2('Manual Discount:', '-${manualDiscount.toStringAsFixed(2)}')),
+        );
+      }
+      if (loyaltyDiscount > 0) {
+        bytes.addAll(
+          _encodeText(row2('Loyalty Discount:', '-${loyaltyDiscount.toStringAsFixed(2)}')),
+        );
+      }
+    } else if (discount > 0) {
+      bytes.addAll(
+        _encodeText(row2('Discount:', '-${discount.toStringAsFixed(2)}')),
+      );
     }
+
     if (cgst > 0) {
       bytes.addAll(_encodeText(row2('CGST:', cgst.toStringAsFixed(2))));
     }
@@ -586,22 +645,66 @@ class ThermalPrinterService {
       bytes.addAll(_encodeText(row2('Tax / GST:', tax.toStringAsFixed(2))));
     }
 
+    if (tipAmount > 0) {
+      bytes.addAll(_encodeText(row2('Tip / Gratuity:', tipAmount.toStringAsFixed(2))));
+    }
+    if (roundOff.abs() >= 0.005) {
+      final sign = roundOff >= 0 ? '+' : '';
+      bytes.addAll(_encodeText(row2('Round Off:', '$sign${roundOff.toStringAsFixed(2)}')));
+    }
+    if (customAdjustment.abs() >= 0.005) {
+      final sign = customAdjustment >= 0 ? '+' : '';
+      bytes.addAll(
+        _encodeText(row2('Custom Adjustment:', '$sign${customAdjustment.toStringAsFixed(2)}')),
+      );
+    }
+    if (paymentMethod != null && paymentMethod.trim().isNotEmpty) {
+      bytes.addAll(_encodeText(row2('Payment:', paymentMethod.trim().toUpperCase())));
+    }
+
     bytes.addAll(_encodeText(sep));
 
-    // Bold Grand Total
+    // 6. Bold double-height Net Amount
     bytes.addAll([0x1B, 0x45, 0x01]); // Bold on
+    bytes.addAll([0x1D, 0x21, 0x01]); // Double height
     bytes.addAll(_encodeText(row2('Net Amount:', 'Rs.${total.toStringAsFixed(2)}')));
+    bytes.addAll([0x1D, 0x21, 0x00]); // Normal text
     bytes.addAll([0x1B, 0x45, 0x00]); // Bold off
     bytes.addAll(_encodeText(sep));
 
-    // Footer
+    // 7. Optional ESC/POS GS ( k UPI QR Code
+    final cleanUpi = upiId?.trim() ?? '';
+    if (cleanUpi.isNotEmpty && total > 0) {
+      final upiUrl =
+          'upi://pay?pa=$cleanUpi&pn=${Uri.encodeComponent(restaurantName)}&am=${total.toStringAsFixed(2)}&cu=INR';
+      bytes.addAll([0x1B, 0x61, 0x01]); // Center
+      bytes.addAll(_encodeText('Scan QR to pay\n'));
+
+      final upiBytes = _encodeText(upiUrl);
+      final dataLen = upiBytes.length + 3;
+      final lenL = dataLen & 0xFF;
+      final lenH = (dataLen >> 8) & 0xFF;
+
+      // Module size 4
+      bytes.addAll([0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, 0x04]);
+      // Error correction level M
+      bytes.addAll([0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x45, 0x31]);
+      // Store QR data
+      bytes.addAll([0x1D, 0x28, 0x6B, lenL, lenH, 0x31, 0x50, 0x30, ...upiBytes]);
+      // Print QR
+      bytes.addAll([0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x51, 0x30]);
+      bytes.addAll(_encodeText('\n'));
+      bytes.addAll(_encodeText(sep));
+    }
+
+    // 8. Footer + partial cut
     bytes.addAll([0x1B, 0x61, 0x01]); // Center
     bytes.addAll([0x1B, 0x45, 0x01]); // Bold
     bytes.addAll(_encodeText('Thank You! Please visit again\n\n\n'));
     bytes.addAll([0x1B, 0x45, 0x00]); // Bold off
 
-    // GS V 0: Paper Cut
-    bytes.addAll([0x1D, 0x56, 0x00]);
+    // GS V A 3: Partial cut with feed
+    bytes.addAll([0x1D, 0x56, 0x41, 0x03]);
 
     return Uint8List.fromList(bytes);
   }
@@ -614,7 +717,9 @@ class ThermalPrinterService {
     required int roundNumber,
     required List<Map<String, dynamic>> items,
     bool isAddition = false,
+    int? customWidth,
   }) {
+    final W = customWidth ?? paperWidth;
     final List<int> bytes = [];
 
     // ESC @: Initialize printer
@@ -625,7 +730,9 @@ class ThermalPrinterService {
 
     // Double height & width text
     bytes.addAll([0x1D, 0x21, 0x11]);
-    bytes.addAll(_encodeText(isAddition || roundNumber > 1 ? '*** ADDITION ***\n' : '*** KITCHEN ORDER ***\n'));
+    bytes.addAll(_encodeText(isAddition || roundNumber > 1
+        ? '*** ADDITION ***\n'
+        : '*** KITCHEN ORDER ***\n'));
 
     // Normal text
     bytes.addAll([0x1D, 0x21, 0x00]);
@@ -638,7 +745,7 @@ class ThermalPrinterService {
         'Time: ${DateTime.now().toLocal().toString().substring(11, 16)}\n',
       ),
     );
-    final sep = '${'=' * paperWidth}\n';
+    final sep = '${'=' * W}\n';
     bytes.addAll(_encodeText(sep));
 
     // ESC a 0: Left alignment
@@ -647,13 +754,24 @@ class ThermalPrinterService {
     // Bold large items
     int totalCount = 0;
     for (final item in items) {
-      final name = item['name'] ?? 'Item';
+      final name = item['name']?.toString() ?? 'Item';
       final qty = item['quantity'] ?? item['qty'] ?? 1;
       final notes = item['notes']?.toString();
+      final priority = (item['priority'] ?? 'normal').toString().toLowerCase();
+      final isHalf = item['is_half'] == true || item['isHalf'] == true;
+      final isComp =
+          item['is_complimentary'] == true || item['isComplimentary'] == true;
       totalCount += (qty is int ? qty : int.tryParse(qty.toString()) ?? 1);
 
+      final tags = <String>[];
+      if (priority == 'first') tags.add('1ST');
+      if (priority == 'last') tags.add('LAST');
+      if (isHalf) tags.add('1/2');
+      if (isComp) tags.add('COMP');
+      final tagPrefix = tags.isEmpty ? '' : '[${tags.join('/')}] ';
+
       bytes.addAll([0x1D, 0x21, 0x01]); // Double height
-      bytes.addAll(_encodeText('$qty x $name\n'));
+      bytes.addAll(_encodeText('$qty x $tagPrefix$name\n'));
       bytes.addAll([0x1D, 0x21, 0x00]); // Normal
 
       if (notes != null && notes.isNotEmpty) {
@@ -668,10 +786,84 @@ class ThermalPrinterService {
     }
     bytes.addAll(_encodeText('\n\n\n'));
 
-    // GS V 0: Paper Cut
-    bytes.addAll([0x1D, 0x56, 0x00]);
+    // GS V A 3: Partial paper cut
+    bytes.addAll([0x1D, 0x56, 0x41, 0x03]);
 
     return Uint8List.fromList(bytes);
+  }
+
+  /// Build ESC/POS runner/kitchen slip for table shift, merge, or swap.
+  Uint8List buildTableShiftSlipBytes({
+    required String fromTable,
+    required String toTable,
+    String mode = 'shift',
+    String? serverName,
+    String? reason,
+    int? itemsCount,
+    int? customWidth,
+  }) {
+    final W = customWidth ?? paperWidth;
+    final sep = '${'-' * W}\n';
+    final verb = mode == 'merge'
+        ? 'TABLE MERGE'
+        : mode == 'swap'
+            ? 'TABLE SWAP'
+            : 'TABLE SHIFT';
+    final now = DateTime.now();
+    final dateStr = DateFormat('dd MMM yyyy').format(now);
+    final timeStr = DateFormat('hh:mm a').format(now);
+
+    final List<int> bytes = [];
+    bytes.addAll([0x1B, 0x40]); // ESC @
+    bytes.addAll([0x1B, 0x61, 0x01]); // Center
+    bytes.addAll([0x1B, 0x45, 0x01]); // Bold
+    bytes.addAll(_encodeText('*** $verb ***\n'));
+    bytes.addAll([0x1B, 0x45, 0x00]);
+    bytes.addAll(_encodeText(sep));
+    bytes.addAll([0x1B, 0x61, 0x00]); // Left
+    bytes.addAll([0x1B, 0x45, 0x01]);
+    bytes.addAll(_encodeText('FROM: $fromTable\n'));
+    bytes.addAll(_encodeText('TO:   $toTable\n'));
+    bytes.addAll([0x1B, 0x45, 0x00]);
+    bytes.addAll(_encodeText(sep));
+    bytes.addAll(_encodeText('By: ${serverName ?? "Staff"}\n'));
+    bytes.addAll(_encodeText('$dateStr $timeStr\n'));
+    if (itemsCount != null) {
+      bytes.addAll(_encodeText('Active Items: $itemsCount\n'));
+    }
+    if (reason != null && reason.trim().isNotEmpty) {
+      bytes.addAll(_encodeText('Reason: ${reason.trim()}\n'));
+    }
+    bytes.addAll(_encodeText('\n\n\n'));
+    bytes.addAll([0x1D, 0x56, 0x41, 0x03]); // Partial cut
+    return Uint8List.fromList(bytes);
+  }
+
+  /// Print a compact runner/kitchen slip when a table is shifted, merged, or swapped.
+  Future<bool> printTableShiftSlip({
+    required String fromTable,
+    required String toTable,
+    String mode = 'shift',
+    String? serverName,
+    String? reason,
+    int? itemsCount,
+    int? customWidth,
+  }) async {
+    try {
+      final bytes = buildTableShiftSlipBytes(
+        fromTable: fromTable,
+        toTable: toTable,
+        mode: mode,
+        serverName: serverName,
+        reason: reason,
+        itemsCount: itemsCount,
+        customWidth: customWidth,
+      );
+      return await printBuffer(bytes: bytes);
+    } catch (e) {
+      debugPrint('[ThermalPrinter] printTableShiftSlip error: $e');
+      return false;
+    }
   }
 
   /// Generate ESC/POS Daily Summary / Analytics Summary Report

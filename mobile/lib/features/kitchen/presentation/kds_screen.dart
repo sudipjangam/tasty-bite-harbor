@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -29,12 +30,17 @@ class KDSScreen extends StatefulWidget {
 
 class _KDSScreenState extends State<KDSScreen> {
   String _selectedStation = 'All';
+  String _statusTab = 'all'; // all, new, cooking
+  bool _todayOnly = true;
   bool _isLoading = false;
   late bool _tvMode;
   double _tvFontScale = 1.15;
   List<Map<String, dynamic>> _tickets = [];
   List<Map<String, dynamic>> _rawKotRows = [];
   RealtimeChannel? _kotChannel;
+  Timer? _resubscribeTimer;
+  bool _isChannelHealthy = false;
+  int _resubscribeAttempt = 0;
 
   @override
   void initState() {
@@ -46,6 +52,7 @@ class _KDSScreenState extends State<KDSScreen> {
     if (widget.initialTickets != null) {
       _tickets = widget.initialTickets!;
     } else {
+      ConnectivityService().wakeRevision.addListener(_onWake);
       _loadTickets();
       _setupRealtimeSubscription();
     }
@@ -53,11 +60,53 @@ class _KDSScreenState extends State<KDSScreen> {
 
   @override
   void dispose() {
+    if (widget.initialTickets == null) {
+      ConnectivityService().wakeRevision.removeListener(_onWake);
+    }
+    _resubscribeTimer?.cancel();
     if (_tvMode) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     }
-    _kotChannel?.unsubscribe();
+    _disposeChannel();
     super.dispose();
+  }
+
+  void _disposeChannel() {
+    final ch = _kotChannel;
+    _kotChannel = null;
+    _isChannelHealthy = false;
+    if (ch != null) {
+      try {
+        SupabaseConfig.client.removeChannel(ch);
+      } catch (_) {
+        try {
+          ch.unsubscribe();
+        } catch (_) {}
+      }
+    }
+  }
+
+  void _onWake() {
+    if (!mounted || widget.initialTickets != null) return;
+    if (!ConnectivityService().isOnline.value) return;
+    if (!_isChannelHealthy || _kotChannel == null) {
+      _resubscribeTimer?.cancel();
+      _resubscribeAttempt = 0;
+      _setupRealtimeSubscription();
+    }
+    _loadTickets(silent: true);
+  }
+
+  void _scheduleResubscribe() {
+    if (!mounted || !ConnectivityService().isOnline.value) return;
+    if (_resubscribeTimer?.isActive ?? false) return;
+    const delays = [2, 5, 15];
+    final delaySec = delays[_resubscribeAttempt.clamp(0, delays.length - 1)];
+    _resubscribeAttempt++;
+    _resubscribeTimer = Timer(Duration(seconds: delaySec), () {
+      if (!mounted || !ConnectivityService().isOnline.value) return;
+      _setupRealtimeSubscription();
+    });
   }
 
   void _toggleTvMode() {
@@ -72,8 +121,11 @@ class _KDSScreenState extends State<KDSScreen> {
   void _setupRealtimeSubscription() {
     final restaurantId = AccessController().restaurantId;
     if (restaurantId == null || restaurantId.isEmpty) return;
+    _resubscribeTimer?.cancel();
+    _disposeChannel();
     try {
-      _kotChannel = SupabaseConfig.client
+      late final RealtimeChannel channel;
+      channel = SupabaseConfig.client
           .channel('kds:kitchen_orders:$restaurantId')
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
@@ -84,11 +136,63 @@ class _KDSScreenState extends State<KDSScreen> {
               column: 'restaurant_id',
               value: restaurantId,
             ),
-            callback: _applyRealtimeKotEvent,
+            callback: (payload) {
+              if (!mounted || !identical(_kotChannel, channel)) return;
+              _applyRealtimeKotEvent(payload);
+            },
           )
-          .subscribe();
+          .onPostgresChanges(
+            event: PostgresChangeEvent.update,
+            schema: 'public',
+            table: 'orders',
+            filter: PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'restaurant_id',
+              value: restaurantId,
+            ),
+            callback: (payload) {
+              if (!mounted || !identical(_kotChannel, channel)) return;
+              final newRec = payload.newRecord;
+              final orderId = newRec['id']?.toString();
+              if (orderId == null || orderId.isEmpty) return;
+              final st = (newRec['status'] ?? '').toString().toLowerCase();
+              final ps = (newRec['payment_status'] ?? '').toString().toLowerCase();
+              final hasPm = (newRec['payment_method'] ?? '').toString().trim().isNotEmpty;
+              final isClosed = st == 'completed' ||
+                  st == 'cancelled' ||
+                  st == 'nc' ||
+                  (st == 'pending' &&
+                      (ps == 'paid' || ps == 'completed' || ps == 'refunded') &&
+                      hasPm);
+              if (isClosed) {
+                final before = _rawKotRows.length;
+                _rawKotRows = _rawKotRows
+                    .where((r) => r['order_id']?.toString() != orderId)
+                    .toList();
+                if (_rawKotRows.length != before) {
+                  setState(() => _tickets = _mapKotRows(_rawKotRows));
+                }
+              }
+            },
+          );
+      _kotChannel = channel;
+      channel.subscribe((status, error) {
+        if (!mounted || !identical(_kotChannel, channel)) return;
+        if (status == RealtimeSubscribeStatus.subscribed) {
+          _isChannelHealthy = true;
+          _resubscribeAttempt = 0;
+        } else if (status == RealtimeSubscribeStatus.channelError ||
+            status == RealtimeSubscribeStatus.timedOut ||
+            status == RealtimeSubscribeStatus.closed) {
+          _isChannelHealthy = false;
+          debugPrint('[KDSScreen] Realtime $status: $error');
+          _scheduleResubscribe();
+        }
+      });
     } catch (e) {
       debugPrint('[KDSScreen] Realtime setup note: $e');
+      _isChannelHealthy = false;
+      _scheduleResubscribe();
     }
   }
 
@@ -152,6 +256,17 @@ class _KDSScreenState extends State<KDSScreen> {
     setState(() => _tickets = _mapKotRows(_rawKotRows));
   }
 
+  static String _formatElapsed(int minutes) {
+    if (minutes < 0) return '0m';
+    if (minutes < 60) return '${minutes}m';
+    final hours = minutes ~/ 60;
+    final remMin = minutes % 60;
+    if (hours < 24) return remMin > 0 ? '${hours}h ${remMin}m' : '${hours}h';
+    final days = hours ~/ 24;
+    final remHours = hours % 24;
+    return remHours > 0 ? '${days}d ${remHours}h' : '${days}d';
+  }
+
   List<Map<String, dynamic>> _mapKotRows(List<Map<String, dynamic>> rows) {
     return rows.where((row) {
       final st = (row['status'] ?? '').toString().toLowerCase();
@@ -190,7 +305,9 @@ class _KDSScreenState extends State<KDSScreen> {
       final src = row['source']?.toString().trim();
       final cust = row['customer_name']?.toString().trim();
       final displayTarget = (tableNum != null && tableNum.isNotEmpty)
-          ? 'Table $tableNum'
+          ? (tableNum.toLowerCase().startsWith('table')
+              ? tableNum
+              : 'Table $tableNum')
           : ((src != null && src.isNotEmpty)
               ? src
               : ((cust != null && cust.isNotEmpty) ? cust : 'Counter'));
@@ -199,7 +316,8 @@ class _KDSScreenState extends State<KDSScreen> {
         'id': row['id'].toString(),
         'order_id': row['order_id']?.toString(),
         'table': displayTarget,
-        'elapsed': '${diff}m',
+        'elapsed': _formatElapsed(diff),
+        'elapsedMinutes': diff,
         'status': isCooking ? 'cooking' : 'pending',
         'station': items.isNotEmpty ? items.first['station'] : 'Kitchen',
         'items': items,
@@ -208,24 +326,74 @@ class _KDSScreenState extends State<KDSScreen> {
     }).toList();
   }
 
-  Future<void> _loadTickets() async {
-    setState(() => _isLoading = true);
+  Future<void> _loadTickets({bool silent = false}) async {
+    if (!silent) {
+      setState(() => _isLoading = true);
+    }
     final restaurantId = AccessController().restaurantId;
 
     if (restaurantId != null && restaurantId.isNotEmpty) {
       List<Map<String, dynamic>> rows = [];
+      Object? loadError;
       if (ConnectivityService().isOnline.value) {
         try {
-          final kotRes = await SupabaseConfig.client
+          var kotQuery = SupabaseConfig.client
               .from('kitchen_orders')
               .select(
                 'id, order_id, source, table_number, customer_name, status, priority, round_number, created_at, items',
               )
               .eq('restaurant_id', restaurantId)
-              .inFilter('status', ['new', 'pending', 'cooking', 'preparing'])
-              .order('created_at', ascending: true);
+              .inFilter('status', ['new', 'pending', 'cooking', 'preparing']);
+          if (_todayOnly) {
+            final now = DateTime.now();
+            final startOfTodayUtc =
+                DateTime(now.year, now.month, now.day).toUtc().toIso8601String();
+            kotQuery = kotQuery.gte('created_at', startOfTodayUtc);
+          }
+          final kotRes = await SupabaseConfig.runRead(
+            () => kotQuery.order('created_at', ascending: true),
+          );
 
-          rows = List<Map<String, dynamic>>.from(kotRes);
+          final rawKot = List<Map<String, dynamic>>.from(kotRes);
+          final orderIds = rawKot
+              .map((r) => r['order_id']?.toString())
+              .whereType<String>()
+              .where((id) => id.isNotEmpty)
+              .toSet()
+              .toList();
+
+          final closedOrderIds = <String>{};
+          if (orderIds.isNotEmpty) {
+            try {
+              final parentRes = await SupabaseConfig.runRead(
+                () => SupabaseConfig.client
+                    .from('orders')
+                    .select('id, status, payment_status, payment_method')
+                    .inFilter('id', orderIds),
+              );
+              for (final po in List<Map<String, dynamic>>.from(parentRes)) {
+                final st = (po['status'] ?? '').toString().toLowerCase();
+                final ps = (po['payment_status'] ?? '').toString().toLowerCase();
+                final hasPm =
+                    (po['payment_method'] ?? '').toString().trim().isNotEmpty;
+                if (st == 'completed' ||
+                    st == 'cancelled' ||
+                    st == 'nc' ||
+                    (st == 'pending' &&
+                        (ps == 'paid' || ps == 'completed' || ps == 'refunded') &&
+                        hasPm)) {
+                  closedOrderIds.add(po['id'].toString());
+                }
+              }
+            } catch (e) {
+              debugPrint('[KDSScreen] Parent order check note: $e');
+            }
+          }
+
+          rows = rawKot.where((r) {
+            final oid = r['order_id']?.toString();
+            return oid == null || oid.isEmpty || !closedOrderIds.contains(oid);
+          }).toList();
           await OfflineSyncManager().saveSnapshot(
             'kitchen_orders',
             restaurantId,
@@ -233,8 +401,11 @@ class _KDSScreenState extends State<KDSScreen> {
           );
           ConnectivityService().reportNetworkSuccess();
         } catch (e) {
+          loadError = e;
           debugPrint('[KDSScreen] Error loading tickets: $e');
-          ConnectivityService().reportNetworkFailure();
+          if (SupabaseConfig.isTransientNetworkError(e)) {
+            ConnectivityService().reportNetworkFailure();
+          }
         }
       }
 
@@ -249,6 +420,26 @@ class _KDSScreenState extends State<KDSScreen> {
         restaurantId,
         rows,
       );
+
+      if (loadError != null && !silent && mounted) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              merged.isNotEmpty
+                  ? 'Showing cached tickets (sync failed)'
+                  : 'Could not load kitchen tickets. Check connection.',
+            ),
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: AppColors.destructive,
+            action: SnackBarAction(
+              label: 'Retry',
+              textColor: Colors.white,
+              onPressed: () => _loadTickets(),
+            ),
+          ),
+        );
+      }
 
       if (merged.isNotEmpty || !kDebugMode) {
         if (!mounted) return;
@@ -295,12 +486,33 @@ class _KDSScreenState extends State<KDSScreen> {
     ];
   }
 
-  List<Map<String, dynamic>> get _filteredTickets {
+  int get _newCount =>
+      _stationFilteredTickets.where((t) => t['status'] != 'cooking').length;
+
+  int get _cookingCount =>
+      _stationFilteredTickets.where((t) => t['status'] == 'cooking').length;
+
+  int get _lateCount => _stationFilteredTickets
+      .where((t) => ((t['elapsedMinutes'] as int?) ?? 0) >= 15)
+      .length;
+
+  List<Map<String, dynamic>> get _stationFilteredTickets {
     if (_selectedStation == 'All') return _tickets;
     return _tickets.where((t) {
       final station = (t['station'] ?? 'Curry').toString().toLowerCase();
       return station == _selectedStation.toLowerCase();
     }).toList();
+  }
+
+  List<Map<String, dynamic>> get _filteredTickets {
+    final base = _stationFilteredTickets;
+    if (_statusTab == 'new') {
+      return base.where((t) => t['status'] != 'cooking').toList();
+    }
+    if (_statusTab == 'cooking') {
+      return base.where((t) => t['status'] == 'cooking').toList();
+    }
+    return base;
   }
 
   Future<void> _advanceTicketStatus(Map<String, dynamic> ticket) async {
@@ -346,10 +558,12 @@ class _KDSScreenState extends State<KDSScreen> {
                 .update({'status': 'preparing', 'updated_at': nowIso})
                 .eq('id', linkedOrderId);
           } else {
-            final siblings = await SupabaseConfig.client
-                .from('kitchen_orders')
-                .select('id, status')
-                .eq('order_id', linkedOrderId);
+            final siblings = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('kitchen_orders')
+                  .select('id, status')
+                  .eq('order_id', linkedOrderId),
+            );
 
             final allReady = siblings.every((s) {
               final st = s['status']?.toString().toLowerCase();
@@ -472,7 +686,22 @@ class _KDSScreenState extends State<KDSScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: ListView(
               scrollDirection: Axis.horizontal,
-              children: ['All', 'Curry', 'Tandoor', 'Beverage', 'Dessert'].map((station) {
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: FilterChip(
+                    label: Text(_todayOnly ? 'Today' : 'All Time'),
+                    selected: _todayOnly,
+                    selectedColor: AppColors.available.withValues(alpha: 0.18),
+                    checkmarkColor: AppColors.available,
+                    avatar: const Icon(LucideIcons.calendar, size: 14),
+                    onSelected: (v) {
+                      setState(() => _todayOnly = v);
+                      _loadTickets();
+                    },
+                  ),
+                ),
+                ...['All', 'Curry', 'Tandoor', 'Beverage', 'Dessert'].map((station) {
                 final isSelected = _selectedStation == station;
                 return Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -491,10 +720,55 @@ class _KDSScreenState extends State<KDSScreen> {
                     },
                   ),
                 );
-              }).toList(),
+              }),
+              ],
             ),
           ),
           const Divider(height: 1),
+          // Status pill tabs matching React KDS
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+            child: Row(
+              children: [
+                _buildStatusTabChip('all', 'All', _stationFilteredTickets.length, AppColors.primary),
+                const SizedBox(width: 8),
+                _buildStatusTabChip('new', 'New', _newCount, const Color(0xFFF97316)),
+                const SizedBox(width: 8),
+                _buildStatusTabChip('cooking', 'Prep', _cookingCount, AppColors.info),
+              ],
+            ),
+          ),
+          if (_lateCount > 0)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppColors.destructive.withValues(alpha: _tvMode ? 0.18 : 0.08),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: AppColors.destructive.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    LucideIcons.alertTriangle,
+                    size: 16,
+                    color: AppColors.destructive,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '$_lateCount Late Order${_lateCount > 1 ? 's' : ''} (>15 min)',
+                    style: GoogleFonts.inter(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.destructive,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           if (_isLoading)
             const LinearProgressIndicator(minHeight: 2, color: AppColors.primary),
           Expanded(
@@ -557,61 +831,196 @@ class _KDSScreenState extends State<KDSScreen> {
     );
   }
 
+  Widget _buildStatusTabChip(
+    String value,
+    String label,
+    int count,
+    Color color,
+  ) {
+    final selected = _statusTab == value;
+    return Expanded(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => setState(() => _statusTab = value),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
+          decoration: BoxDecoration(
+            color: selected
+                ? color
+                : (_tvMode ? const Color(0xFF1E293B) : context.cardColor),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: selected ? color : (_tvMode ? Colors.white24 : context.borderColor),
+            ),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                label,
+                style: GoogleFonts.poppins(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: selected
+                      ? Colors.white
+                      : (_tvMode ? Colors.white70 : context.textColor),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: BoxDecoration(
+                  color: selected
+                      ? Colors.white.withValues(alpha: 0.25)
+                      : color.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  '$count',
+                  style: GoogleFonts.inter(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: selected ? Colors.white : color,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildTicketCard(BuildContext context, Map<String, dynamic> ticket) {
     final isCooking = ticket['status'] == 'cooking';
+    final elapsedMins = (ticket['elapsedMinutes'] as int?) ?? 0;
+    final isLate = elapsedMins >= 15;
+    final rawId = (ticket['id'] ?? '').toString();
+    final shortId = rawId.length > 6 ? rawId.substring(0, 6).toUpperCase() : rawId.toUpperCase();
+    final borderColor = isLate
+        ? AppColors.destructive
+        : (isCooking ? AppColors.occupied : context.borderColor);
 
     return Card(
-      margin: const EdgeInsets.only(bottom: 16),
+      margin: const EdgeInsets.only(bottom: 14),
+      elevation: 0,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
         side: BorderSide(
-          color: isCooking ? AppColors.occupied : context.borderColor,
-          width: isCooking ? 2 : 1,
+          color: borderColor,
+          width: (isLate || isCooking) ? 1.8 : 1,
         ),
       ),
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Expanded(
-                  child: Row(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Flexible(
-                        child: Text(
-                          '#${ticket['id']}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.poppins(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 17,
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          if (isLate)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.destructive,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                'DELAYED',
+                                style: GoogleFonts.inter(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.white,
+                                  letterSpacing: 0.4,
+                                ),
+                              ),
+                            ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: (isCooking
+                                      ? AppColors.info
+                                      : const Color(0xFFF97316))
+                                  .withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              isCooking ? 'PREP' : 'NEW',
+                              style: GoogleFonts.inter(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w800,
+                                color: isCooking
+                                    ? AppColors.info
+                                    : const Color(0xFFF97316),
+                              ),
+                            ),
                           ),
-                        ),
+                          Text(
+                            '#$shortId',
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: context.mutedTextColor,
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 8),
-                      Chip(
-                        label: Text(ticket['table']),
-                        backgroundColor: context.surfaceMutedColor,
-                        visualDensity: VisualDensity.compact,
+                      const SizedBox(height: 6),
+                      Text(
+                        (ticket['table'] ?? 'Counter').toString(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.poppins(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 16,
+                        ),
                       ),
                     ],
                   ),
                 ),
-                Row(
-                  children: [
-                    const Icon(LucideIcons.clock, size: 14, color: AppColors.occupied),
-                    const SizedBox(width: 4),
-                    Text(
-                      ticket['elapsed'],
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        color: AppColors.occupied,
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: (isLate ? AppColors.destructive : AppColors.occupied)
+                        .withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        LucideIcons.clock,
+                        size: 13,
+                        color: isLate ? AppColors.destructive : AppColors.occupied,
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 4),
+                      Text(
+                        (ticket['elapsed'] ?? '0m').toString(),
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: isLate ? AppColors.destructive : AppColors.occupied,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),

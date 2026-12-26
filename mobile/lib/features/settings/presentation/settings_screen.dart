@@ -233,7 +233,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await service.setActiveTransport(_transport);
 
     final bytes = service.buildReceiptBytes(
-      restaurantName: AccessController().restaurantName ?? 'Tasty Bite Harbor',
+      restaurantName: AccessController().restaurantName ?? 'SwadeshiPOS',
       orderNumber: 'TEST-001',
       tableName: _paperWidth == 48 ? '80mm (48 cols)' : '58mm (32 cols)',
       items: const [
@@ -274,7 +274,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (rid != null && rid.isNotEmpty && AccessController().isAdmin) {
         await SupabaseConfig.client
             .from('restaurants')
-            .update({'upi_vpa': vpa}).eq('id', rid);
+            .update({'upi_id': vpa}).eq('id', rid);
       }
     } catch (e) {
       debugPrint('[Settings] UPI DB sync note: $e');
@@ -313,7 +313,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final user = SupabaseConfig.currentUserOrNull;
     final email = user?.email ?? 'Terminal User (${access.userId ?? "Demo"})';
     final role = access.isAdmin ? 'Administrator / Owner' : 'Staff Member';
-    final restaurant = access.restaurantName ?? 'Tasty Bite Harbor';
+    final restaurant = access.restaurantName ?? 'SwadeshiPOS';
     final isBtActive = _transport == PrinterTransport.bluetooth;
     final printerReady = isBtActive ? _isBtConnected : (_lanReachable == true);
 

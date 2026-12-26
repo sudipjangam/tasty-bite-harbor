@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:lucide_icons/lucide_icons.dart';
 import 'package:intl/intl.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/network/supabase_config.dart';
 import '../../../core/access/access_controller.dart';
@@ -27,11 +29,144 @@ class _TablesScreenState extends State<TablesScreen> {
   String _searchQuery = '';
 
   final currencyFormatter = NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
+  RealtimeChannel? _tablesChannel;
+  Timer? _realtimeDebounce;
+  Timer? _resubscribeTimer;
+  bool _isChannelHealthy = false;
+  int _resubscribeAttempt = 0;
 
   @override
   void initState() {
     super.initState();
+    ConnectivityService().wakeRevision.addListener(_onWake);
     _loadTables();
+    _setupRealtime();
+  }
+
+  @override
+  void dispose() {
+    ConnectivityService().wakeRevision.removeListener(_onWake);
+    _realtimeDebounce?.cancel();
+    _resubscribeTimer?.cancel();
+    _disposeChannel();
+    super.dispose();
+  }
+
+  void _disposeChannel() {
+    final ch = _tablesChannel;
+    _tablesChannel = null;
+    _isChannelHealthy = false;
+    if (ch != null) {
+      try {
+        SupabaseConfig.client.removeChannel(ch);
+      } catch (_) {
+        try {
+          ch.unsubscribe();
+        } catch (_) {}
+      }
+    }
+  }
+
+  void _onWake() {
+    if (!mounted) return;
+    if (!ConnectivityService().isOnline.value) return;
+    if (!_isChannelHealthy || _tablesChannel == null) {
+      _resubscribeTimer?.cancel();
+      _resubscribeAttempt = 0;
+      _setupRealtime();
+    }
+    _loadTables(silent: true);
+  }
+
+  void _scheduleResubscribe() {
+    if (!mounted || !ConnectivityService().isOnline.value) return;
+    if (_resubscribeTimer?.isActive ?? false) return;
+    const delays = [2, 5, 15];
+    final delaySec = delays[_resubscribeAttempt.clamp(0, delays.length - 1)];
+    _resubscribeAttempt++;
+    _resubscribeTimer = Timer(Duration(seconds: delaySec), () {
+      if (!mounted || !ConnectivityService().isOnline.value) return;
+      _setupRealtime();
+    });
+  }
+
+  void _setupRealtime() {
+    final restaurantId = AccessController().restaurantId;
+    if (restaurantId == null || restaurantId.isEmpty) return;
+    _resubscribeTimer?.cancel();
+    _disposeChannel();
+    try {
+      late final RealtimeChannel channel;
+      channel = SupabaseConfig.client
+          .channel('tables:live:$restaurantId')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'restaurant_tables',
+            filter: PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'restaurant_id',
+              value: restaurantId,
+            ),
+            callback: (_) {
+              if (!mounted || !identical(_tablesChannel, channel)) return;
+              _scheduleReload();
+            },
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'orders',
+            filter: PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'restaurant_id',
+              value: restaurantId,
+            ),
+            callback: (_) {
+              if (!mounted || !identical(_tablesChannel, channel)) return;
+              _scheduleReload();
+            },
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'kitchen_orders',
+            filter: PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'restaurant_id',
+              value: restaurantId,
+            ),
+            callback: (_) {
+              if (!mounted || !identical(_tablesChannel, channel)) return;
+              _scheduleReload();
+            },
+          );
+      _tablesChannel = channel;
+      channel.subscribe((status, error) {
+        if (!mounted || !identical(_tablesChannel, channel)) return;
+        if (status == RealtimeSubscribeStatus.subscribed) {
+          _isChannelHealthy = true;
+          _resubscribeAttempt = 0;
+        } else if (status == RealtimeSubscribeStatus.channelError ||
+            status == RealtimeSubscribeStatus.timedOut ||
+            status == RealtimeSubscribeStatus.closed) {
+          _isChannelHealthy = false;
+          debugPrint('[TablesScreen] Realtime $status: $error');
+          _scheduleResubscribe();
+        }
+      });
+    } catch (e) {
+      debugPrint('[TablesScreen] Realtime setup note: $e');
+      _isChannelHealthy = false;
+      _scheduleResubscribe();
+    }
+  }
+
+  void _scheduleReload() {
+    _realtimeDebounce?.cancel();
+    _realtimeDebounce = Timer(const Duration(milliseconds: 250), () {
+      if (mounted) _loadTables(silent: true);
+    });
   }
 
   List<RestaurantTable> _getDefaultTables() {
@@ -149,19 +284,24 @@ class _TablesScreenState extends State<TablesScreen> {
     ];
   }
 
-  Future<void> _loadTables() async {
-    setState(() => _isLoading = true);
+  Future<void> _loadTables({bool silent = false}) async {
+    if (!silent) {
+      setState(() => _isLoading = true);
+    }
 
     final restaurantId = AccessController().restaurantId;
     if (restaurantId != null && restaurantId.isNotEmpty) {
       List<Map<String, dynamic>> rows = [];
+      Object? loadError;
       if (ConnectivityService().isOnline.value) {
         try {
-          final response = await SupabaseConfig.client
-              .from('restaurant_tables')
-              .select()
-              .eq('restaurant_id', restaurantId)
-              .order('name');
+          final response = await SupabaseConfig.runRead(
+            () => SupabaseConfig.client
+                .from('restaurant_tables')
+                .select()
+                .eq('restaurant_id', restaurantId)
+                .order('name'),
+          );
           rows = List<Map<String, dynamic>>.from(response);
           await OfflineSyncManager().saveSnapshot(
             'restaurant_tables',
@@ -170,8 +310,11 @@ class _TablesScreenState extends State<TablesScreen> {
           );
           ConnectivityService().reportNetworkSuccess();
         } catch (e) {
+          loadError = e;
           debugPrint('[TablesScreen] Supabase fetch fallback: $e');
-          ConnectivityService().reportNetworkFailure();
+          if (SupabaseConfig.isTransientNetworkError(e)) {
+            ConnectivityService().reportNetworkFailure();
+          }
         }
       }
 
@@ -183,6 +326,25 @@ class _TablesScreenState extends State<TablesScreen> {
       }
 
       if (!mounted) return;
+      if (loadError != null && !silent) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              rows.isNotEmpty
+                  ? 'Showing cached tables (sync failed)'
+                  : 'Could not load tables. Check connection.',
+            ),
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: AppColors.destructive,
+            action: SnackBarAction(
+              label: 'Retry',
+              textColor: Colors.white,
+              onPressed: () => _loadTables(),
+            ),
+          ),
+        );
+      }
       if (rows.isNotEmpty || !kDebugMode) {
         setState(() {
           _tables = rows.map((row) => RestaurantTable.fromJson(row)).toList();
@@ -618,7 +780,7 @@ class _TablesScreenState extends State<TablesScreen> {
               ),
             ),
             Text(
-              'Live Floor Plan • Dine-In Operations',
+              'Tables & Seating • Dine-In Operations',
               style: GoogleFonts.inter(
                 fontSize: 12,
                 color: textMuted,

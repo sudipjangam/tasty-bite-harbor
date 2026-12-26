@@ -1,23 +1,23 @@
 import 'dart:async';
-import 'dart:convert';
+
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:lucide_icons/lucide_icons.dart';
-import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:uuid/uuid.dart';
-import '../../../core/theme/app_theme.dart';
-import '../../../core/network/supabase_config.dart';
+
 import '../../../core/access/access_controller.dart';
-import '../../../core/hardware/thermal_printer_service.dart';
+import '../../../core/network/supabase_config.dart';
 import '../../../core/offline/connectivity_service.dart';
 import '../../../core/offline/offline_sync_manager.dart';
-import '../../../core/offline/order_payload_helper.dart';
-import '../../../core/responsive/responsive_layout.dart';
-import '../../pos/models/pos_models.dart';
-import '../../pos/presentation/payment_dialog.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../security/presentation/widgets/bill_cancellation_logs_sheet.dart';
+import '../data/orders_bill_actions.dart';
+import 'widgets/edit_order_modal.dart';
+import 'widgets/manager_pin_cancel_dialog.dart';
+import 'widgets/order_card.dart';
+import 'widgets/orders_filter_bar.dart';
+import 'widgets/owner_toast_overlay.dart';
+import 'widgets/qr_approval_queue_banner.dart';
 
 class OrdersScreen extends StatefulWidget {
   const OrdersScreen({super.key});
@@ -27,40 +27,166 @@ class OrdersScreen extends StatefulWidget {
 }
 
 class _OrdersScreenState extends State<OrdersScreen> {
-  final currencyFormatter = NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
-  final timeFormatter = DateFormat('hh:mm a');
   final TextEditingController _searchController = TextEditingController();
+  final OwnerToastController _ownerToastController = OwnerToastController();
 
   List<Map<String, dynamic>> _orders = [];
   bool _isLoading = true;
-  String _selectedStatus = 'all'; // all, pending, preparing, ready, completed, held, cancelled, pay_later
-  String _dateFilter = 'today';   // today, yesterday, 7days, all
-  final String _sourceFilter = 'all';   // all, pos, qsr, table, swiggy, zomato
-  String _sortBy = 'newest';      // newest, oldest, highest
+  bool _isChannelHealthy = false;
+  bool _isOnline = true;
 
-  RealtimeChannel? _ordersSubscription;
+  String _selectedStatus = 'all';
+  String _dateFilter = 'today';
+  String _sourceFilter = 'all';
+  String _sortBy = 'newest';
+
+  final Set<String> _busyQrOrderIds = <String>{};
+  final Set<String> _seenNotificationIds = <String>{};
+  final Map<String, int> _recentToastSignatures = <String, int>{};
+
+  RealtimeChannel? _realtimeChannel;
+  Timer? _resubscribeTimer;
+  Timer? _reloadDebounceTimer;
+  int _resubscribeAttempt = 0;
 
   @override
   void initState() {
     super.initState();
+    _isOnline = ConnectivityService().isOnline.value;
+    ConnectivityService().isOnline.addListener(_onConnectivityChanged);
+    ConnectivityService().wakeRevision.addListener(_onWake);
     _loadOrders();
-    _setupRealtimeSubscription();
+    _setupRealtime();
   }
 
   @override
   void dispose() {
-    _ordersSubscription?.unsubscribe();
+    ConnectivityService().isOnline.removeListener(_onConnectivityChanged);
+    ConnectivityService().wakeRevision.removeListener(_onWake);
+    _resubscribeTimer?.cancel();
+    _reloadDebounceTimer?.cancel();
+    _disposeChannel();
+    _ownerToastController.dispose();
     _searchController.dispose();
     super.dispose();
   }
 
-  void _setupRealtimeSubscription() {
-    final restaurantId = AccessController().restaurantId;
-    if (restaurantId == null || restaurantId.isEmpty) return;
+  String get _restaurantId => AccessController().restaurantId?.trim() ?? '';
+
+  String get _restaurantName {
+    final name = AccessController().restaurantName?.trim() ?? '';
+    return name.isNotEmpty ? name : 'SwadeshiPOS';
+  }
+
+  bool get _canViewRevenue {
+    final a = AccessController();
+    return a.isAdmin ||
+        a.isSuperAdmin ||
+        a.hasPermission('reports.view') ||
+        a.hasPermission('analytics.view') ||
+        a.hasPermission('orders.revenue');
+  }
+
+  bool get _canExport {
+    final a = AccessController();
+    return a.isAdmin ||
+        a.isSuperAdmin ||
+        a.hasPermission('orders.export') ||
+        a.hasPermission('reports.export') ||
+        a.hasPermission('reports.view');
+  }
+
+  bool get _canViewCancelLogs {
+    final a = AccessController();
+    return a.isAdmin ||
+        a.isSuperAdmin ||
+        a.hasPermission('security.view') ||
+        a.hasPermission('bill_cancellations.view') ||
+        a.hasPermission('orders.cancel');
+  }
+
+  bool get _canManagePriority {
+    final a = AccessController();
+    return a.isAdmin ||
+        a.isSuperAdmin ||
+        a.hasPermission('orders.manage') ||
+        a.hasPermission('orders.update');
+  }
+
+  String get _dateRangeLabel {
+    for (final entry in OrdersFilterBar.dateOptions) {
+      if (entry.key == _dateFilter) return entry.value;
+    }
+    return _dateFilter;
+  }
+
+  // ─── Connectivity, Realtime & Wake Recovery ───────────────────────────────
+
+  void _onConnectivityChanged() {
+    if (!mounted) return;
+    final online = ConnectivityService().isOnline.value;
+    setState(() => _isOnline = online);
+    if (online) {
+      _resubscribeAttempt = 0;
+      _setupRealtime();
+      _loadOrders(silent: true);
+    }
+  }
+
+  void _onWake() {
+    if (!mounted || !ConnectivityService().isOnline.value) return;
+    if (!_isChannelHealthy || _realtimeChannel == null) {
+      _resubscribeTimer?.cancel();
+      _resubscribeAttempt = 0;
+      _setupRealtime();
+    }
+    _loadOrders(silent: true);
+  }
+
+  void _disposeChannel() {
+    final ch = _realtimeChannel;
+    _realtimeChannel = null;
+    _isChannelHealthy = false;
+    if (ch != null) {
+      try {
+        SupabaseConfig.client.removeChannel(ch);
+      } catch (_) {
+        try {
+          ch.unsubscribe();
+        } catch (_) {}
+      }
+    }
+  }
+
+  void _scheduleResubscribe() {
+    if (!mounted || !ConnectivityService().isOnline.value) return;
+    if (_resubscribeTimer?.isActive ?? false) return;
+    const delays = [2, 5, 15];
+    final delaySec = delays[_resubscribeAttempt.clamp(0, delays.length - 1)];
+    _resubscribeAttempt++;
+    _resubscribeTimer = Timer(Duration(seconds: delaySec), () {
+      if (!mounted || !ConnectivityService().isOnline.value) return;
+      _setupRealtime();
+    });
+  }
+
+  void _scheduleReload() {
+    _reloadDebounceTimer?.cancel();
+    _reloadDebounceTimer = Timer(const Duration(milliseconds: 350), () {
+      if (mounted) _loadOrders(silent: true);
+    });
+  }
+
+  void _setupRealtime() {
+    final rid = _restaurantId;
+    if (rid.isEmpty) return;
+    _resubscribeTimer?.cancel();
+    _disposeChannel();
 
     try {
-      _ordersSubscription = SupabaseConfig.client
-          .channel('public:orders:$restaurantId')
+      late final RealtimeChannel thisChannel;
+      thisChannel = SupabaseConfig.client
+          .channel('orders:live:$rid')
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
@@ -68,76 +194,167 @@ class _OrdersScreenState extends State<OrdersScreen> {
             filter: PostgresChangeFilter(
               type: PostgresChangeFilterType.eq,
               column: 'restaurant_id',
-              value: restaurantId,
+              value: rid,
             ),
-            callback: _applyRealtimeOrderEvent,
+            callback: (payload) {
+              if (!mounted || !identical(thisChannel, _realtimeChannel)) return;
+              _applyRealtimeOrderEvent(payload);
+            },
           )
-          .subscribe();
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'kitchen_orders',
+            filter: PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'restaurant_id',
+              value: rid,
+            ),
+            callback: (_) {
+              if (!mounted || !identical(thisChannel, _realtimeChannel)) return;
+              _scheduleReload();
+            },
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.insert,
+            schema: 'public',
+            table: 'owner_notifications',
+            filter: PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'restaurant_id',
+              value: rid,
+            ),
+            callback: (payload) {
+              if (!mounted || !identical(thisChannel, _realtimeChannel)) return;
+              _handleOwnerNotification(payload.newRecord);
+            },
+          );
+
+      _realtimeChannel = thisChannel;
+      thisChannel.subscribe((status, error) {
+        if (!mounted || !identical(thisChannel, _realtimeChannel)) return;
+        if (status == RealtimeSubscribeStatus.subscribed) {
+          setState(() => _isChannelHealthy = true);
+          _resubscribeAttempt = 0;
+        } else if (status == RealtimeSubscribeStatus.channelError ||
+            status == RealtimeSubscribeStatus.timedOut ||
+            status == RealtimeSubscribeStatus.closed) {
+          setState(() => _isChannelHealthy = false);
+          debugPrint('[OrdersScreen] Realtime $status: $error');
+          _scheduleResubscribe();
+        }
+      });
     } catch (e) {
-      debugPrint('[OrdersScreen] Realtime error: $e');
+      debugPrint('[OrdersScreen] Realtime setup error: $e');
+      if (mounted) setState(() => _isChannelHealthy = false);
+      _scheduleResubscribe();
     }
+  }
+
+  void _handleOwnerNotification(Map<String, dynamic> record) {
+    final id = record['id']?.toString().trim() ?? '';
+    final type = (record['type'] ?? '').toString().toLowerCase().trim();
+    if (type != 'bill_cancel_denied' &&
+        type != 'bill_cancelled' &&
+        type != 'bill_cancel_approved') {
+      return;
+    }
+    if (id.isNotEmpty && !_seenNotificationIds.add(id)) return;
+    if (_seenNotificationIds.length > 200) {
+      _seenNotificationIds.remove(_seenNotificationIds.first);
+    }
+
+    final title = (record['title'] ?? '').toString().trim();
+    final message = (record['message'] ?? '').toString().trim();
+    if (title.isEmpty && message.isEmpty) return;
+
+    _showOwnerToast(
+      title.isNotEmpty ? title : 'Security Alert',
+      message,
+      type == 'bill_cancel_denied',
+    );
+  }
+
+  void _showOwnerToast(String title, String message, bool isError) {
+    if (!mounted) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    _recentToastSignatures.removeWhere((_, ts) => nowMs - ts > 15000);
+    final sig = '${title.trim().toLowerCase()}|${message.trim().toLowerCase()}';
+    final lastTs = _recentToastSignatures[sig];
+    if (lastTs != null && nowMs - lastTs < 8000) return;
+    _recentToastSignatures[sig] = nowMs;
+
+    OwnerToastOverlay.show(
+      context,
+      title: title,
+      message: message,
+      isError: isError,
+      controller: _ownerToastController,
+    );
+  }
+
+  // ─── Data Loading & Filtering ─────────────────────────────────────────────
+
+  ({DateTime? startUtc, DateTime? endUtc}) _dateBounds() {
+    final now = DateTime.now();
+    final startOfToday = DateTime(now.year, now.month, now.day).toUtc();
+    return switch (_dateFilter) {
+      'today' => (startUtc: startOfToday, endUtc: null),
+      'yesterday' => (
+          startUtc: DateTime(now.year, now.month, now.day - 1).toUtc(),
+          endUtc: startOfToday,
+        ),
+      'last7days' => (
+          startUtc: DateTime(now.year, now.month, now.day - 6).toUtc(),
+          endUtc: null,
+        ),
+      'last30days' => (
+          startUtc: DateTime(now.year, now.month, now.day - 29).toUtc(),
+          endUtc: null,
+        ),
+      'lastMonth' => (
+          startUtc: DateTime(now.year, now.month - 1, 1).toUtc(),
+          endUtc: DateTime(now.year, now.month, 1).toUtc(),
+        ),
+      _ => (startUtc: null, endUtc: null),
+    };
   }
 
   bool _matchesOrderFilters(Map<String, dynamic> row) {
     if (_sourceFilter != 'all' &&
-        (row['source'] ?? '').toString() != _sourceFilter) {
+        (row['source'] ?? '').toString().toLowerCase() !=
+            _sourceFilter.toLowerCase()) {
       return false;
     }
-    if (_dateFilter == 'all') return true;
+    final bounds = _dateBounds();
+    if (bounds.startUtc == null && bounds.endUtc == null) return true;
     final created = DateTime.tryParse(row['created_at']?.toString() ?? '');
     if (created == null) return true;
-    final now = DateTime.now();
-    final startOfToday = DateTime(now.year, now.month, now.day).toUtc();
-    if (_dateFilter == 'today') {
-      return !created.toUtc().isBefore(startOfToday);
-    }
-    if (_dateFilter == 'yesterday') {
-      final yday = now.subtract(const Duration(days: 1));
-      final startYday = DateTime(yday.year, yday.month, yday.day).toUtc();
-      return !created.toUtc().isBefore(startYday) &&
-          created.toUtc().isBefore(startOfToday);
-    }
-    if (_dateFilter == '7days') {
-      final cutoff = now.subtract(const Duration(days: 7)).toUtc();
-      return !created.toUtc().isBefore(cutoff);
-    }
+    final utc = created.toUtc();
+    if (bounds.startUtc != null && utc.isBefore(bounds.startUtc!)) return false;
+    if (bounds.endUtc != null && !utc.isBefore(bounds.endUtc!)) return false;
     return true;
-  }
-
-  double _computeRevenueRange(List<Map<String, dynamic>> orders) {
-    return orders.where((o) {
-      final s = (o['status'] ?? '').toString().toLowerCase();
-      final type = (o['order_type'] ?? '').toString().toLowerCase();
-      return s == 'completed' && type != 'nc' && type != 'non-chargeable';
-    }).fold(
-      0.0,
-      (sum, o) =>
-          sum + ((o['total'] is num) ? (o['total'] as num).toDouble() : 0.0),
-    );
   }
 
   void _applyRealtimeOrderEvent(PostgresChangePayload payload) {
     if (!mounted) return;
     final eventType = payload.eventType;
-    final newRec = Map<String, dynamic>.from(payload.newRecord);
-    final oldRec = Map<String, dynamic>.from(payload.oldRecord);
-
     if (eventType == PostgresChangeEvent.delete) {
-      final id = oldRec['id']?.toString();
+      final id = payload.oldRecord['id']?.toString();
       if (id == null || id.isEmpty) {
-        _loadOrders(silent: true);
+        _scheduleReload();
         return;
       }
       setState(() {
         _orders = _orders.where((o) => o['id']?.toString() != id).toList();
-        _totalRevenueRange = _computeRevenueRange(_orders);
       });
       return;
     }
 
+    final newRec = Map<String, dynamic>.from(payload.newRecord);
     final id = newRec['id']?.toString();
     if (id == null || id.isEmpty) {
-      _loadOrders(silent: true);
+      _scheduleReload();
       return;
     }
 
@@ -151,114 +368,206 @@ class _OrdersScreenState extends State<OrdersScreen> {
       } else {
         updated.removeAt(idx);
       }
-    } else if (matches && eventType == PostgresChangeEvent.insert) {
-      updated.insert(0, newRec);
-    } else if (matches && eventType == PostgresChangeEvent.update) {
+    } else if (matches) {
       updated.insert(0, newRec);
     } else {
       return;
     }
 
-    setState(() {
-      _orders = updated;
-      _totalRevenueRange = _computeRevenueRange(updated);
-    });
+    setState(() => _orders = updated);
   }
 
   Future<void> _loadOrders({bool silent = false}) async {
-    if (!silent) setState(() => _isLoading = true);
-    final restaurantId = AccessController().restaurantId;
-    if (restaurantId != null && restaurantId.isNotEmpty) {
-      List<Map<String, dynamic>> serverOrders = [];
+    if (!silent && mounted) setState(() => _isLoading = true);
+    final rid = _restaurantId;
+    if (rid.isEmpty) {
+      if (mounted) setState(() => _isLoading = false);
+      return;
+    }
 
-      if (ConnectivityService().isOnline.value) {
-        try {
-          var query = SupabaseConfig.client
-              .from('orders')
-              .select('*')
-              .eq('restaurant_id', restaurantId);
-
-          final now = DateTime.now();
-          final startOfTodayUtc =
-              DateTime(now.year, now.month, now.day).toUtc().toIso8601String();
-          if (_dateFilter == 'today') {
-            query = query.gte('created_at', startOfTodayUtc);
-          } else if (_dateFilter == 'yesterday') {
-            final yday = now.subtract(const Duration(days: 1));
-            final startYdayUtc =
-                DateTime(yday.year, yday.month, yday.day).toUtc().toIso8601String();
-            query = query
-                .gte('created_at', startYdayUtc)
-                .lt('created_at', startOfTodayUtc);
-          } else if (_dateFilter == '7days') {
-            final sevenDaysAgoUtc =
-                now.subtract(const Duration(days: 7)).toUtc().toIso8601String();
-            query = query.gte('created_at', sevenDaysAgoUtc);
-          }
-
-          if (_sourceFilter != 'all') {
-            query = query.eq('source', _sourceFilter);
-          }
-
-          final res = await query.order('created_at', ascending: false).limit(150);
-          serverOrders = List<Map<String, dynamic>>.from(res);
-
-          if (_dateFilter == 'today') {
-            await OfflineSyncManager().saveSnapshot(
-              'orders',
-              restaurantId,
-              serverOrders,
-            );
-          }
-          ConnectivityService().reportNetworkSuccess();
-        } catch (e) {
-          debugPrint('[OrdersScreen] Load orders error: $e');
-          ConnectivityService().reportNetworkFailure();
+    List<Map<String, dynamic>> serverOrders = [];
+    var loadedFromServer = false;
+    if (ConnectivityService().isOnline.value) {
+      try {
+        final bounds = _dateBounds();
+        var query = SupabaseConfig.client
+            .from('orders')
+            .select('*')
+            .eq('restaurant_id', rid);
+        if (bounds.startUtc != null) {
+          query = query.gte('created_at', bounds.startUtc!.toIso8601String());
         }
-      }
+        if (bounds.endUtc != null) {
+          query = query.lt('created_at', bounds.endUtc!.toIso8601String());
+        }
+        if (_sourceFilter != 'all') {
+          query = query.eq('source', _sourceFilter);
+        }
 
-      if (serverOrders.isEmpty) {
-        serverOrders =
-            await OfflineSyncManager().loadSnapshot('orders', restaurantId);
-      }
-
-      final merged = await OfflineSyncManager().mergeWithMirrors(
-        'orders',
-        restaurantId,
-        serverOrders,
-      );
-
-      final rangeRevenue = merged.where((o) {
-        final s = (o['status'] ?? '').toString().toLowerCase();
-        final type = (o['order_type'] ?? '').toString().toLowerCase();
-        return s == 'completed' && type != 'nc' && type != 'non-chargeable';
-      }).fold(
-        0.0,
-        (sum, o) =>
-            sum + ((o['total'] is num) ? (o['total'] as num).toDouble() : 0.0),
-      );
-
-      if (mounted) {
-        setState(() {
-          _orders = merged;
-          _totalRevenueRange = rangeRevenue;
-          _isLoading = false;
-        });
-        return;
+        final limit = _dateFilter == 'today' ? 200 : 300;
+        final res = await SupabaseConfig.runRead(
+          () => query.order('created_at', ascending: false).limit(limit),
+        );
+        serverOrders = List<Map<String, dynamic>>.from(res);
+        loadedFromServer = true;
+        if (_dateFilter == 'today' && _sourceFilter == 'all') {
+          await OfflineSyncManager().saveSnapshot('orders', rid, serverOrders);
+        }
+        ConnectivityService().reportNetworkSuccess();
+      } catch (e) {
+        debugPrint('[OrdersScreen] Load error: $e');
+        ConnectivityService().reportNetworkFailure();
       }
     }
 
-    if (mounted) {
-      setState(() => _isLoading = false);
+    if (!loadedFromServer) {
+      serverOrders = await OfflineSyncManager().loadSnapshot('orders', rid);
     }
+    final merged =
+        await OfflineSyncManager().mergeWithMirrors('orders', rid, serverOrders);
+    final filteredRange = merged.where(_matchesOrderFilters).toList();
+
+    if (!mounted) return;
+    setState(() {
+      _orders = filteredRange;
+      _isLoading = false;
+    });
   }
 
-  // ─── Filter & Sort Calculations ────────────────────────────────────────────
+  // ─── Derived Metrics & Lists ──────────────────────────────────────────────
+
+  Map<String, int> get _statusCounts {
+    final counts = <String, int>{
+      'all': _orders.length,
+      'pending': 0,
+      'preparing': 0,
+      'ready': 0,
+      'completed': 0,
+      'held': 0,
+      'cancelled': 0,
+      'pay_later': 0,
+      'pending_approval': 0,
+    };
+    for (final o in _orders) {
+      final s = (o['status'] ?? '').toString().toLowerCase().trim();
+      final pm = (o['payment_method'] ?? '').toString().toLowerCase().trim();
+      if (s == 'new' || s == 'pending' || s == 'confirmed') {
+        counts['pending'] = (counts['pending'] ?? 0) + 1;
+      } else if (s == 'cooking' || s == 'preparing') {
+        counts['preparing'] = (counts['preparing'] ?? 0) + 1;
+      } else if (counts.containsKey(s)) {
+        counts[s] = (counts[s] ?? 0) + 1;
+      }
+      if (pm == 'pay_later' && s != 'cancelled') {
+        counts['pay_later'] = (counts['pay_later'] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }
 
   int get _pendingApprovalCount => _orders
       .where((o) =>
           (o['status'] ?? '').toString().toLowerCase() == 'pending_approval')
       .length;
+
+  int get _activeCount => _orders.where((o) {
+        final s = (o['status'] ?? '').toString().toLowerCase().trim();
+        return s == 'pending' ||
+            s == 'new' ||
+            s == 'confirmed' ||
+            s == 'preparing' ||
+            s == 'cooking' ||
+            s == 'ready' ||
+            s == 'held' ||
+            s == 'pending_approval';
+      }).length;
+
+  int get _completedCount => _orders
+      .where((o) => (o['status'] ?? '').toString().toLowerCase() == 'completed')
+      .length;
+
+  double get _revenue => _orders.where((o) {
+        final s = (o['status'] ?? '').toString().toLowerCase();
+        final type = (o['order_type'] ?? '').toString().toLowerCase();
+        return s == 'completed' && type != 'nc' && type != 'non-chargeable';
+      }).fold(0.0, (sum, o) {
+        final v = o['total'] ?? o['total_amount'];
+        return sum + (v is num ? v.toDouble() : double.tryParse('$v') ?? 0.0);
+      });
+
+  List<Map<String, dynamic>> get _filteredOrders {
+    final query = _searchController.text.trim().toLowerCase();
+    final list = _orders.where((o) {
+      final status = (o['status'] ?? '').toString().toLowerCase().trim();
+      final pm = (o['payment_method'] ?? '').toString().toLowerCase().trim();
+      if (_selectedStatus == 'pay_later') {
+        if (pm != 'pay_later' || status == 'cancelled') return false;
+      } else if (_selectedStatus == 'pending') {
+        if (status != 'pending' && status != 'new' && status != 'confirmed') {
+          return false;
+        }
+      } else if (_selectedStatus == 'preparing') {
+        if (status != 'preparing' && status != 'cooking') return false;
+      } else if (_selectedStatus != 'all' && status != _selectedStatus) {
+        return false;
+      }
+      if (query.isNotEmpty) {
+        final hay = [
+          o['id'],
+          o['order_number'],
+          o['customer_name'],
+          o['entity_name'],
+          o['table_name'],
+          o['customer_phone'],
+          o['Customer_MobileNumber'],
+          o['source'],
+        ].map((v) => (v ?? '').toString().toLowerCase()).join(' ');
+        if (!hay.contains(query)) return false;
+      }
+      return true;
+    }).toList();
+
+    list.sort((a, b) {
+      if (_sortBy == 'oldest') {
+        return (a['created_at'] ?? '')
+            .toString()
+            .compareTo((b['created_at'] ?? '').toString());
+      }
+      if (_sortBy == 'highest') {
+        final ta = (a['total'] is num) ? (a['total'] as num).toDouble() : 0.0;
+        final tb = (b['total'] is num) ? (b['total'] as num).toDouble() : 0.0;
+        return tb.compareTo(ta);
+      }
+      return (b['created_at'] ?? '')
+          .toString()
+          .compareTo((a['created_at'] ?? '').toString());
+    });
+    return list;
+  }
+
+  void _clearFilters() {
+    final reloadNeeded = _sourceFilter != 'all' || _dateFilter != 'today';
+    setState(() {
+      _searchController.clear();
+      _sourceFilter = 'all';
+      _dateFilter = 'today';
+      _selectedStatus = 'all';
+    });
+    if (reloadNeeded) _loadOrders();
+  }
+
+  // ─── Actions ──────────────────────────────────────────────────────────────
+
+  void _showSnack(String msg, {Color bg = AppColors.available}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: bg,
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
 
   Future<void> _manageQrOrder(
     String orderId,
@@ -266,16 +575,14 @@ class _OrdersScreenState extends State<OrdersScreen> {
     String? rejectedReason,
   }) async {
     if (!ConnectivityService().isOnline.value) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('QR order approval requires an internet connection.'),
-          backgroundColor: AppColors.warning,
-        ),
+      _showSnack(
+        'QR order actions require an internet connection.',
+        bg: AppColors.warning,
       );
       return;
     }
 
+    setState(() => _busyQrOrderIds.add(orderId));
     try {
       final res = await SupabaseConfig.client.functions.invoke(
         'manage-qr-order',
@@ -291,137 +598,102 @@ class _OrdersScreenState extends State<OrdersScreen> {
         throw Exception(data['error'].toString());
       }
       await _loadOrders(silent: true);
-      if (!mounted) return;
-      final label = switch (action) {
-        'accept' => 'QR order approved & sent to kitchen ✓',
+      final msg = switch (action) {
+        'accept' => 'QR order approved & sent to kitchen',
         'reject' => 'QR order rejected',
-        'mark_served' => 'QR order marked served ✓',
+        'mark_served' => 'QR order marked served',
         _ => 'QR order updated',
       };
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(label),
-          backgroundColor:
-              action == 'reject' ? AppColors.destructive : AppColors.available,
-        ),
+      _showSnack(
+        msg,
+        bg: action == 'reject' ? AppColors.destructive : AppColors.available,
       );
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('QR order action failed: $e'),
-          backgroundColor: AppColors.destructive,
-        ),
-      );
+      _showSnack('QR order action failed: $e', bg: AppColors.destructive);
+    } finally {
+      if (mounted) setState(() => _busyQrOrderIds.remove(orderId));
     }
   }
 
   Future<void> _promptRejectQrOrder(Map<String, dynamic> order) async {
-    final rawId = order['id']?.toString() ?? '';
-    if (rawId.isEmpty) return;
-    final reasonCtrl = TextEditingController();
-    final confirmed = await showDialog<bool>(
+    final orderId = order['id']?.toString() ?? '';
+    if (orderId.isEmpty) return;
+    var preset = QrApprovalQueueBanner.rejectReasons.first;
+    final otherCtrl = TextEditingController();
+    String? errorText;
+
+    final reason = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(
-          'Reject QR Order',
-          style: GoogleFonts.poppins(fontWeight: FontWeight.w700),
-        ),
-        content: TextField(
-          controller: reasonCtrl,
-          maxLines: 2,
-          decoration: const InputDecoration(
-            labelText: 'Rejection Reason (optional)',
-            hintText: 'e.g. Item out of stock, invalid table',
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text(
+            'Reject QR Order',
+            style: GoogleFonts.poppins(fontWeight: FontWeight.w700),
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Back'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButtonFormField<String>(
+                initialValue: preset,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Reason'),
+                items: QrApprovalQueueBanner.rejectReasons
+                    .map((r) => DropdownMenuItem(value: r, child: Text(r)))
+                    .toList(),
+                onChanged: (v) {
+                  if (v != null) setDlg(() => preset = v);
+                },
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: otherCtrl,
+                maxLines: 2,
+                decoration: InputDecoration(
+                  labelText: preset == 'Other'
+                      ? 'Specify reason *'
+                      : 'Additional note (optional)',
+                  errorText: errorText,
+                ),
+              ),
+            ],
           ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.destructive,
-              foregroundColor: Colors.white,
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
             ),
-            child: const Text('Reject Order'),
-          ),
-        ],
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.destructive,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () {
+                final custom = otherCtrl.text.trim();
+                if (preset == 'Other' && custom.isEmpty) {
+                  setDlg(() => errorText = 'Please enter a rejection reason');
+                  return;
+                }
+                final finalReason = preset == 'Other'
+                    ? custom
+                    : (custom.isNotEmpty ? '$preset: $custom' : preset);
+                Navigator.pop(ctx, finalReason);
+              },
+              child: const Text('Reject Order'),
+            ),
+          ],
+        ),
       ),
     );
-    final reason = reasonCtrl.text.trim();
-    reasonCtrl.dispose();
-    if (confirmed == true) {
-      await _manageQrOrder(rawId, 'reject', rejectedReason: reason);
+    otherCtrl.dispose();
+    if (reason != null && reason.isNotEmpty) {
+      await _manageQrOrder(orderId, 'reject', rejectedReason: reason);
     }
   }
-
-  List<Map<String, dynamic>> get _filteredOrders {
-    final query = _searchController.text.trim().toLowerCase();
-    var list = _orders.where((o) {
-      final status = (o['status'] ?? '').toString().toLowerCase();
-      final paymentMethod = (o['payment_method'] ?? '').toString().toLowerCase();
-
-      // Status filter
-      if (_selectedStatus == 'pay_later') {
-        if (paymentMethod != 'pay_later') return false;
-      } else if (_selectedStatus != 'all') {
-        if (status != _selectedStatus) return false;
-      }
-
-      // Search query
-      if (query.isNotEmpty) {
-        final id = (o['id'] ?? '').toString().toLowerCase();
-        final num = (o['order_number'] ?? '').toString().toLowerCase();
-        final cust = (o['customer_name'] ?? '').toString().toLowerCase();
-        final tbl = (o['table_name'] ?? '').toString().toLowerCase();
-        final phone = (o['customer_phone'] ?? '').toString().toLowerCase();
-        if (!id.contains(query) &&
-            !num.contains(query) &&
-            !cust.contains(query) &&
-            !tbl.contains(query) &&
-            !phone.contains(query)) {
-          return false;
-        }
-      }
-      return true;
-    }).toList();
-
-    // Sort
-    if (_sortBy == 'oldest') {
-      list.sort((a, b) => (a['created_at'] ?? '').compareTo(b['created_at'] ?? ''));
-    } else if (_sortBy == 'highest') {
-      list.sort((a, b) {
-        final totalA = (a['total'] is num) ? (a['total'] as num).toDouble() : 0.0;
-        final totalB = (b['total'] is num) ? (b['total'] as num).toDouble() : 0.0;
-        return totalB.compareTo(totalA);
-      });
-    }
-
-    return list;
-  }
-
-  // ─── KPI Stats ─────────────────────────────────────────────────────────────
-
-  int get _activeCount => _orders.where((o) {
-        final s = (o['status'] ?? '').toString().toLowerCase();
-        return s == 'pending' || s == 'preparing' || s == 'ready' || s == 'held';
-      }).length;
-
-  double _totalRevenueRange = 0.0;
-
-  int get _completedCount => _orders.where((o) => (o['status'] ?? '').toString().toLowerCase() == 'completed').length;
-
-  double get _totalRevenue => _totalRevenueRange;
-
-  // ─── Order Actions ─────────────────────────────────────────────────────────
 
   Future<void> _updateOrderStatus(String orderId, String newStatus) async {
     final nowIso = DateTime.now().toUtc().toIso8601String();
-    final rid = AccessController().restaurantId;
-    var updatedOnline = false;
+    final rid = _restaurantId;
+    var onlineOk = false;
 
     if (ConnectivityService().isOnline.value) {
       try {
@@ -429,26 +701,25 @@ class _OrdersScreenState extends State<OrdersScreen> {
             .from('orders')
             .update({'status': newStatus, 'updated_at': nowIso})
             .eq('id', orderId);
-
-        final updateData = <String, dynamic>{'status': newStatus};
+        final koUpdate = <String, dynamic>{'status': newStatus};
         if (newStatus == 'completed' || newStatus == 'cancelled') {
-          updateData['bumped_at'] = nowIso;
+          koUpdate['bumped_at'] = nowIso;
         } else if (newStatus == 'pending' || newStatus == 'new') {
-          updateData['bumped_at'] = null;
+          koUpdate['bumped_at'] = null;
         }
         await SupabaseConfig.client
             .from('kitchen_orders')
-            .update(updateData)
+            .update(koUpdate)
             .eq('order_id', orderId);
         ConnectivityService().reportNetworkSuccess();
-        updatedOnline = true;
+        onlineOk = true;
       } catch (e) {
-        debugPrint('[OrdersScreen] Online status update fallback: $e');
+        debugPrint('[OrdersScreen] Status update fallback: $e');
         ConnectivityService().reportNetworkFailure();
       }
     }
 
-    if (!updatedOnline) {
+    if (!onlineOk) {
       await OfflineSyncManager().enqueueWrite(
         type: 'order',
         operation: 'update',
@@ -461,10 +732,12 @@ class _OrdersScreenState extends State<OrdersScreen> {
           '_updateByOrderId': orderId,
           'status': newStatus,
           if (newStatus == 'completed' || newStatus == 'cancelled')
-            'bumped_at': nowIso,
+            'bumped_at': nowIso
+          else if (newStatus == 'pending' || newStatus == 'new')
+            'bumped_at': null,
         },
       );
-      if (rid != null && rid.isNotEmpty) {
+      if (rid.isNotEmpty) {
         await OfflineSyncManager().upsertLocalMirror(
           'orders',
           rid,
@@ -473,1562 +746,467 @@ class _OrdersScreenState extends State<OrdersScreen> {
       }
     }
 
-    _loadOrders(silent: true);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          updatedOnline
-              ? 'Order status updated to ${newStatus.toUpperCase()}'
-              : 'Status ${newStatus.toUpperCase()} queued offline',
+    await _loadOrders(silent: true);
+    _showSnack(
+      onlineOk
+          ? 'Order updated to ${orderStatusLabel(newStatus)}'
+          : '${orderStatusLabel(newStatus)} queued offline',
+      bg: onlineOk ? AppColors.available : AppColors.warning,
+    );
+  }
+
+  Future<void> _updateOrderPriority(String orderId, String priority) async {
+    if (!_canManagePriority) {
+      _showSnack(
+        'Access denied: orders manage permission required',
+        bg: AppColors.destructive,
+      );
+      return;
+    }
+    final rid = _restaurantId;
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    var onlineOk = false;
+
+    if (ConnectivityService().isOnline.value) {
+      try {
+        await SupabaseConfig.client
+            .from('orders')
+            .update({'priority': priority, 'updated_at': nowIso})
+            .eq('id', orderId);
+        await SupabaseConfig.client
+            .from('kitchen_orders')
+            .update({'priority': priority})
+            .eq('order_id', orderId);
+        ConnectivityService().reportNetworkSuccess();
+        onlineOk = true;
+      } catch (e) {
+        debugPrint('[OrdersScreen] Priority update error: $e');
+        ConnectivityService().reportNetworkFailure();
+      }
+    }
+
+    if (!onlineOk) {
+      await OfflineSyncManager().enqueueWrite(
+        type: 'order',
+        operation: 'update',
+        payload: {'id': orderId, 'priority': priority, 'updated_at': nowIso},
+      );
+      await OfflineSyncManager().enqueueWrite(
+        type: 'kitchen_order',
+        operation: 'update',
+        payload: {'_updateByOrderId': orderId, 'priority': priority},
+      );
+      if (rid.isNotEmpty) {
+        await OfflineSyncManager().upsertLocalMirror(
+          'orders',
+          rid,
+          {'id': orderId, 'priority': priority, 'updated_at': nowIso},
+        );
+      }
+    }
+
+    await _loadOrders(silent: true);
+    _showSnack(
+      onlineOk
+          ? 'Priority set to ${priority.toUpperCase()}'
+          : 'Priority change queued offline',
+      bg: onlineOk ? AppColors.available : AppColors.warning,
+    );
+  }
+
+  void _openEditModal(Map<String, dynamic> order) {
+    final rid = (order['restaurant_id']?.toString().trim().isNotEmpty == true)
+        ? order['restaurant_id'].toString().trim()
+        : _restaurantId;
+    EditOrderModal.show(
+      context,
+      order: order,
+      restaurantId: rid,
+      onRequestCancelOrder: () {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _openCancelDialog(order);
+        });
+      },
+      onSaved: () => _loadOrders(silent: true),
+    );
+  }
+
+  void _openCancelDialog(Map<String, dynamic> order) {
+    final rid = (order['restaurant_id']?.toString().trim().isNotEmpty == true)
+        ? order['restaurant_id'].toString().trim()
+        : _restaurantId;
+    final itemsSummary = parseOrderItems(order).map((item) {
+      final qty = item.quantity == item.quantity.roundToDouble()
+          ? item.quantity.toInt().toString()
+          : item.quantity.toString();
+      return '${qty}x ${item.name}';
+    }).toList();
+
+    ManagerPinCancelDialog.show(
+      context,
+      order: order,
+      restaurantId: rid,
+      itemsSummary: itemsSummary,
+      onNotifyToast: _showOwnerToast,
+      onCancelled: () => _loadOrders(silent: true),
+    );
+  }
+
+  void _openBillPreview(Map<String, dynamic> order) {
+    openBillPreviewAndSettle(
+      context,
+      order: order,
+      restaurantName: _restaurantName,
+      onSettled: () => _loadOrders(silent: true),
+      onEditRequested: () => _openEditModal(order),
+    );
+  }
+
+  void _handleCompleteOrder(Map<String, dynamic> order) {
+    final id = order['id']?.toString() ?? '';
+    if (id.isEmpty) return;
+    final payStatus = (order['payment_status'] ?? '').toString().toLowerCase().trim();
+    final payMethod = (order['payment_method'] ?? '').toString().toLowerCase().trim();
+    if (payStatus != 'paid' && payMethod.isEmpty) {
+      _openBillPreview(order);
+      return;
+    }
+    _updateOrderStatus(id, 'completed');
+  }
+
+  Future<void> _handleRemindOrder(Map<String, dynamic> order) async {
+    final ok = await sendPayLaterReminder(order);
+    _showSnack(
+      ok
+          ? 'Payment reminder sent via WhatsApp'
+          : 'Could not send reminder. Check customer phone & connection.',
+      bg: ok ? AppColors.available : AppColors.destructive,
+    );
+  }
+
+  // ─── UI Builders ──────────────────────────────────────────────────────────
+
+  Widget _buildHeader(BuildContext context, List<Map<String, dynamic>> filtered) {
+    final dotColor = !_isOnline
+        ? const Color(0xFFEF4444)
+        : (_isChannelHealthy ? const Color(0xFF22C55E) : const Color(0xFFF59E0B));
+    final dotLabel = !_isOnline
+        ? 'Offline'
+        : (_isChannelHealthy ? 'Live' : 'Syncing');
+
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+          colors: [
+            Color(0xFF1D4ED8),
+            Color(0xFF4F46E5),
+            Color(0xFFEA580C),
+          ],
         ),
-        backgroundColor: AppColors.available,
-        duration: const Duration(seconds: 1),
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 10, 12),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(7),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(
+                  LucideIcons.sparkles,
+                  color: Colors.white,
+                  size: 18,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Orders Management',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.poppins(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                        height: 1.15,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: dotColor,
+                            shape: BoxShape.circle,
+                            boxShadow: [
+                              BoxShadow(
+                                color: dotColor.withValues(alpha: 0.65),
+                                blurRadius: 5,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          '$dotLabel • $_restaurantName',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.inter(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                            color: Colors.white.withValues(alpha: 0.9),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              if (_canViewCancelLogs)
+                IconButton(
+                  tooltip: 'Bill Cancellation Logs',
+                  onPressed: () => BillCancellationLogsSheet.show(context),
+                  icon: const Icon(
+                    LucideIcons.shieldAlert,
+                    size: 18,
+                    color: Colors.white,
+                  ),
+                ),
+              IconButton(
+                tooltip: 'Refresh Orders',
+                onPressed: () => _loadOrders(),
+                icon: const Icon(
+                  LucideIcons.refreshCw,
+                  size: 18,
+                  color: Colors.white,
+                ),
+              ),
+              if (_canExport)
+                IconButton(
+                  tooltip: 'Export CSV',
+                  onPressed: () => copyOrdersExportToClipboard(
+                    context,
+                    filtered,
+                    dateRangeLabel: _dateRangeLabel,
+                  ),
+                  icon: const Icon(
+                    LucideIcons.download,
+                    size: 18,
+                    color: Colors.white,
+                  ),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }
 
-  Future<void> _updateOrderPriority(String orderId, String newPriority) async {
-    final access = AccessController();
-    final hasManage = access.hasPermission('orders.manage') ||
-        access.hasPermission('orders.update') ||
-        access.isAdmin;
-    if (!hasManage) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Access denied: orders manage permission required'),
-          backgroundColor: AppColors.destructive,
-        ),
-      );
-      return;
-    }
-
-    try {
-      await SupabaseConfig.client.from('orders').update({'priority': newPriority}).eq('id', orderId);
-      await SupabaseConfig.client.from('kitchen_orders').update({'priority': newPriority}).eq('order_id', orderId);
-      _loadOrders(silent: true);
-    } catch (e) {
-      debugPrint('[OrdersScreen] Priority update error: $e');
-    }
-  }
-
-  Future<void> _printReceipt(Map<String, dynamic> order) async {
-    try {
-      final service = ThermalPrinterService();
-      final items = OrderPayloadHelper.parseOrderItems(order);
-      final total = (order['total'] is num) ? (order['total'] as num).toDouble() : 0.0;
-      final subtotal = (order['subtotal'] is num) ? (order['subtotal'] as num).toDouble() : total;
-      final rawId = order['id']?.toString() ?? '';
-      final shortId = (order['order_number'] != null && order['order_number'].toString().isNotEmpty)
-          ? order['order_number'].toString()
-          : (rawId.length > 8 ? rawId.substring(0, 8) : rawId);
-
-      final access = AccessController();
-      final bytes = service.buildReceiptBytes(
-        restaurantName: access.restaurantName ?? 'Kiwi',
-        restaurantAddress: access.restaurantAddress,
-        restaurantPhone: access.restaurantPhone,
-        restaurantGstin: access.restaurantGstin,
-        orderNumber: shortId,
-        tableName: OrderPayloadHelper.resolveOrderLocation(order),
-        customerName: order['customer_name']?.toString(),
-        serverName: access.serverName ?? 'Staff',
-        orderDate: DateTime.tryParse(order['created_at']?.toString() ?? ''),
-        items: items.map((i) => {
-          'name': i['name'] ?? i['item_name'] ?? 'Item',
-          'qty': i['quantity'] ?? 1,
-          'rate': (i['price'] as num?)?.toDouble() ?? 0.0,
-          'price': (i['price'] as num?)?.toDouble() ?? 0.0,
-          'amount': (i['total'] as num?)?.toDouble() ?? ((i['price'] as num?)?.toDouble() ?? 0.0) * (i['quantity'] ?? 1),
-        }).toList(),
-        subtotal: subtotal,
-        discount: (order['discount_amount'] as num?)?.toDouble() ?? (order['discount'] as num?)?.toDouble() ?? 0.0,
-        tax: (order['tax_amount'] as num?)?.toDouble() ?? (order['tax'] as num?)?.toDouble() ?? 0.0,
-        total: total,
-        upiId: access.restaurantUpiVpa,
-      );
-
-      final ok = await service.printBuffer(bytes: bytes);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(ok ? 'Receipt sent to printer! ✓' : 'Printer unreachable. Check Bluetooth or LAN.'),
-          backgroundColor: ok ? AppColors.available : AppColors.destructive,
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Print error: $e'), backgroundColor: AppColors.destructive),
-      );
-    }
-  }
-
-  void _showOrderDetails(Map<String, dynamic> order) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-      builder: (ctx) => _buildOrderDetailsSheet(order),
+  Widget _buildOrderCard(Map<String, dynamic> order) {
+    final id = order['id']?.toString() ?? '';
+    final status = (order['status'] ?? '').toString().toLowerCase().trim();
+    return OrderCard(
+      order: order,
+      canManagePriority: _canManagePriority,
+      onTap: (status == 'pending_approval' || status == 'cancelled')
+          ? null
+          : () => _openBillPreview(order),
+      onEdit: () => _openEditModal(order),
+      onPrint: () => _openBillPreview(order),
+      onComplete: () => _handleCompleteOrder(order),
+      onRevert: () => _updateOrderStatus(id, 'pending'),
+      onRemind: () => _handleRemindOrder(order),
+      onApprove: () => _manageQrOrder(id, 'accept'),
+      onReject: () => _promptRejectQrOrder(order),
+      onCancelOrDelete: () => _openCancelDialog(order),
+      onPriorityChanged: (p) => _updateOrderPriority(id, p),
     );
   }
 
-  // ─── UI Build ──────────────────────────────────────────────────────────────
+  Widget _buildEmptyState() {
+    final hasFilters = _searchController.text.trim().isNotEmpty ||
+        _sourceFilter != 'all' ||
+        _dateFilter != 'today' ||
+        _selectedStatus != 'all';
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 32),
+      decoration: BoxDecoration(
+        color: context.cardColor,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: context.borderColor),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            LucideIcons.clipboardList,
+            size: 40,
+            color: context.mutedTextColor.withValues(alpha: 0.55),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'No orders found',
+            style: GoogleFonts.poppins(
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+              color: context.textColor,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'No orders matching current filters.',
+            textAlign: TextAlign.center,
+            style: GoogleFonts.inter(
+              fontSize: 13,
+              color: context.mutedTextColor,
+            ),
+          ),
+          if (hasFilters) ...[
+            const SizedBox(height: 14),
+            OutlinedButton.icon(
+              onPressed: _clearFilters,
+              icon: const Icon(LucideIcons.rotateCcw, size: 14),
+              label: const Text('Clear Filters'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final filtered = _filteredOrders;
     final screenW = MediaQuery.sizeOf(context).width;
-    final isWide = !ResponsiveBreakpoints.isMobile(context) && screenW >= 720;
+    final isTwoCol = screenW >= 700;
 
     return Scaffold(
       backgroundColor: context.bgColor,
-      appBar: AppBar(
-        title: Text(
-          'Orders Hub',
-          style: GoogleFonts.poppins(
-            fontWeight: FontWeight.w800,
-            fontSize: 19,
-            color: context.textColor,
-          ),
-        ),
-        backgroundColor: context.cardColor,
-        elevation: 0,
-        actions: [
-          // Sort Dropdown
-          PopupMenuButton<String>(
-            icon: Icon(LucideIcons.arrowUpDown, size: 18, color: context.mutedTextColor),
-            tooltip: 'Sort Orders',
-            onSelected: (val) => setState(() => _sortBy = val),
-            itemBuilder: (ctx) => [
-              const PopupMenuItem(value: 'newest', child: Text('Newest first')),
-              const PopupMenuItem(value: 'oldest', child: Text('Oldest first')),
-              const PopupMenuItem(value: 'highest', child: Text('Highest amount')),
-            ],
-          ),
-          // Refresh Button
-          IconButton(
-            icon: Icon(LucideIcons.refreshCw, size: 18, color: context.mutedTextColor),
-            onPressed: () => _loadOrders(),
-          ),
-        ],
-      ),
       body: Column(
         children: [
-          // ── 1. KPI Micro-Stats Header ───────────────────────────────────────
-          Container(
-            color: context.cardColor,
-            padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
-            child: Row(
-              children: [
-                _buildKpiCard('Active', '$_activeCount', const Color(0xFFF97316), const Color(0xFFFB923C)),
-                const SizedBox(width: 8),
-                _buildKpiCard('Done', '$_completedCount', const Color(0xFF16A34A), const Color(0xFF22C55E)),
-                const SizedBox(width: 8),
-                if (AccessController().isAdmin)
-                  _buildKpiCard('Revenue', currencyFormatter.format(_totalRevenue), const Color(0xFF8B5CF6), const Color(0xFFA855F7))
-                else
-                  _buildKpiCard('Latest (≤100)', '${_orders.length}', const Color(0xFF2563EB), const Color(0xFF3B82F6)),
-              ],
-            ),
-          ),
-
-          // ── 2. Search & Date Bar ───────────────────────────────────────────
-          Container(
-            color: context.cardColor,
-            padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _searchController,
-                    onChanged: (_) => setState(() {}),
-                    decoration: InputDecoration(
-                      hintText: 'Search order #, table, customer...',
-                      prefixIcon: const Icon(LucideIcons.search, size: 16),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: context.borderColor)),
-                      filled: true,
-                      fillColor: context.surfaceMutedColor,
+          _buildHeader(context, filtered),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: _loadOrders,
+              child: CustomScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                      child: QrApprovalQueueBanner(
+                        orders: _orders,
+                        busyOrderIds: _busyQrOrderIds,
+                        onAccept: (id) => _manageQrOrder(id, 'accept'),
+                        onReject: (id, reason) => _manageQrOrder(
+                          id,
+                          'reject',
+                          rejectedReason: reason,
+                        ),
+                        onMarkServed: (id) => _manageQrOrder(id, 'mark_served'),
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                // Date Filter Pill
-                DropdownButtonHideUnderline(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: context.surfaceMutedColor,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: context.borderColor),
-                    ),
-                    child: DropdownButton<String>(
-                      value: _dateFilter,
-                      dropdownColor: context.cardColor,
-                      icon: Icon(LucideIcons.calendar, size: 14, color: context.mutedTextColor),
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: context.textColor),
-                      items: const [
-                        DropdownMenuItem(value: 'today', child: Text('Today')),
-                        DropdownMenuItem(value: 'yesterday', child: Text('Yesterday')),
-                        DropdownMenuItem(value: '7days', child: Text('Last 7D')),
-                        DropdownMenuItem(value: 'all', child: Text('All Time')),
-                      ],
-                      onChanged: (val) {
-                        if (val != null) {
-                          setState(() => _dateFilter = val);
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                      child: OrdersFilterBar(
+                        activeCount: _activeCount,
+                        completedCount: _completedCount,
+                        totalCount: _orders.length,
+                        revenue: _revenue,
+                        showRevenue: _canViewRevenue,
+                        searchController: _searchController,
+                        onSearchChanged: (_) => setState(() {}),
+                        sourceFilter: _sourceFilter,
+                        onSourceChanged: (v) {
+                          setState(() => _sourceFilter = v);
                           _loadOrders();
-                        }
-                      },
+                        },
+                        dateFilter: _dateFilter,
+                        onDateChanged: (v) {
+                          setState(() => _dateFilter = v);
+                          _loadOrders();
+                        },
+                        selectedStatus: _selectedStatus,
+                        statusCounts: _statusCounts,
+                        onStatusChanged: (v) =>
+                            setState(() => _selectedStatus = v),
+                        sortBy: _sortBy,
+                        onSortChanged: (v) => setState(() => _sortBy = v),
+                        showingCount: filtered.length,
+                        onClearFilters: _clearFilters,
+                        pendingApprovalCount: _pendingApprovalCount,
+                        onExport: _canExport
+                            ? () => copyOrdersExportToClipboard(
+                                  context,
+                                  filtered,
+                                  dateRangeLabel: _dateRangeLabel,
+                                )
+                            : null,
+                      ),
                     ),
                   ),
-                ),
-              ],
-            ),
-          ),
-
-          // ── 3. Status Tabs (8 Web Tabs) ────────────────────────────────────
-          Container(
-            color: context.cardColor,
-            padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  _buildTab('All', 'all', _orders.length),
-                  _buildTab('QR Pending', 'pending_approval', _pendingApprovalCount),
-                  _buildTab('New', 'pending', _orders.where((o) => o['status'] == 'pending').length),
-                  _buildTab('Preparing', 'preparing', _orders.where((o) => o['status'] == 'preparing').length),
-                  _buildTab('Ready', 'ready', _orders.where((o) => o['status'] == 'ready').length),
-                  _buildTab('Completed', 'completed', _orders.where((o) => o['status'] == 'completed').length),
-                  _buildTab('Held', 'held', _orders.where((o) => o['status'] == 'held').length),
-                  _buildTab('Cancelled', 'cancelled', _orders.where((o) => o['status'] == 'cancelled').length),
-                  _buildTab('💰 Pay Later', 'pay_later', _orders.where((o) => o['payment_method'] == 'pay_later').length),
+                  if (_isLoading && _orders.isEmpty)
+                    const SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Center(child: CircularProgressIndicator()),
+                    )
+                  else if (filtered.isEmpty)
+                    SliverToBoxAdapter(child: _buildEmptyState())
+                  else if (isTwoCol)
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
+                      sliver: SliverList.separated(
+                        itemCount: (filtered.length / 2).ceil(),
+                        separatorBuilder: (_, _) => const SizedBox(height: 10),
+                        itemBuilder: (_, rowIdx) {
+                          final left = filtered[rowIdx * 2];
+                          final rightIdx = rowIdx * 2 + 1;
+                          return Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(child: _buildOrderCard(left)),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: rightIdx < filtered.length
+                                    ? _buildOrderCard(filtered[rightIdx])
+                                    : const SizedBox.shrink(),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                    )
+                  else
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
+                      sliver: SliverList.separated(
+                        itemCount: filtered.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 10),
+                        itemBuilder: (_, idx) => _buildOrderCard(filtered[idx]),
+                      ),
+                    ),
                 ],
               ),
             ),
-          ),
-          Divider(height: 1, color: context.borderColor),
-
-          // ── 4. Orders List / Responsive Grid ───────────────────────────────
-          Expanded(
-            child: _isLoading
-                ? const Center(child: CircularProgressIndicator())
-                : filtered.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(LucideIcons.receipt, size: 48, color: context.mutedTextColor),
-                            const SizedBox(height: 12),
-                            Text('No orders found', style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.w600, color: context.mutedTextColor)),
-                          ],
-                        ),
-                      )
-                    : RefreshIndicator(
-                        onRefresh: () => _loadOrders(),
-                        child: isWide
-                            ? GridView.builder(
-                                padding: const EdgeInsets.all(14),
-                                itemCount: filtered.length,
-                                gridDelegate:
-                                    const SliverGridDelegateWithMaxCrossAxisExtent(
-                                  maxCrossAxisExtent: 460,
-                                  crossAxisSpacing: 12,
-                                  mainAxisSpacing: 12,
-                                  mainAxisExtent: 205,
-                                ),
-                                itemBuilder: (context, index) =>
-                                    _buildOrderCard(filtered[index], inGrid: true),
-                              )
-                            : ListView.builder(
-                                padding: const EdgeInsets.all(14),
-                                itemCount: filtered.length,
-                                itemBuilder: (context, index) {
-                                  return _buildOrderCard(filtered[index]);
-                                },
-                              ),
-                      ),
           ),
         ],
       ),
     );
-  }
-
-  Widget _buildKpiCard(String title, String value, Color col1, Color col2) {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
-        decoration: BoxDecoration(
-          gradient: LinearGradient(colors: [col1, col2]),
-          borderRadius: BorderRadius.circular(12),
-          boxShadow: [
-            BoxShadow(color: col1.withOpacity(0.25), blurRadius: 4, offset: const Offset(0, 2)),
-          ],
-        ),
-        child: Column(
-          children: [
-            Text(title.toUpperCase(), style: const TextStyle(color: Colors.white70, fontSize: 9.5, fontWeight: FontWeight.bold, letterSpacing: 0.5)),
-            const SizedBox(height: 2),
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                value,
-                style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w900),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTab(String label, String key, int count) {
-    final isSel = _selectedStatus == key;
-    return Padding(
-      padding: const EdgeInsets.only(right: 6),
-      child: ChoiceChip(
-        label: Text('$label ($count)'),
-        selected: isSel,
-        selectedColor: const Color(0xFF1E3A8A),
-        backgroundColor: context.surfaceMutedColor,
-        labelStyle: TextStyle(
-          color: isSel ? Colors.white : context.textColor,
-          fontWeight: isSel ? FontWeight.bold : FontWeight.w600,
-          fontSize: 11.5,
-        ),
-        onSelected: (val) {
-          if (val) setState(() => _selectedStatus = key);
-        },
-      ),
-    );
-  }
-
-  Widget _buildOrderCard(Map<String, dynamic> order, {bool inGrid = false}) {
-    final rawId = order['id']?.toString() ?? '';
-    final shortId = (order['order_number'] != null && order['order_number'].toString().isNotEmpty)
-        ? '#${order['order_number']}'
-        : (rawId.length > 8 ? '#${rawId.substring(0, 8)}' : '#$rawId');
-
-    final status = (order['status'] ?? 'pending').toString().toLowerCase();
-    final priority = (order['priority'] ?? 'normal').toString().toLowerCase();
-    final orderType = (order['order_type'] ?? 'dine_in').toString().replaceAll('_', ' ').toUpperCase();
-    final tableName = OrderPayloadHelper.resolveOrderLocation(order);
-    final customer = order['customer_name']?.toString() ?? 'Guest';
-    final total = (order['total'] is num) ? (order['total'] as num).toDouble() : double.tryParse(order['total']?.toString() ?? '0') ?? 0.0;
-    final createdAt = DateTime.tryParse(order['created_at']?.toString() ?? '');
-    final items = OrderPayloadHelper.parseOrderItems(order);
-    final paymentMethod = (order['payment_method'] ?? '').toString().toUpperCase();
-
-    Color statusColor;
-    switch (status) {
-      case 'completed':
-        statusColor = const Color(0xFF16A34A);
-        break;
-      case 'preparing':
-        statusColor = const Color(0xFFF97316);
-        break;
-      case 'ready':
-        statusColor = const Color(0xFF0284C7);
-        break;
-      case 'cancelled':
-        statusColor = const Color(0xFFDC2626);
-        break;
-      case 'held':
-        statusColor = const Color(0xFF8B5CF6);
-        break;
-      default:
-        statusColor = const Color(0xFFEAB308);
-    }
-
-    return GestureDetector(
-      onTap: () => _showOrderDetails(order),
-      child: Container(
-        margin: EdgeInsets.only(bottom: inGrid ? 0 : 12),
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: context.cardColor,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: context.borderColor),
-          boxShadow: [
-            BoxShadow(color: Colors.black.withOpacity(0.02), blurRadius: 6, offset: const Offset(0, 2)),
-          ],
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Row 1: ID, Priority, Type & Status
-            Row(
-              children: [
-                Text(
-                  shortId,
-                  style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.w800, color: context.textColor),
-                ),
-                const SizedBox(width: 6),
-                // Priority Tag
-                if (priority == 'rush' || priority == 'vip')
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    margin: const EdgeInsets.only(right: 6),
-                    decoration: BoxDecoration(
-                      color: priority == 'rush' ? Colors.red.shade100 : Colors.amber.shade100,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      priority == 'rush' ? '⚡ RUSH' : '★ VIP',
-                      style: TextStyle(
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.bold,
-                        color: priority == 'rush' ? Colors.red.shade700 : Colors.amber.shade800,
-                      ),
-                    ),
-                  ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFEEF2FF),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    orderType,
-                    style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF4338CA)),
-                  ),
-                ),
-                const Spacer(),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: statusColor.withOpacity(0.12),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    status.toUpperCase(),
-                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: statusColor),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-
-            // Row 2: Customer, Table, Time
-            Row(
-              children: [
-                Icon(LucideIcons.user, size: 13, color: context.mutedTextColor),
-                const SizedBox(width: 4),
-                Flexible(
-                  child: Text(
-                    customer,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: context.textColor),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Icon(LucideIcons.grid, size: 13, color: context.mutedTextColor),
-                const SizedBox(width: 4),
-                Flexible(
-                  child: Text(
-                    tableName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: context.textColor),
-                  ),
-                ),
-                const Spacer(),
-                if (createdAt != null)
-                  Text(timeFormatter.format(createdAt.toLocal()), style: TextStyle(fontSize: 11.5, color: context.mutedTextColor)),
-              ],
-            ),
-
-            if (items.isNotEmpty) ...[
-              const Divider(height: 16),
-              Text(
-                items.map((it) => '${it['quantity']}x ${it['name'] ?? it['item_name']}').take(3).join(', ') +
-                    (items.length > 3 ? ' +${items.length - 3} more' : ''),
-                style: TextStyle(fontSize: 12, color: context.mutedTextColor),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
-
-            const Divider(height: 16),
-
-            // Row 3: Total + Action Buttons
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      currencyFormatter.format(total),
-                      style: GoogleFonts.poppins(fontSize: 17, fontWeight: FontWeight.w800, color: context.textColor),
-                    ),
-                    if (paymentMethod.isNotEmpty)
-                      Text(paymentMethod, style: const TextStyle(fontSize: 10, color: Colors.grey, fontWeight: FontWeight.bold)),
-                  ],
-                ),
-                Row(
-                  children: [
-                    // Quick Print Bill Button
-                    IconButton(
-                      icon: const Icon(LucideIcons.printer, size: 18, color: Color(0xFF2563EB)),
-                      tooltip: 'Print Receipt',
-                      onPressed: () => _printReceipt(order),
-                    ),
-                    const SizedBox(width: 4),
-
-                    // Quick Advance Status or Settle
-                    if (status == 'pending_approval') ...[
-                      ElevatedButton(
-                        onPressed: () => _manageQrOrder(rawId, 'accept'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.available,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        child: const Text('Approve', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                      ),
-                      const SizedBox(width: 6),
-                      OutlinedButton(
-                        onPressed: () => _promptRejectQrOrder(order),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: AppColors.destructive,
-                          side: const BorderSide(color: AppColors.destructive),
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        child: const Text('Reject', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                      ),
-                    ] else if (status == 'pending')
-                      ElevatedButton(
-                        onPressed: () => _updateOrderStatus(rawId, 'preparing'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFFF97316),
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                          minimumSize: Size.zero,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                        ),
-                        child: const Text('Start Prep', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
-                      )
-                    else if (status == 'preparing')
-                      ElevatedButton(
-                        onPressed: () => _updateOrderStatus(rawId, 'ready'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF0284C7),
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                          minimumSize: Size.zero,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                        ),
-                        child: const Text('Mark Ready', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
-                      )
-                    else if (status == 'ready' || status == 'held')
-                      ElevatedButton.icon(
-                        onPressed: () {
-                          PaymentDialog.show(
-                            context,
-                            total: total,
-                            subtotal: total,
-                            tax: 0.0,
-                            discount: 0.0,
-                            items: items.map((it) => CartItem(
-                              id: it['id']?.toString() ?? '',
-                              menuItemId: it['item_id']?.toString() ?? '',
-                              name: it['name'] ?? it['item_name'] ?? 'Item',
-                              price: (it['price'] as num?)?.toDouble() ?? 0.0,
-                              quantity: (it['quantity'] as num?)?.toInt() ?? 1,
-                            )).toList(),
-                            customerOrTable: '$tableName - $customer',
-                            onPaymentSuccess: (method, details) async {
-                              _updateOrderStatus(rawId, 'completed');
-                            },
-                          );
-                        },
-                        icon: const Icon(LucideIcons.creditCard, size: 13),
-                        label: const Text('Settle', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF16A34A),
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                          minimumSize: Size.zero,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                        ),
-                      ),
-                  ],
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  // ─── Order Details Sheet ───────────────────────────────────────────────────
-
-  Widget _buildOrderDetailsSheet(Map<String, dynamic> order) {
-    final rawId = order['id']?.toString() ?? '';
-    final shortId = (order['order_number'] != null && order['order_number'].toString().isNotEmpty)
-        ? '#${order['order_number']}'
-        : (rawId.length > 8 ? '#${rawId.substring(0, 8)}' : '#$rawId');
-
-    final status = (order['status'] ?? 'pending').toString().toLowerCase();
-    final items = OrderPayloadHelper.parseOrderItems(order);
-    final total = (order['total'] is num) ? (order['total'] as num).toDouble() : 0.0;
-    final subtotal = (order['subtotal'] is num) ? (order['subtotal'] as num).toDouble() : total;
-    final discount = (order['discount_amount'] is num) ? (order['discount_amount'] as num).toDouble() : 0.0;
-    final currentPriority = (order['priority'] ?? 'normal').toString().toLowerCase();
-    final hasManage = AccessController().hasPermission('orders.manage') ||
-        AccessController().hasPermission('orders.update') ||
-        AccessController().isAdmin;
-
-    return SafeArea(
-      child: Container(
-        constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.85),
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Sheet Header
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Order $shortId', style: GoogleFonts.poppins(fontSize: 20, fontWeight: FontWeight.bold)),
-                    Text('${OrderPayloadHelper.resolveOrderLocation(order)} • ${order['customer_name'] ?? "Guest"}',
-                        style: const TextStyle(color: Colors.grey, fontSize: 13)),
-                  ],
-                ),
-                IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context)),
-              ],
-            ),
-            const Divider(height: 24),
-
-            // Priority Switcher
-            Row(
-              children: [
-                const Text('Priority:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                const SizedBox(width: 10),
-                Wrap(
-                  spacing: 6,
-                  children: ['normal', 'rush', 'vip'].map((p) {
-                    final isSel = currentPriority == p;
-                    return ChoiceChip(
-                      label: Text(p.toUpperCase()),
-                      selected: isSel,
-                      onSelected: hasManage
-                          ? (val) {
-                              if (val) {
-                                Navigator.pop(context);
-                                _updateOrderPriority(rawId, p);
-                              }
-                            }
-                          : null,
-                    );
-                  }).toList(),
-                ),
-              ],
-            ),
-            const Divider(height: 24),
-
-            // Item List
-            const Text('Order Items', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-            const SizedBox(height: 8),
-            Expanded(
-              child: ListView.separated(
-                itemCount: items.length,
-                separatorBuilder: (_, _) => const Divider(height: 12),
-                itemBuilder: (ctx, i) {
-                  final it = items[i];
-                  final name = it['name'] ?? it['item_name'] ?? 'Item';
-                  final qty = it['quantity'] ?? 1;
-                  final price = (it['price'] as num?)?.toDouble() ?? 0.0;
-                  final notes = it['notes']?.toString();
-
-                  return Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('$qty x $name', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
-                            if (notes != null && notes.isNotEmpty)
-                              Text('Note: $notes', style: const TextStyle(fontStyle: FontStyle.italic, fontSize: 11, color: Colors.grey)),
-                          ],
-                        ),
-                      ),
-                      Text(currencyFormatter.format(price * qty), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5)),
-                    ],
-                  );
-                },
-              ),
-            ),
-
-            const Divider(height: 16),
-            // Totals
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text('Subtotal:'),
-                Text(currencyFormatter.format(subtotal)),
-              ],
-            ),
-            if (discount > 0)
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text('Discount:', style: TextStyle(color: Colors.green)),
-                  Text('-${currencyFormatter.format(discount)}', style: const TextStyle(color: Colors.green)),
-                ],
-              ),
-            const SizedBox(height: 4),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text('Grand Total:', style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.bold)),
-                Text(currencyFormatter.format(total), style: GoogleFonts.poppins(fontSize: 18, fontWeight: FontWeight.bold, color: AppColors.primary)),
-              ],
-            ),
-            const SizedBox(height: 16),
-
-            // Bottom Actions in Sheet
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      _printReceipt(order);
-                    },
-                    icon: const Icon(LucideIcons.printer, size: 16),
-                    label: const Text('Print Receipt'),
-                    style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 12)),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                if (status == 'pending_approval' && hasManage) ...[
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () {
-                        Navigator.pop(context);
-                        _promptRejectQrOrder(order);
-                      },
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: AppColors.destructive,
-                        side: const BorderSide(color: AppColors.destructive),
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                      ),
-                      child: const Text('Reject QR'),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: ElevatedButton(
-                      onPressed: () {
-                        Navigator.pop(context);
-                        _manageQrOrder(rawId, 'accept');
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.available,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                      ),
-                      child: const Text('Approve QR'),
-                    ),
-                  ),
-                ] else if (status != 'completed' && hasManage)
-                  Expanded(
-                    child: ElevatedButton(
-                      onPressed: () {
-                        Navigator.pop(context);
-                        _updateOrderStatus(rawId, 'completed');
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.primary,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                      ),
-                      child: const Text('Mark Completed'),
-                    ),
-                  )
-                else if (status == 'completed' && hasManage)
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () {
-                        Navigator.pop(context);
-                        _updateOrderStatus(rawId, 'pending');
-                      },
-                      icon: const Icon(LucideIcons.rotateCcw, size: 16),
-                      label: const Text('Revert to Pending'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: const Color(0xFFF59E0B),
-                        side: const BorderSide(color: Color(0xFFF59E0B)),
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-            if (status != 'cancelled' && hasManage) ...[
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                child: TextButton.icon(
-                  onPressed: () {
-                    Navigator.pop(context);
-                    _confirmCancelOrder(order);
-                  },
-                  icon: const Icon(LucideIcons.xCircle, size: 15, color: AppColors.destructive),
-                  label: const Text('Cancel / Void Order', style: TextStyle(color: AppColors.destructive, fontWeight: FontWeight.bold)),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  static const FlutterSecureStorage _pinStorage = FlutterSecureStorage();
-  static const Uuid _cancelUuid = Uuid();
-
-  static bool _isNetworkError(Object err) {
-    if (err is PostgrestException) return false;
-    if (err is TimeoutException) return true;
-    final msg = err.toString().toLowerCase();
-    return msg.contains('socketexception') ||
-        msg.contains('clientexception') ||
-        msg.contains('failed host lookup') ||
-        msg.contains('connection') ||
-        msg.contains('network') ||
-        msg.contains('timed out');
-  }
-
-  static String _hashPin(String restaurantId, String pin) {
-    final input = utf8.encode('$restaurantId:${pin.trim()}');
-    var s0 = 0x6a09e667;
-    var s1 = 0xbb67ae85;
-    var s2 = 0x3c6ef372;
-    var s3 = 0xa54ff53a;
-    for (var round = 0; round < 5000; round++) {
-      for (final b in input) {
-        s0 = ((s0 ^ b) * 0x9e3779b9) & 0xFFFFFFFF;
-        s1 = (((s1 << 5) | (s1 >> 27)) ^ s0) & 0xFFFFFFFF;
-        s2 = ((s2 + s1 + round) * 0x85ebca6b) & 0xFFFFFFFF;
-        s3 = (((s3 << 7) | (s3 >> 25)) ^ s2) & 0xFFFFFFFF;
-      }
-      s0 = (s0 ^ s3) & 0xFFFFFFFF;
-    }
-    return [s0, s1, s2, s3]
-        .map((v) => v.toRadixString(16).padLeft(8, '0'))
-        .join();
-  }
-
-  Future<({bool hasPin, bool requirePin})> _loadManagerCancelSettings(
-    String rid,
-  ) async {
-    final reqKey = 'mgr_pin_require_$rid';
-    final digestKey = 'mgr_pin_digest_$rid';
-
-    if (ConnectivityService().isOnline.value) {
-      try {
-        final hasPinRes = await SupabaseConfig.client.rpc(
-          'check_manager_pin_exists',
-          params: {'p_restaurant_id': rid},
-        );
-        final settingsRow = await SupabaseConfig.client
-            .from('restaurant_settings')
-            .select('require_manager_pin_for_cancel')
-            .eq('restaurant_id', rid)
-            .maybeSingle();
-
-        final hasPin = hasPinRes == true;
-        final requirePin =
-            (settingsRow?['require_manager_pin_for_cancel'] as bool?) ?? true;
-        await _pinStorage.write(key: reqKey, value: requirePin.toString());
-        ConnectivityService().reportNetworkSuccess();
-        return (hasPin: hasPin, requirePin: requirePin);
-      } catch (e) {
-        if (_isNetworkError(e)) {
-          ConnectivityService().reportNetworkFailure();
-        }
-      }
-    }
-
-    final cachedReq = await _pinStorage.read(key: reqKey);
-    final cachedDigest = await _pinStorage.read(key: digestKey);
-    return (
-      hasPin: cachedDigest != null && cachedDigest.isNotEmpty,
-      requirePin: cachedReq != 'false',
-    );
-  }
-
-  Future<
-      ({
-        bool valid,
-        bool lockedOut,
-        bool offlineUnavailable,
-        String? errorMessage,
-      })> _verifyManagerCancelPin(String rid, String pin) async {
-    final cleanPin = pin.trim();
-    if (cleanPin.isEmpty) {
-      return (
-        valid: false,
-        lockedOut: false,
-        offlineUnavailable: false,
-        errorMessage: 'Manager PIN is required to cancel a bill.',
-      );
-    }
-
-    final digestKey = 'mgr_pin_digest_$rid';
-    final attemptsKey = 'mgr_pin_offline_attempts_$rid';
-    final lockoutKey = 'mgr_pin_offline_lockout_$rid';
-
-    if (ConnectivityService().isOnline.value) {
-      try {
-        final res = await SupabaseConfig.client.rpc(
-          'verify_manager_pin',
-          params: {'p_restaurant_id': rid, 'p_pin': cleanPin},
-        );
-        ConnectivityService().reportNetworkSuccess();
-        final valid = res == true;
-        if (valid) {
-          await _pinStorage.write(key: digestKey, value: _hashPin(rid, cleanPin));
-          await _pinStorage.delete(key: attemptsKey);
-          await _pinStorage.delete(key: lockoutKey);
-        }
-        return (
-          valid: valid,
-          lockedOut: false,
-          offlineUnavailable: false,
-          errorMessage: null,
-        );
-      } catch (e) {
-        final msg = e.toString();
-        if (msg.contains('LOCKED_OUT')) {
-          return (
-            valid: false,
-            lockedOut: true,
-            offlineUnavailable: false,
-            errorMessage: null,
-          );
-        }
-        if (!_isNetworkError(e)) {
-          return (
-            valid: false,
-            lockedOut: false,
-            offlineUnavailable: false,
-            errorMessage: e is PostgrestException ? e.message : msg,
-          );
-        }
-        ConnectivityService().reportNetworkFailure();
-      }
-    }
-
-    // Offline verification with persistent 5-attempt / 5-minute lockout
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final lockoutRaw = await _pinStorage.read(key: lockoutKey);
-    final lockoutMs = int.tryParse(lockoutRaw ?? '') ?? 0;
-    if (lockoutMs > nowMs) {
-      return (
-        valid: false,
-        lockedOut: true,
-        offlineUnavailable: false,
-        errorMessage: null,
-      );
-    }
-
-    final cachedDigest = await _pinStorage.read(key: digestKey);
-    if (cachedDigest == null || cachedDigest.isEmpty) {
-      return (
-        valid: false,
-        lockedOut: false,
-        offlineUnavailable: true,
-        errorMessage: null,
-      );
-    }
-
-    if (_hashPin(rid, cleanPin) == cachedDigest) {
-      await _pinStorage.delete(key: attemptsKey);
-      await _pinStorage.delete(key: lockoutKey);
-      return (
-        valid: true,
-        lockedOut: false,
-        offlineUnavailable: false,
-        errorMessage: null,
-      );
-    }
-
-    final attempts = (int.tryParse((await _pinStorage.read(key: attemptsKey)) ?? '') ?? 0) + 1;
-    await _pinStorage.write(key: attemptsKey, value: attempts.toString());
-    if (attempts >= 5) {
-      await _pinStorage.write(
-        key: lockoutKey,
-        value: (nowMs + const Duration(minutes: 5).inMilliseconds).toString(),
-      );
-      return (
-        valid: false,
-        lockedOut: true,
-        offlineUnavailable: false,
-        errorMessage: null,
-      );
-    }
-
-    return (
-      valid: false,
-      lockedOut: false,
-      offlineUnavailable: false,
-      errorMessage: null,
-    );
-  }
-
-  Future<void> _logBillCancellation({
-    required String rid,
-    required String? orderId,
-    required String billNumber,
-    required String? customerName,
-    required double billAmount,
-    required String? paymentMethod,
-    required String? orderStatusBefore,
-    required String attemptStatus,
-    required String? staffId,
-    required String staffName,
-    String? approvedByRole,
-    required String reason,
-    required bool isOffline,
-  }) async {
-    final nowIso = DateTime.now().toUtc().toIso8601String();
-    final logRow = <String, dynamic>{
-      'id': _cancelUuid.v4(),
-      'restaurant_id': rid,
-      'order_id': orderId,
-      'bill_number': billNumber,
-      'customer_name': customerName,
-      'bill_amount': billAmount,
-      'payment_method': paymentMethod,
-      'order_status_before': orderStatusBefore,
-      'attempt_status': attemptStatus,
-      if (staffId != null && staffId.isNotEmpty) 'attempted_by': staffId,
-      'attempted_by_name': staffName,
-      'approved_by_role': attemptStatus == 'approved' ? approvedByRole : null,
-      'reason': reason,
-      'source': 'orders',
-      'created_at': nowIso,
-    };
-
-    if (isOffline || !ConnectivityService().isOnline.value) {
-      await OfflineSyncManager().enqueueWrite(
-        type: 'bill_cancellation_log',
-        operation: 'insert',
-        payload: logRow,
-      );
-      return;
-    }
-
-    try {
-      await SupabaseConfig.client.from('bill_cancellation_logs').insert(logRow);
-      ConnectivityService().reportNetworkSuccess();
-    } on PostgrestException catch (e) {
-      if (e.code == '23503' && logRow['order_id'] != null) {
-        final fallbackRow = Map<String, dynamic>.from(logRow)..['order_id'] = null;
-        try {
-          await SupabaseConfig.client
-              .from('bill_cancellation_logs')
-              .insert(fallbackRow);
-          return;
-        } catch (_) {}
-      }
-      debugPrint('[OrdersScreen] Log insert PostgrestException, queueing: $e');
-      await OfflineSyncManager().enqueueWrite(
-        type: 'bill_cancellation_log',
-        operation: 'insert',
-        payload: logRow,
-      );
-    } catch (e) {
-      debugPrint('[OrdersScreen] Log insert network error, queueing: $e');
-      if (_isNetworkError(e)) {
-        ConnectivityService().reportNetworkFailure();
-      }
-      await OfflineSyncManager().enqueueWrite(
-        type: 'bill_cancellation_log',
-        operation: 'insert',
-        payload: logRow,
-      );
-    }
-
-    try {
-      await SupabaseConfig.client.functions.invoke(
-        'notify-bill-cancel',
-        body: {
-          'restaurantId': rid,
-          'eventType': 'bill_cancel_attempt',
-          'attemptStatus': attemptStatus,
-          'staffName': staffName,
-          'billNumber': billNumber,
-          if (customerName != null && customerName.isNotEmpty)
-            'customerName': customerName,
-          'billAmount': billAmount,
-          if (paymentMethod != null && paymentMethod.isNotEmpty)
-            'paymentMethod': paymentMethod,
-          'reason': reason,
-          'timestamp': nowIso,
-        },
-      );
-    } catch (e) {
-      debugPrint('[OrdersScreen] WhatsApp edge alert skipped: $e');
-    }
-  }
-
-  Future<void> _confirmCancelOrder(Map<String, dynamic> order) async {
-    final orderId = order['id']?.toString() ?? '';
-    final rid = AccessController().restaurantId;
-    if (orderId.isEmpty || rid == null || rid.isEmpty) return;
-
-    final shortBillNum = (order['order_number'] != null &&
-            order['order_number'].toString().trim().isNotEmpty)
-        ? '#${order['order_number']}'
-        : (orderId.length > 8 ? '#${orderId.substring(0, 8)}' : '#$orderId');
-    final customerName = order['customer_name']?.toString();
-    final billAmount = (order['total'] is num)
-        ? (order['total'] as num).toDouble()
-        : double.tryParse(order['total']?.toString() ?? '0') ?? 0.0;
-    final paymentMethod = order['payment_method']?.toString();
-    final statusBefore = order['status']?.toString();
-    final isLocalOnlyOrder = order['_offline'] == true;
-    final staffId = AccessController().userId;
-    final staffName = AccessController().serverName ?? 'Staff';
-
-    final reasonController = TextEditingController();
-    final pinController = TextEditingController();
-    var initStarted = false;
-    var loadingSettings = true;
-    var hasPin = true;
-    var requirePin = true;
-    var submitting = false;
-    String? accessDeniedMsg;
-    var cancelledOnlineResult = false;
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
-          if (!initStarted) {
-            initStarted = true;
-            _loadManagerCancelSettings(rid).then((settings) {
-              if (!ctx.mounted) return;
-              setDialogState(() {
-                hasPin = settings.hasPin;
-                requirePin = settings.requirePin;
-                loadingSettings = false;
-              });
-            });
-          }
-
-          return AlertDialog(
-            title: const Row(
-              children: [
-                Icon(LucideIcons.shieldAlert, color: AppColors.destructive, size: 20),
-                SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Cancel / Void Order',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
-                  ),
-                ),
-              ],
-            ),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: Colors.grey.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      '$shortBillNum • ${customerName ?? 'Guest'} • ${currencyFormatter.format(billAmount)}',
-                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Cancellation reason (mandatory for audit):',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
-                  ),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: reasonController,
-                    enabled: !submitting,
-                    decoration: const InputDecoration(
-                      hintText: 'e.g. Guest changed mind, Entered by mistake',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  if (loadingSettings)
-                    const Row(
-                      children: [
-                        SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                        SizedBox(width: 8),
-                        Text('Checking Manager PIN policy...', style: TextStyle(fontSize: 12)),
-                      ],
-                    )
-                  else if (requirePin) ...[
-                    TextField(
-                      controller: pinController,
-                      enabled: !submitting && hasPin,
-                      obscureText: true,
-                      keyboardType: TextInputType.number,
-                      maxLength: 6,
-                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                      decoration: const InputDecoration(
-                        labelText: 'Manager PIN (4–6 digits)',
-                        hintText: 'Enter Manager PIN',
-                        prefixIcon: Icon(LucideIcons.lock, size: 18),
-                        border: OutlineInputBorder(),
-                        counterText: '',
-                        isDense: true,
-                      ),
-                    ),
-                    if (!hasPin)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Text(
-                          'ACCESS DENIED: Manager Cancel PIN is not configured yet. Ask Owner/Admin to set it.',
-                          style: TextStyle(
-                            color: AppColors.destructive,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                  ] else
-                    const Text(
-                      'Manager PIN not required by current restaurant policy.',
-                      style: TextStyle(fontSize: 12, color: Colors.grey),
-                    ),
-                  if (accessDeniedMsg != null) ...[
-                    const SizedBox(height: 10),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: AppColors.destructive.withOpacity(0.1),
-                        border: Border.all(color: AppColors.destructive.withOpacity(0.5)),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        accessDeniedMsg!,
-                        style: const TextStyle(
-                          color: AppColors.destructive,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: submitting ? null : () => Navigator.pop(ctx, false),
-                child: const Text('Back'),
-              ),
-              ElevatedButton(
-                onPressed: (loadingSettings || submitting || (requirePin && !hasPin))
-                    ? null
-                    : () async {
-                        final reason = reasonController.text.trim();
-                        if (reason.isEmpty) {
-                          setDialogState(() {
-                            accessDeniedMsg = 'Please enter a cancellation reason.';
-                          });
-                          return;
-                        }
-
-                        if (requirePin && pinController.text.trim().isEmpty) {
-                          setDialogState(() {
-                            accessDeniedMsg =
-                                'ACCESS DENIED: Manager PIN is required to cancel a bill.';
-                          });
-                          return;
-                        }
-
-                        setDialogState(() {
-                          submitting = true;
-                          accessDeniedMsg = null;
-                        });
-
-                        if (requirePin) {
-                          final verifyRes = await _verifyManagerCancelPin(
-                            rid,
-                            pinController.text,
-                          );
-
-                          if (verifyRes.lockedOut) {
-                            await _logBillCancellation(
-                              rid: rid,
-                              orderId: isLocalOnlyOrder ? null : orderId,
-                              billNumber: shortBillNum,
-                              customerName: customerName,
-                              billAmount: billAmount,
-                              paymentMethod: paymentMethod,
-                              orderStatusBefore: statusBefore,
-                              attemptStatus: 'denied',
-                              staffId: staffId,
-                              staffName: staffName,
-                              reason: '$reason (PIN locked out)',
-                              isOffline: !ConnectivityService().isOnline.value,
-                            );
-                            if (!ctx.mounted) return;
-                            setDialogState(() {
-                              submitting = false;
-                              pinController.clear();
-                              accessDeniedMsg =
-                                  'ACCESS DENIED: Too many wrong PIN attempts. Locked for 5 minutes. Owner has been alerted.';
-                            });
-                            return;
-                          }
-
-                          if (verifyRes.offlineUnavailable) {
-                            if (!ctx.mounted) return;
-                            setDialogState(() {
-                              submitting = false;
-                              accessDeniedMsg =
-                                  'ACCESS DENIED: Connect to the internet or verify Manager PIN once online before cancelling offline.';
-                            });
-                            return;
-                          }
-
-                          if (verifyRes.errorMessage != null) {
-                            if (!ctx.mounted) return;
-                            setDialogState(() {
-                              submitting = false;
-                              accessDeniedMsg =
-                                  'ACCESS DENIED: ${verifyRes.errorMessage}';
-                            });
-                            return;
-                          }
-
-                          if (!verifyRes.valid) {
-                            await _logBillCancellation(
-                              rid: rid,
-                              orderId: isLocalOnlyOrder ? null : orderId,
-                              billNumber: shortBillNum,
-                              customerName: customerName,
-                              billAmount: billAmount,
-                              paymentMethod: paymentMethod,
-                              orderStatusBefore: statusBefore,
-                              attemptStatus: 'denied',
-                              staffId: staffId,
-                              staffName: staffName,
-                              reason: reason,
-                              isOffline: !ConnectivityService().isOnline.value,
-                            );
-                            if (mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                    'ACCESS DENIED: Invalid Manager PIN. Attempt logged.',
-                                  ),
-                                  backgroundColor: AppColors.destructive,
-                                ),
-                              );
-                            }
-                            if (!ctx.mounted) return;
-                            setDialogState(() {
-                              submitting = false;
-                              pinController.clear();
-                              accessDeniedMsg =
-                                  'ACCESS DENIED: Invalid Manager PIN. This attempt has been logged and sent to the owner.';
-                            });
-                            return;
-                          }
-                        }
-
-                        // PIN verified (or PIN policy disabled): execute soft-cancel
-                        final nowIso = DateTime.now().toUtc().toIso8601String();
-                        final approvedByRole =
-                            requirePin ? 'manager_pin' : 'no_pin_policy';
-                        var cancelledOnline = false;
-                        String? dbErrorMsg;
-
-                        if (!isLocalOnlyOrder && ConnectivityService().isOnline.value) {
-                          try {
-                            await SupabaseConfig.client.from('orders').update({
-                              'status': 'cancelled',
-                              'nc_reason': reason,
-                              'cancellation_reason': reason,
-                              'cancelled_at': nowIso,
-                              if (staffId != null && staffId.isNotEmpty)
-                                'cancelled_by': staffId,
-                              'cancelled_by_name': staffName,
-                              'cancel_approved_by': approvedByRole,
-                              'updated_at': nowIso,
-                            }).eq('id', orderId);
-
-                            await SupabaseConfig.client
-                                .from('kitchen_orders')
-                                .update({
-                              'status': 'cancelled',
-                              'bumped_at': nowIso,
-                              'updated_at': nowIso,
-                            }).eq('order_id', orderId);
-
-                            await SupabaseConfig.client
-                                .from('pos_transactions')
-                                .update({
-                              'status': 'cancelled',
-                            }).eq('order_id', orderId);
-
-                            ConnectivityService().reportNetworkSuccess();
-                            cancelledOnline = true;
-                          } catch (e) {
-                            debugPrint('[OrdersScreen] Cancel error: $e');
-                            if (_isNetworkError(e)) {
-                              ConnectivityService().reportNetworkFailure();
-                            } else {
-                              dbErrorMsg = e is PostgrestException
-                                  ? e.message
-                                  : e.toString();
-                            }
-                          }
-                        }
-
-                        if (dbErrorMsg != null) {
-                          if (!ctx.mounted) return;
-                          setDialogState(() {
-                            submitting = false;
-                            accessDeniedMsg = 'Cancellation failed: $dbErrorMsg';
-                          });
-                          return;
-                        }
-
-                        if (!cancelledOnline) {
-                          await OfflineSyncManager().enqueueWrite(
-                            type: 'order',
-                            operation: 'update',
-                            payload: {
-                              'id': orderId,
-                              'status': 'cancelled',
-                              'nc_reason': reason,
-                              'cancellation_reason': reason,
-                              'cancelled_at': nowIso,
-                              if (staffId != null && staffId.isNotEmpty)
-                                'cancelled_by': staffId,
-                              'cancelled_by_name': staffName,
-                              'cancel_approved_by': approvedByRole,
-                              'updated_at': nowIso,
-                            },
-                          );
-                          await OfflineSyncManager().enqueueWrite(
-                            type: 'kitchen_order',
-                            operation: 'update',
-                            payload: {
-                              '_updateByOrderId': orderId,
-                              'status': 'cancelled',
-                              'bumped_at': nowIso,
-                              'updated_at': nowIso,
-                            },
-                          );
-                          await OfflineSyncManager().enqueueWrite(
-                            type: 'pos_transaction',
-                            operation: 'update',
-                            payload: {
-                              '_updateByOrderId': orderId,
-                              'status': 'cancelled',
-                            },
-                          );
-                          await OfflineSyncManager().upsertLocalMirror(
-                            'orders',
-                            rid,
-                            {
-                              'id': orderId,
-                              'status': 'cancelled',
-                              'nc_reason': reason,
-                              'cancellation_reason': reason,
-                              'cancelled_at': nowIso,
-                              'cancel_approved_by': approvedByRole,
-                              'updated_at': nowIso,
-                            },
-                          );
-                        }
-
-                        await _logBillCancellation(
-                          rid: rid,
-                          orderId: orderId,
-                          billNumber: shortBillNum,
-                          customerName: customerName,
-                          billAmount: billAmount,
-                          paymentMethod: paymentMethod,
-                          orderStatusBefore: statusBefore,
-                          attemptStatus: 'approved',
-                          staffId: staffId,
-                          staffName: staffName,
-                          approvedByRole: approvedByRole,
-                          reason: reason,
-                          isOffline: !cancelledOnline,
-                        );
-
-                        cancelledOnlineResult = cancelledOnline;
-                        if (ctx.mounted) {
-                          Navigator.pop(ctx, true);
-                        }
-                      },
-                style: ElevatedButton.styleFrom(backgroundColor: AppColors.destructive),
-                child: submitting
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Text('Void Order', style: TextStyle(color: Colors.white)),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-
-    reasonController.dispose();
-    pinController.dispose();
-
-    if (confirmed == true) {
-      _loadOrders(silent: true);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            cancelledOnlineResult
-                ? 'Order has been cancelled / voided'
-                : 'Cancellation queued offline',
-          ),
-          backgroundColor: AppColors.destructive,
-        ),
-      );
-    }
   }
 }

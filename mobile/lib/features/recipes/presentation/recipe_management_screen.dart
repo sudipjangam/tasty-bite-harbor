@@ -14,7 +14,7 @@ class RecipeManagementScreen extends StatefulWidget {
   const RecipeManagementScreen({
     super.key,
     this.restaurantId = 'rest_default',
-    this.restaurantName = 'Tasty Bite Harbor',
+    this.restaurantName = 'SwadeshiPOS',
   });
 
   @override

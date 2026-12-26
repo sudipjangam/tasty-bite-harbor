@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -21,14 +22,107 @@ class _SignInScreenState extends State<SignInScreen> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _isLoading = false;
+  bool _isGoogleLoading = false;
   bool _obscurePassword = true;
+  bool _navigatingAfterAuth = false;
   String? _errorMessage;
+  StreamSubscription<AuthState>? _authSub;
+
+  @override
+  void initState() {
+    super.initState();
+    try {
+      _authSub = SupabaseConfig.client.auth.onAuthStateChange.listen((data) {
+        if (data.event == AuthChangeEvent.signedIn &&
+            data.session?.user != null &&
+            !_navigatingAfterAuth &&
+            !_isLoading) {
+          _completeUserSession(data.session!.user);
+        }
+      });
+    } catch (_) {}
+  }
 
   @override
   void dispose() {
+    _authSub?.cancel();
     _emailController.dispose();
     _passwordController.dispose();
     super.dispose();
+  }
+
+  Future<void> _completeUserSession(User user) async {
+    if (_navigatingAfterAuth) return;
+    _navigatingAfterAuth = true;
+    try {
+      String? restaurantId = user.userMetadata?['restaurant_id']?.toString();
+      if (restaurantId == null || restaurantId.isEmpty) {
+        try {
+          final profile = await SupabaseConfig.client
+              .from('profiles')
+              .select('restaurant_id')
+              .eq('id', user.id)
+              .maybeSingle();
+          restaurantId = profile?['restaurant_id']?.toString();
+        } catch (_) {}
+      }
+
+      final isAdmin = user.appMetadata['role'] == 'admin' ||
+          user.userMetadata?['role'] == 'owner';
+
+      await AccessController().loadUserAccess(
+        user.id,
+        restaurantId,
+        hasFullAccess: isAdmin,
+      );
+
+      if (!mounted) return;
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const MainNavigationShell()),
+        (route) => false,
+      );
+    } finally {
+      _navigatingAfterAuth = false;
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _isGoogleLoading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _handleGoogleSignIn() async {
+    setState(() {
+      _isGoogleLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final launched = await SupabaseConfig.client.auth.signInWithOAuth(
+        OAuthProvider.google,
+        redirectTo: kIsWeb ? null : 'com.swadeshisolutions.app://login-callback',
+        authScreenLaunchMode: LaunchMode.externalApplication,
+      );
+      if (!launched && mounted) {
+        setState(() {
+          _errorMessage = 'Could not open Google sign-in browser.';
+          _isGoogleLoading = false;
+        });
+      }
+    } on AuthException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = e.message;
+        _isGoogleLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = 'Google sign-in failed. Please try again.';
+        _isGoogleLoading = false;
+      });
+    }
   }
 
   Future<void> _handleSignIn() async {
@@ -49,32 +143,7 @@ class _SignInScreenState extends State<SignInScreen> {
       final session = response.session;
 
       if (user != null && session != null) {
-        String? restaurantId = user.userMetadata?['restaurant_id']?.toString();
-        if (restaurantId == null || restaurantId.isEmpty) {
-          try {
-            final profile = await SupabaseConfig.client
-                .from('profiles')
-                .select('restaurant_id')
-                .eq('id', user.id)
-                .maybeSingle();
-            restaurantId = profile?['restaurant_id']?.toString();
-          } catch (_) {}
-        }
-
-        final isAdmin = user.appMetadata['role'] == 'admin' ||
-            user.userMetadata?['role'] == 'owner';
-
-        await AccessController().loadUserAccess(
-          user.id,
-          restaurantId,
-          hasFullAccess: isAdmin,
-        );
-
-        if (!mounted) return;
-        Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute(builder: (_) => const MainNavigationShell()),
-          (route) => false,
-        );
+        await _completeUserSession(user);
       } else {
         setState(() => _errorMessage = 'Invalid email or password.');
       }
@@ -411,7 +480,9 @@ class _SignInScreenState extends State<SignInScreen> {
                           SizedBox(
                             height: 50,
                             child: ElevatedButton(
-                              onPressed: _isLoading ? null : _handleSignIn,
+                              onPressed: (_isLoading || _isGoogleLoading)
+                                  ? null
+                                  : _handleSignIn,
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: AppColors.primary,
                                 foregroundColor: Colors.white,
@@ -438,6 +509,90 @@ class _SignInScreenState extends State<SignInScreen> {
                                         fontSize: 15,
                                         fontWeight: FontWeight.w600,
                                       ),
+                                    ),
+                            ),
+                          ),
+
+                          const SizedBox(height: 16),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Divider(color: context.borderColor),
+                              ),
+                              Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 12),
+                                child: Text(
+                                  'OR',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: context.mutedTextColor,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: Divider(color: context.borderColor),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 16),
+
+                          SizedBox(
+                            height: 50,
+                            child: OutlinedButton(
+                              onPressed: (_isLoading || _isGoogleLoading)
+                                  ? null
+                                  : _handleGoogleSignIn,
+                              style: OutlinedButton.styleFrom(
+                                backgroundColor: context.isDark
+                                    ? AppColors.surfaceMutedDark
+                                    : Colors.white,
+                                foregroundColor: context.textColor,
+                                side: BorderSide(color: context.borderColor),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                              ),
+                              child: _isGoogleLoading
+                                  ? const SizedBox(
+                                      width: 20,
+                                      height: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2.2,
+                                      ),
+                                    )
+                                  : Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        Container(
+                                          width: 22,
+                                          height: 22,
+                                          alignment: Alignment.center,
+                                          decoration: const BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: Color(0xFFF1F5F9),
+                                          ),
+                                          child: Text(
+                                            'G',
+                                            style: GoogleFonts.poppins(
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w700,
+                                              color: const Color(0xFF4285F4),
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Text(
+                                          'Continue with Google',
+                                          style: GoogleFonts.inter(
+                                            fontSize: 14.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: context.textColor,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                             ),
                           ),

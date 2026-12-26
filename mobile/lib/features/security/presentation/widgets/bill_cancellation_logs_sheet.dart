@@ -190,7 +190,11 @@ class _BillCancellationLogsSheetState extends State<BillCancellationLogsSheet> {
     final amount = rawAmount is num
         ? rawAmount.toDouble()
         : double.tryParse(rawAmount?.toString() ?? '0') ?? 0.0;
-    final actor = log['cancelled_by_name']?.toString() ?? 'Staff';
+    final attemptedBy = log['attempted_by_name']?.toString().trim();
+    final cancelledBy = log['cancelled_by_name']?.toString().trim();
+    final actor = (attemptedBy != null && attemptedBy.isNotEmpty)
+        ? attemptedBy
+        : (cancelledBy != null && cancelledBy.isNotEmpty ? cancelledBy : 'Staff');
     final reason = log['reason']?.toString() ?? '';
     final createdAt = DateTime.tryParse(log['created_at']?.toString() ?? '');
     final timeLabel = createdAt != null

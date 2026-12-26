@@ -1,5 +1,37 @@
 import 'package:equatable/equatable.dart';
 
+/// Standardized Non-Chargeable (NC) reason option matching web `src/constants/ncReasons.ts`.
+class NcReasonOption extends Equatable {
+  final String value;
+  final String label;
+
+  const NcReasonOption({required this.value, required this.label});
+
+  @override
+  List<Object?> get props => [value, label];
+}
+
+/// Standardized NC reasons list matching web `src/constants/ncReasons.ts`.
+const List<NcReasonOption> ncReasons = [
+  NcReasonOption(value: 'staff_meal', label: 'Staff Meal'),
+  NcReasonOption(value: 'promotional', label: 'Promotional'),
+  NcReasonOption(value: 'vip_guest', label: 'VIP Guest'),
+  NcReasonOption(value: 'complaint', label: 'Complaint Resolution'),
+  NcReasonOption(value: 'management', label: 'Management Discretion'),
+  NcReasonOption(value: 'event', label: 'Event/Catering'),
+  NcReasonOption(value: 'other', label: 'Other'),
+];
+
+/// Returns human-readable label for a stored `nc_reason` value.
+String ncReasonLabel(String? value) {
+  if (value == null || value.trim().isEmpty) return '';
+  final norm = value.trim().toLowerCase();
+  for (final option in ncReasons) {
+    if (option.value == norm) return option.label;
+  }
+  return value.trim();
+}
+
 /// Modifier or extra add-on for a menu item (e.g. Extra Cheese, Spicy Mayo, Medium Size)
 class MenuItemModifier extends Equatable {
   final String id;
@@ -206,6 +238,12 @@ class CartItem extends Equatable {
   final int quantity;
   final List<MenuItemModifier> selectedModifiers;
   final String notes;
+  final double? originalPrice;
+  final double? customPrice;
+  final bool isComplimentary;
+  final bool isHalf;
+  final String priority; // 'normal' | 'first' | 'last'
+  final bool isCustom;
 
   const CartItem({
     required this.id,
@@ -215,13 +253,28 @@ class CartItem extends Equatable {
     this.quantity = 1,
     this.selectedModifiers = const [],
     this.notes = '',
+    this.originalPrice,
+    this.customPrice,
+    this.isComplimentary = false,
+    this.isHalf = false,
+    this.priority = 'normal',
+    this.isCustom = false,
   });
 
-  /// Total unit price including modifiers
+  /// Base menu item ID stripping any `<id>__<variantId>` suffix.
+  String get menuItemIdBase =>
+      menuItemId.contains('__') ? menuItemId.split('__').first : menuItemId;
+
+  /// Effective base unit price before modifiers (`0.0` when complimentary).
+  double get effectiveUnitPrice =>
+      isComplimentary ? 0.0 : (customPrice ?? price);
+
+  /// Total unit price including modifiers (`0.0` when complimentary).
   double get unitPrice {
+    if (isComplimentary) return 0.0;
     final modifiersTotal =
         selectedModifiers.fold(0.0, (sum, mod) => sum + mod.price);
-    return price + modifiersTotal;
+    return (customPrice ?? price) + modifiersTotal;
   }
 
   /// Total price for this line item (unitPrice * quantity)
@@ -235,6 +288,14 @@ class CartItem extends Equatable {
     int? quantity,
     List<MenuItemModifier>? selectedModifiers,
     String? notes,
+    double? originalPrice,
+    bool clearOriginalPrice = false,
+    double? customPrice,
+    bool clearCustomPrice = false,
+    bool? isComplimentary,
+    bool? isHalf,
+    String? priority,
+    bool? isCustom,
   }) {
     return CartItem(
       id: id ?? this.id,
@@ -244,6 +305,13 @@ class CartItem extends Equatable {
       quantity: quantity ?? this.quantity,
       selectedModifiers: selectedModifiers ?? this.selectedModifiers,
       notes: notes ?? this.notes,
+      originalPrice:
+          clearOriginalPrice ? null : (originalPrice ?? this.originalPrice),
+      customPrice: clearCustomPrice ? null : (customPrice ?? this.customPrice),
+      isComplimentary: isComplimentary ?? this.isComplimentary,
+      isHalf: isHalf ?? this.isHalf,
+      priority: priority ?? this.priority,
+      isCustom: isCustom ?? this.isCustom,
     );
   }
 
@@ -256,6 +324,12 @@ class CartItem extends Equatable {
         'selectedModifiers':
             selectedModifiers.map((m) => m.toJson()).toList(),
         'notes': notes,
+        if (originalPrice != null) 'originalPrice': originalPrice,
+        if (customPrice != null) 'customPrice': customPrice,
+        'isComplimentary': isComplimentary,
+        'isHalf': isHalf,
+        'priority': priority,
+        'isCustom': isCustom,
       };
 
   factory CartItem.fromJson(Map<String, dynamic> json) => CartItem(
@@ -270,6 +344,12 @@ class CartItem extends Equatable {
                 .toList() ??
             const [],
         notes: json['notes'] as String? ?? '',
+        originalPrice: (json['originalPrice'] as num?)?.toDouble(),
+        customPrice: (json['customPrice'] as num?)?.toDouble(),
+        isComplimentary: json['isComplimentary'] as bool? ?? false,
+        isHalf: json['isHalf'] as bool? ?? false,
+        priority: json['priority'] as String? ?? 'normal',
+        isCustom: json['isCustom'] as bool? ?? false,
       );
 
   @override
@@ -281,6 +361,12 @@ class CartItem extends Equatable {
         quantity,
         selectedModifiers,
         notes,
+        originalPrice,
+        customPrice,
+        isComplimentary,
+        isHalf,
+        priority,
+        isCustom,
       ];
 }
 

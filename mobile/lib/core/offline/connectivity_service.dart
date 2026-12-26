@@ -3,20 +3,38 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 
 /// Tracks live network availability across Wi-Fi / Cellular / Ethernet
-/// and notifies listeners immediately on transitions.
+/// and coordinates debounced idle-wake recovery across screens.
 class ConnectivityService {
   static final ConnectivityService _instance = ConnectivityService._internal();
   factory ConnectivityService() => _instance;
   ConnectivityService._internal();
 
+  static const Duration minBackgroundWakeDuration = Duration(seconds: 30);
+  static const Duration minIdleWakeDuration = Duration(minutes: 2);
+  static const Duration wakeDebounceDuration = Duration(seconds: 2);
+
   final ValueNotifier<bool> isOnline = ValueNotifier<bool>(true);
+
+  /// Increments on reconnect or idle/resume wake so mounted screens can
+  /// resubscribe dead realtime channels and silently refresh data.
+  final ValueNotifier<int> wakeRevision = ValueNotifier<int>(0);
+
   StreamSubscription<List<ConnectivityResult>>? _subscription;
   VoidCallback? onReconnect;
+  Future<void> Function()? onWake;
   bool _initialized = false;
+  DateTime? _lastInteractionAt;
+  DateTime? _lastWakeAt;
 
-  Future<void> init({VoidCallback? onReconnectCallback}) async {
+  Future<void> init({
+    VoidCallback? onReconnectCallback,
+    Future<void> Function()? onWakeCallback,
+  }) async {
     if (onReconnectCallback != null) {
       onReconnect = onReconnectCallback;
+    }
+    if (onWakeCallback != null) {
+      onWake = onWakeCallback;
     }
     if (_initialized) return;
     _initialized = true;
@@ -30,6 +48,7 @@ class ConnectivityService {
         isOnline.value = nextOnline;
         if (wasOffline && nextOnline) {
           onReconnect?.call();
+          triggerWakeRecovery(reason: 'reconnect', force: true);
         }
       });
     } catch (e) {
@@ -46,11 +65,46 @@ class ConnectivityService {
       isOnline.value = nextOnline;
       if (wasOffline && nextOnline) {
         onReconnect?.call();
+        triggerWakeRecovery(reason: 'reconnect', force: true);
       }
       return nextOnline;
     } catch (_) {
       return isOnline.value;
     }
+  }
+
+  /// Tracks screen-on user activity. When a user taps after being idle for
+  /// [minIdleWakeDuration], fires a non-blocking wake recovery signal.
+  void markUserInteraction({DateTime? now}) {
+    final ts = now ?? DateTime.now();
+    final prev = _lastInteractionAt;
+    _lastInteractionAt = ts;
+    if (prev != null && ts.difference(prev) >= minIdleWakeDuration) {
+      triggerWakeRecovery(reason: 'idle_tap');
+    }
+  }
+
+  /// Broadcasts a debounced wake signal for session refresh, realtime
+  /// resubscribe, and silent data reload.
+  void triggerWakeRecovery({String reason = 'manual', bool force = false}) {
+    final now = DateTime.now();
+    final last = _lastWakeAt;
+    if (!force &&
+        last != null &&
+        now.difference(last) < wakeDebounceDuration) {
+      return;
+    }
+    _lastWakeAt = now;
+    _lastInteractionAt = now;
+    debugPrint('[ConnectivityService] wake recovery ($reason)');
+
+    final wakeCb = onWake;
+    if (wakeCb != null) {
+      unawaited(wakeCb().catchError((Object e) {
+        debugPrint('[ConnectivityService] onWake error: $e');
+      }));
+    }
+    wakeRevision.value++;
   }
 
   /// Marks connection transiently unreachable when a Supabase call fails due to network loss.
@@ -63,12 +117,19 @@ class ConnectivityService {
     isOnline.value = true;
     if (wasOffline) {
       onReconnect?.call();
+      triggerWakeRecovery(reason: 'network_success', force: true);
     }
   }
 
   static bool _hasNetwork(List<ConnectivityResult> results) {
     if (results.isEmpty) return false;
     return results.any((r) => r != ConnectivityResult.none);
+  }
+
+  @visibleForTesting
+  void resetWakeStateForTest() {
+    _lastInteractionAt = null;
+    _lastWakeAt = null;
   }
 
   void dispose() {

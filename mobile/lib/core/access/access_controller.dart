@@ -92,7 +92,9 @@ class AccessController extends ChangeNotifier {
           }
 
           final pRestId = profile['restaurant_id']?.toString();
-          if (pRestId != null && pRestId.isNotEmpty) {
+          if ((_restaurantId == null || _restaurantId!.isEmpty) &&
+              pRestId != null &&
+              pRestId.isNotEmpty) {
             _restaurantId = pRestId;
           }
         }
@@ -104,7 +106,7 @@ class AccessController extends ChangeNotifier {
       try {
         var restQuery = SupabaseConfig.client
             .from('restaurants')
-            .select('id, name, upi_vpa, address, phone, gstin, city, state, pincode');
+            .select('id, name, upi_id, address, phone, gstin');
 
         Map<String, dynamic>? rest;
         if (_restaurantId != null && _restaurantId!.isNotEmpty) {
@@ -115,15 +117,11 @@ class AccessController extends ChangeNotifier {
           if (rest['name'] != null && rest['name'].toString().isNotEmpty) {
             _restaurantName = rest['name'].toString();
           }
-          if (rest['upi_vpa'] != null && rest['upi_vpa'].toString().isNotEmpty) {
-            _restaurantUpiVpa = rest['upi_vpa'].toString();
+          if (rest['upi_id'] != null && rest['upi_id'].toString().isNotEmpty) {
+            _restaurantUpiVpa = rest['upi_id'].toString();
           }
-          final addr = rest['address']?.toString() ?? '';
-          final city = rest['city']?.toString() ?? '';
-          final state = rest['state']?.toString() ?? '';
-          final pin = rest['pincode']?.toString() ?? '';
-          final parts = [addr, city, [state, pin].where((s) => s.isNotEmpty).join(' ')].where((s) => s.isNotEmpty).toList();
-          _restaurantAddress = parts.isNotEmpty ? parts.join(', ') : (addr.isNotEmpty ? addr : null);
+          final addr = rest['address']?.toString().trim() ?? '';
+          _restaurantAddress = addr.isNotEmpty ? addr : null;
           _restaurantPhone = rest['phone']?.toString();
           _restaurantGstin = rest['gstin']?.toString();
         }

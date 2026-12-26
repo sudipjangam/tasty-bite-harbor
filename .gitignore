@@ -2,6 +2,7 @@
 public/Signingkey/
 *.keystore
 *.jks
+**/key.properties
 # Firebase service account keys - contain private RSA keys
 firebase-service-account.json
 # Local Android SDK paths

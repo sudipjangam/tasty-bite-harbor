@@ -65,6 +65,17 @@ void main() async {
     debugPrint('[Main] Supabase init warning: $e');
   }
 
+  // Ensure auth session stays fresh on idle wake / resume and flush offline queue.
+  ConnectivityService().onWake = () async {
+    final online = ConnectivityService().isOnline.value ||
+        await ConnectivityService().refresh();
+    if (!online) return;
+    final hasSession = await SupabaseConfig.ensureFreshSession();
+    if (hasSession) {
+      await OfflineSyncManager().flushQueue();
+    }
+  };
+
   // Trigger initial background flush if online & session active
   if (SupabaseConfig.currentUserOrNull != null &&
       ConnectivityService().isOnline.value) {
@@ -208,9 +219,17 @@ class _MainNavigationShellState extends State<MainNavigationShell>
         state == AppLifecycleState.inactive) {
       _backgroundedAt ??= DateTime.now();
     } else if (state == AppLifecycleState.resumed) {
+      final bg = _backgroundedAt;
+      final bgElapsed =
+          bg != null ? DateTime.now().difference(bg) : Duration.zero;
       ThermalPrinterService().autoReconnect();
       ConnectivityService().refresh().then((online) {
-        if (online) OfflineSyncManager().flushQueue();
+        if (online) {
+          OfflineSyncManager().flushQueue();
+          if (bgElapsed >= ConnectivityService.minBackgroundWakeDuration) {
+            ConnectivityService().triggerWakeRecovery(reason: 'resume');
+          }
+        }
       });
       _checkResumeBiometricLock();
     }
@@ -352,7 +371,10 @@ class _MainNavigationShellState extends State<MainNavigationShell>
           ],
         );
 
-        return ResponsiveBuilder(
+        return Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (_) => ConnectivityService().markUserInteraction(),
+          child: ResponsiveBuilder(
           mobile: (ctx, _) => Scaffold(
             backgroundColor: ctx.bgColor,
             body: contentWithBanner,
@@ -392,6 +414,7 @@ class _MainNavigationShellState extends State<MainNavigationShell>
               ],
             ),
           ),
+        ),
         );
       },
     );
