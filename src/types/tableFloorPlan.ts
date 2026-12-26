@@ -1,5 +1,3 @@
-export type TableShape = "square" | "circle" | "rectangle" | "booth";
-
 export type TableOccupancyStatus =
   | "available"   // Green - Ready to seat
   | "seated"      // Blue - Guests seated, ordering
@@ -51,12 +49,6 @@ export interface FloorTable {
   capacity: number;
   status: TableOccupancyStatus;
   section: string;
-  x_pos: number;
-  y_pos: number;
-  width: number;
-  height: number;
-  shape: TableShape;
-  rotation?: number;
   activeOrder?: TableActiveOrder;
   mergedWithTableId?: string;
   occupiedMinutes?: number;
@@ -93,30 +85,5 @@ export interface SplitBillSession {
   totalAmount: number;
   splitMode: "equal" | "itemized" | "custom";
   checks: SplitCheck[];
-}
-
-export type ArchitecturalElementType =
-  | "wall"
-  | "door"
-  | "pillar"
-  | "bar_counter"
-  | "kitchen_window"
-  | "restroom"
-  | "plant"
-  | "cashier_desk"
-  | "stairs";
-
-export interface ArchitecturalElement {
-  id: string;
-  restaurant_id: string;
-  section: string;
-  type: ArchitecturalElementType;
-  label?: string;
-  x_pos: number;
-  y_pos: number;
-  width: number;
-  height: number;
-  rotation?: number; // 0, 90, 180, 270 degrees
-  color?: string;
 }
 

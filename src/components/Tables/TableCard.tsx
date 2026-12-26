@@ -20,13 +20,20 @@ interface TableCardProps {
   onEdit: (table: TableData) => void;
   onDelete: (id: string) => void;
   onReserve?: (table: TableData) => void;
+  onSelect?: (table: TableData) => void;
 }
 
-const TableCard: React.FC<TableCardProps> = ({ table, onEdit, onDelete, onReserve }) => {
+const TableCard: React.FC<TableCardProps> = ({ table, onEdit, onDelete, onReserve, onSelect }) => {
   const getStatusColor = (status: string) => {
     switch (status?.toLowerCase()) {
       case "occupied":
         return "bg-gradient-to-b from-red-400 to-red-600 text-white border-red-700 shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_2px_4px_rgba(0,0,0,0.2)]";
+      case "seated":
+        return "bg-gradient-to-b from-blue-400 to-blue-600 text-white border-blue-700 shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_2px_4px_rgba(0,0,0,0.2)]";
+      case "served":
+        return "bg-gradient-to-b from-orange-400 to-orange-600 text-white border-orange-700 shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_2px_4px_rgba(0,0,0,0.2)]";
+      case "billed":
+        return "bg-gradient-to-b from-purple-400 to-purple-600 text-white border-purple-700 shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_2px_4px_rgba(0,0,0,0.2)]";
       case "available":
         return "bg-gradient-to-b from-green-400 to-green-600 text-white border-green-700 shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_2px_4px_rgba(0,0,0,0.2)]";
       case "reserved":
@@ -42,7 +49,10 @@ const TableCard: React.FC<TableCardProps> = ({ table, onEdit, onDelete, onReserv
       <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-transparent via-white to-transparent opacity-80" />
       
       <div className="flex flex-col space-y-4">
-        <div className="flex justify-between items-start gap-2">
+        <div
+          className={`flex justify-between items-start gap-2 ${onSelect ? "cursor-pointer" : ""}`}
+          onClick={onSelect ? () => onSelect(table) : undefined}
+        >
           <div className="flex-1 min-w-0">
             <h3 className="font-bold text-lg sm:text-xl text-gray-800 dark:text-gray-100 drop-shadow-sm truncate">{table.name}</h3>
             <div className="flex items-center gap-2 mt-2">

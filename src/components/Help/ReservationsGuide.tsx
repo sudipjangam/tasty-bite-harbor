@@ -17,7 +17,7 @@ const ReservationsGuide = () => {
       steps: [
         "Click 'New Reservation' to add a booking",
         "Select the date, time, and party size",
-        "Assign the reservation to a specific table in the floor plan",
+        "Assign the reservation to a specific table",
       ],
     },
     {

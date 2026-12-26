@@ -1,5 +1,5 @@
 import React from "react";
-import { LayoutGrid, Map, Users, Clock } from "lucide-react";
+import { LayoutGrid, Users, Clock } from "lucide-react";
 import HelpGuideShell, {
   FeatureCard,
   InfoCallout,
@@ -10,13 +10,13 @@ import HelpGuideShell, {
 const TablesGuide = () => {
   const features = [
     {
-      title: "Floor Plan Mapping",
-      icon: <Map className="w-5 h-5" />,
-      description: "Create a digital replica of your seating arrangement.",
+      title: "Table Setup",
+      icon: <LayoutGrid className="w-5 h-5" />,
+      description: "Manage tables and seating capacities from the Card Grid View.",
       steps: [
-        "Add new tables specifying shape and seating capacity",
-        "Arrange tables in different zones (e.g., Indoor, Patio)",
-        "Drag and drop to match your physical layout",
+        "Click 'Add Table' to create a table with name and seating capacity",
+        "Edit or remove tables directly from the card grid",
+        "Click any table card to open actions, split bill, or shift/merge",
       ],
     },
     {

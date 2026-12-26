@@ -28,7 +28,6 @@ import {
   Sparkles,
   CheckCircle2,
 } from "lucide-react";
-import { FloorTable } from "@/types/tableFloorPlan";
 
 interface TableBookingDialogProps {
   isOpen: boolean;

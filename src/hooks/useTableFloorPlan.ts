@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useRestaurantId } from "@/hooks/useRestaurantId";
@@ -7,16 +7,15 @@ import {
   FloorTable,
   FloorSection,
   TableOccupancyStatus,
-  TableShape,
   TableActiveOrder,
   SplitCheck,
-  ArchitecturalElement,
-  ArchitecturalElementType,
 } from "@/types/tableFloorPlan";
 import { differenceInMinutes } from "date-fns";
 import { shiftTable } from "@/utils/tableShift";
 import type { TableTransferConfirmParams } from "@/components/Tables/TableMergeTransferDialog";
 import { isAutoTableLabel } from "@/utils/tableShiftRpc";
+
+const OCCUPIED_STATUSES_FLOOR = new Set(["occupied", "seated", "served", "billed"]);
 
 export const DEFAULT_SECTIONS: FloorSection[] = [
   { id: "main", name: "Main Dining", isDefault: true },
@@ -26,167 +25,12 @@ export const DEFAULT_SECTIONS: FloorSection[] = [
   { id: "pdr", name: "Private Dining (PDR)" },
 ];
 
-export const DEFAULT_ARCHITECTURAL_ELEMENTS: ArchitecturalElement[] = [
-  {
-    id: "arch-entry-1",
-    restaurant_id: "",
-    section: "Main Dining",
-    type: "door",
-    label: "Main Entrance",
-    x_pos: 20,
-    y_pos: 20,
-    width: 130,
-    height: 45,
-    rotation: 0,
-  },
-  {
-    id: "arch-cashier-1",
-    restaurant_id: "",
-    section: "Main Dining",
-    type: "cashier_desk",
-    label: "Host & Billing Desk",
-    x_pos: 170,
-    y_pos: 20,
-    width: 160,
-    height: 45,
-    rotation: 0,
-  },
-  {
-    id: "arch-kitchen-1",
-    restaurant_id: "",
-    section: "Main Dining",
-    type: "kitchen_window",
-    label: "Kitchen KOT Window",
-    x_pos: 750,
-    y_pos: 20,
-    width: 170,
-    height: 45,
-    rotation: 0,
-  },
-  {
-    id: "arch-bar-1",
-    restaurant_id: "",
-    section: "Bar & Lounge",
-    type: "bar_counter",
-    label: "Cocktail Bar Station",
-    x_pos: 30,
-    y_pos: 30,
-    width: 250,
-    height: 60,
-    rotation: 0,
-  },
-  {
-    id: "arch-plant-1",
-    restaurant_id: "",
-    section: "Main Dining",
-    type: "plant",
-    label: "Indoor Palm",
-    x_pos: 20,
-    y_pos: 530,
-    width: 45,
-    height: 45,
-    rotation: 0,
-  },
-  {
-    id: "arch-pillar-1",
-    restaurant_id: "",
-    section: "Main Dining",
-    type: "pillar",
-    label: "Pillar",
-    x_pos: 480,
-    y_pos: 260,
-    width: 45,
-    height: 45,
-    rotation: 0,
-  },
-];
-
 export function useTableFloorPlan() {
   const { restaurantId } = useRestaurantId();
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [activeSection, setActiveSection] = useState<string>("Main Dining");
-  const [isEditMode, setIsEditMode] = useState<boolean>(false);
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
-
-  // Architectural Elements State (Persisted in localStorage with restaurant scoping)
-  const [architecturalElements, setArchitecturalElements] = useState<ArchitecturalElement[]>(() => {
-    try {
-      const key = `floor_elements_${restaurantId || "default"}`;
-      const stored = localStorage.getItem(key);
-      if (stored) return JSON.parse(stored);
-    } catch (e) {}
-    return DEFAULT_ARCHITECTURAL_ELEMENTS;
-  });
-
-  const saveArchitecturalElements = useCallback(
-    (newElements: ArchitecturalElement[]) => {
-      setArchitecturalElements(newElements);
-      try {
-        const key = `floor_elements_${restaurantId || "default"}`;
-        localStorage.setItem(key, JSON.stringify(newElements));
-      } catch (e) {}
-    },
-    [restaurantId],
-  );
-
-  const addArchitecturalElement = useCallback(
-    (
-      elem: Omit<ArchitecturalElement, "id" | "restaurant_id" | "section" | "x_pos" | "y_pos"> &
-        Partial<Pick<ArchitecturalElement, "section" | "x_pos" | "y_pos">>,
-    ) => {
-      const newElem: ArchitecturalElement = {
-        x_pos: 100,
-        y_pos: 100,
-        ...elem,
-        id: `arch-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-        restaurant_id: restaurantId || "",
-        section: elem.section || (activeSection === "All" ? "Main Dining" : activeSection),
-      };
-      saveArchitecturalElements([...architecturalElements, newElem]);
-      toast({
-        title: "Element Added",
-        description: `${newElem.label || newElem.type} placed on canvas.`,
-      });
-    },
-    [architecturalElements, restaurantId, activeSection, saveArchitecturalElements, toast],
-  );
-
-  const deleteArchitecturalElement = useCallback(
-    (id: string) => {
-      saveArchitecturalElements(architecturalElements.filter((e) => e.id !== id));
-      toast({ title: "Element Deleted", description: "Removed from floor plan." });
-    },
-    [architecturalElements, saveArchitecturalElements, toast],
-  );
-
-  const rotateArchitecturalElement = useCallback(
-    (id: string) => {
-      saveArchitecturalElements(
-        architecturalElements.map((e) =>
-          e.id === id ? { ...e, rotation: ((e.rotation || 0) + 90) % 360 } : e
-        )
-      );
-    },
-    [architecturalElements, saveArchitecturalElements],
-  );
-
-  const resizeArchitecturalElement = useCallback(
-    (id: string, deltaW: number, deltaH: number) => {
-      saveArchitecturalElements(
-        architecturalElements.map((e) =>
-          e.id === id
-            ? {
-                ...e,
-                width: Math.max(30, (e.width || 50) + deltaW),
-                height: Math.max(20, (e.height || 30) + deltaH),
-              }
-            : e
-        )
-      );
-    },
-    [architecturalElements, saveArchitecturalElements],
-  );
 
   // 1. Fetch Tables from restaurant_tables
   const { data: rawTables = [], isLoading: isLoadingTables } = useQuery({
@@ -222,7 +66,7 @@ export function useTableFloorPlan() {
           supabase
             .from("orders")
             .select(
-              "id, order_number, customer_name, customer_phone, total, status, items, kitchen_items, delivery_notes, created_at, updated_at, table_id, entity_name, split_payments",
+              "id, order_number, customer_name, customer_phone, total, status, payment_status, payment_method, items, kitchen_items, delivery_notes, created_at, updated_at, table_id, entity_name, split_payments",
             )
             .eq("restaurant_id", restaurantId)
             .in("status", ["pending", "confirmed", "preparing", "ready", "held", "pending_approval"])
@@ -238,13 +82,23 @@ export function useTableFloorPlan() {
         console.warn("[useTableFloorPlan] Orders fetch error:", ordersErr);
         return [];
       }
+      const activeOrdersFiltered = (ordersData || []).filter(
+        (o: any) =>
+          !(
+            String(o.status || "").toLowerCase() === "pending" &&
+            ["paid", "completed", "refunded"].includes(
+              String(o.payment_status || "").toLowerCase(),
+            ) &&
+            Boolean(String(o.payment_method || "").trim())
+          ),
+      );
       const koList = koErr ? [] : kitchenData || [];
       const koByOrderId = new Map<string, (typeof koList)[number]>();
       for (const ko of koList) {
         if (ko.order_id) koByOrderId.set(ko.order_id, ko);
       }
 
-      return (ordersData || []).map((o) => ({
+      return activeOrdersFiltered.map((o) => ({
         ...o,
         _kitchenOrder: koByOrderId.get(o.id) || null,
       }));
@@ -305,9 +159,9 @@ export function useTableFloorPlan() {
     };
   }, [restaurantId, queryClient]);
 
-  // 4. Transform Tables with Position, Section, and Live Active Orders
+  // 4. Transform Tables with Section and Live Active Orders
   const tables: FloorTable[] = useMemo(() => {
-    return rawTables.map((t, idx) => {
+    return rawTables.map((t) => {
       // Find matching active order for this table
       const matchingOrder = activeOrders.find((o: any) => {
         if (o.table_id) return o.table_id === t.id;
@@ -315,13 +169,14 @@ export function useTableFloorPlan() {
         const ko = o._kitchenOrder;
         if (ko) {
           if (isAutoTableLabel(ko.table_number, t.name)) return true;
-          const src = String(ko.source || "").toLowerCase();
-          const tLow = t.name.trim().toLowerCase();
+          const src = String(ko.source || "").trim().replace(/\s+/g, " ").toLowerCase();
+          const tLow = t.name.trim().replace(/\s+/g, " ").toLowerCase();
+          const bare = tLow.replace(/^table\s+/, "");
           if (
             src === `qsr-${tLow}` ||
-            src === `qsr-table ${tLow}` ||
+            src === `qsr-table ${bare}` ||
             src === `pos-${tLow}` ||
-            src === `pos-table ${tLow}`
+            src === `pos-table ${bare}`
           ) {
             return true;
           }
@@ -330,7 +185,10 @@ export function useTableFloorPlan() {
       });
 
       let activeOrder: TableActiveOrder | undefined;
-      let computedStatus: TableOccupancyStatus = (t.status as TableOccupancyStatus) || "available";
+      let computedStatus: TableOccupancyStatus =
+        OCCUPIED_STATUSES_FLOOR.has(String(t.status || "").toLowerCase())
+          ? "available"
+          : ((t.status as TableOccupancyStatus) || "available");
       let occupiedMinutes = 0;
 
       if (matchingOrder) {
@@ -388,16 +246,6 @@ export function useTableFloorPlan() {
         }
       }
 
-      // Default layout grid positions if not set
-      const defaultCol = idx % 5;
-      const defaultRow = Math.floor(idx / 5);
-      const xPos = t.x_pos !== null && t.x_pos !== undefined && t.x_pos > 0 ? Number(t.x_pos) : 40 + defaultCol * 160;
-      const yPos = t.y_pos !== null && t.y_pos !== undefined && t.y_pos > 0 ? Number(t.y_pos) : 40 + defaultRow * 140;
-
-      // Ensure minimum usable dimension (prevents tiny 20px legacy circles)
-      const tableWidth = Number(t.width && t.width >= 90 ? t.width : t.shape === "circle" ? 110 : 130);
-      const tableHeight = Number(t.height && t.height >= 80 ? t.height : 100);
-
       return {
         id: t.id,
         restaurant_id: t.restaurant_id,
@@ -405,11 +253,6 @@ export function useTableFloorPlan() {
         capacity: Number(t.capacity || 4),
         status: computedStatus,
         section: (t as any).section || "Main Dining",
-        x_pos: xPos,
-        y_pos: yPos,
-        width: tableWidth,
-        height: tableHeight,
-        shape: ((t.shape as TableShape) || "rectangle"),
         activeOrder,
         occupiedMinutes,
         created_at: t.created_at,
@@ -463,54 +306,12 @@ export function useTableFloorPlan() {
 
   // 5. Mutations
 
-  // Update Table Position / Size Mutation
-  const updateTableLayoutMutation = useMutation({
-    mutationFn: async (updatedTables: Array<{ id: string; x_pos: number; y_pos: number; width?: number; height?: number; section?: string; shape?: string }>) => {
-      if (!restaurantId) throw new Error("No restaurant ID");
-
-      // Update optimistic cache
-      queryClient.setQueryData(["floor-tables", restaurantId], (old: any[] = []) =>
-        old.map((t) => {
-          const match = updatedTables.find((u) => u.id === t.id);
-          if (match) {
-            return { ...t, ...match };
-          }
-          return t;
-        }),
-      );
-
-      for (const t of updatedTables) {
-        await supabase
-          .from("restaurant_tables")
-          .update({
-            x_pos: t.x_pos,
-            y_pos: t.y_pos,
-            width: t.width,
-            height: t.height,
-            shape: t.shape,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", t.id);
-      }
-    },
-    onSuccess: () => {
-      toast({ title: "Floor Plan Saved", description: "Table layout updated successfully." });
-      queryClient.invalidateQueries({ queryKey: ["floor-tables", restaurantId] });
-    },
-    onError: (err: any) => {
-      toast({ title: "Failed to save layout", description: err.message, variant: "destructive" });
-    },
-  });
-
   // Create Table Mutation
   const createTableMutation = useMutation({
     mutationFn: async (tableData: {
       name: string;
       capacity: number;
-      shape: TableShape;
-      section: string;
-      x_pos?: number;
-      y_pos?: number;
+      section?: string;
     }) => {
       if (!restaurantId) throw new Error("No restaurant ID");
 
@@ -519,14 +320,9 @@ export function useTableFloorPlan() {
         .insert([
           {
             restaurant_id: restaurantId,
-            name: tableData.name,
+            name: tableData.name.trim().replace(/\s+/g, " "),
             capacity: tableData.capacity,
-            shape: tableData.shape,
             status: "available",
-            x_pos: tableData.x_pos || 80,
-            y_pos: tableData.y_pos || 80,
-            width: tableData.shape === "circle" ? 110 : tableData.shape === "rectangle" ? 130 : 110,
-            height: 100,
           },
         ])
         .select()
@@ -536,36 +332,32 @@ export function useTableFloorPlan() {
       return data;
     },
     onSuccess: () => {
-      toast({ title: "Table Added", description: "New table ready on floor plan." });
+      toast({ title: "Table Added", description: "New table created successfully." });
       queryClient.invalidateQueries({ queryKey: ["floor-tables", restaurantId] });
       queryClient.invalidateQueries({ queryKey: ["tables"] });
     },
   });
 
-  // Update Table Mutation (Name, Capacity, Status, Shape)
+  // Update Table Mutation (Name, Capacity, Status)
   const updateTableMutation = useMutation({
     mutationFn: async ({
       id,
       name,
       capacity,
       status,
-      shape,
-      section,
     }: {
       id: string;
       name?: string;
       capacity?: number;
       status?: TableOccupancyStatus;
-      shape?: TableShape;
       section?: string;
     }) => {
       const updatePayload: Record<string, any> = {
         updated_at: new Date().toISOString(),
       };
-      if (name !== undefined) updatePayload.name = name;
+      if (name !== undefined) updatePayload.name = name.trim().replace(/\s+/g, " ");
       if (capacity !== undefined) updatePayload.capacity = capacity;
       if (status !== undefined) updatePayload.status = status;
-      if (shape !== undefined) updatePayload.shape = shape;
 
       const { error } = await supabase
         .from("restaurant_tables")
@@ -591,7 +383,7 @@ export function useTableFloorPlan() {
       if (error) throw error;
     },
     onSuccess: () => {
-      toast({ title: "Table Deleted", description: "Removed from floor plan." });
+      toast({ title: "Table Deleted", description: "Table removed successfully." });
       queryClient.invalidateQueries({ queryKey: ["floor-tables", restaurantId] });
       queryClient.invalidateQueries({ queryKey: ["tables"] });
       queryClient.invalidateQueries({ queryKey: ["qsr-tables", restaurantId] });
@@ -762,12 +554,8 @@ export function useTableFloorPlan() {
     selectedTable,
     selectedTableId,
     setSelectedTableId,
-    isEditMode,
-    setIsEditMode,
     stats: floorStats,
     isLoading: isLoadingTables,
-    updateTableLayout: updateTableLayoutMutation.mutate,
-    isSavingLayout: updateTableLayoutMutation.isPending,
     createTable: createTableMutation.mutate,
     updateTable: updateTableMutation.mutate,
     deleteTable: deleteTableMutation.mutate,
@@ -777,15 +565,5 @@ export function useTableFloorPlan() {
     fireCourse: fireCourseMutation.mutate,
     settleSplitBill: settleSplitBillMutation.mutate,
     isSettlingBill: settleSplitBillMutation.isPending,
-    architecturalElements:
-      activeSection === "All"
-        ? architecturalElements
-        : architecturalElements.filter((e) => e.section === activeSection),
-    allArchitecturalElements: architecturalElements,
-    saveArchitecturalElements,
-    addArchitecturalElement,
-    deleteArchitecturalElement,
-    rotateArchitecturalElement,
-    resizeArchitecturalElement,
   };
 }

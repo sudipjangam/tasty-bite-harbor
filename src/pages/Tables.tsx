@@ -5,18 +5,10 @@ import { Button } from "@/components/ui/button";
 import {
   Plus,
   Calendar,
-  Users,
-  Utensils,
   QrCode,
-  Layers,
   LayoutGrid,
-  TrendingUp,
-  Clock,
-  Sparkles,
-  Scissors,
 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import TableCard, { TableData } from "@/components/Tables/TableCard";
 import TableDialog from "@/components/Tables/TableDialog";
@@ -24,19 +16,15 @@ import { TableBookingDialog } from "@/components/Tables/TableBookingDialog";
 import ReservationsList from "@/components/Tables/ReservationsList";
 import { useReservations } from "@/hooks/useReservations";
 import QRCodeManagement from "@/components/QR/QRCodeManagement";
-import HelpProvider from "@/components/Help/HelpProvider";
 import { FeatureLock } from "@/components/Auth/FeatureLock";
-import { useRestaurantId } from "@/hooks/useRestaurantId";
 import { useTableFloorPlan } from "@/hooks/useTableFloorPlan";
-import { FloorPlanCanvas } from "@/components/Tables/FloorPlanCanvas";
 import { TableActionModal } from "@/components/Tables/TableActionModal";
 import { TableSplitBillDialog } from "@/components/Tables/TableSplitBillDialog";
 import { TableMergeTransferDialog } from "@/components/Tables/TableMergeTransferDialog";
 import { FloorTable } from "@/types/tableFloorPlan";
 
 const Tables: React.FC = () => {
-  const { restaurantName } = useRestaurantId();
-  const [viewMode, setViewMode] = useState<"floorplan" | "grid" | "reservations" | "qr">("floorplan");
+  const [viewMode, setViewMode] = useState<"grid" | "reservations" | "qr">("grid");
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
   const [isReservationDialogOpen, setIsReservationDialogOpen] = useState(false);
   const [editingTable, setEditingTable] = useState<TableData | null>(null);
@@ -57,15 +45,9 @@ const Tables: React.FC = () => {
   } = useReservations();
 
   const {
-    tables,
     allTables,
-    sections,
     activeSection,
-    setActiveSection,
     stats,
-    isLoading: isLoadingFloor,
-    updateTableLayout,
-    isSavingLayout,
     createTable,
     updateTable,
     deleteTable,
@@ -75,12 +57,6 @@ const Tables: React.FC = () => {
     fireCourse,
     settleSplitBill,
     isSettlingBill,
-    architecturalElements,
-    saveArchitecturalElements,
-    addArchitecturalElement,
-    deleteArchitecturalElement,
-    rotateArchitecturalElement,
-    resizeArchitecturalElement,
   } = useTableFloorPlan();
 
   const handleTableClick = (table: FloorTable) => {
@@ -100,14 +76,14 @@ const Tables: React.FC = () => {
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white/80 dark:bg-gray-800/80 backdrop-blur-xl p-5 rounded-3xl border border-gray-200/50 dark:border-gray-700/50 shadow-lg">
           <div className="flex items-center gap-3">
             <div className="p-3 bg-gradient-to-br from-purple-500 to-indigo-600 text-white rounded-2xl shadow-lg shadow-purple-500/20">
-              <Layers className="h-6 w-6" />
+              <LayoutGrid className="h-6 w-6" />
             </div>
             <div>
               <h1 className="text-xl sm:text-2xl font-bold bg-gradient-to-r from-gray-900 to-gray-700 dark:from-white dark:to-gray-200 bg-clip-text text-transparent">
-                Table Floor Plan & Bill Splitting
+                Tables & Bill Splitting
               </h1>
               <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400">
-                Visual 2D floor management, live turn times, KOT course firing & check splitting
+                Table management, live turn times, KOT course firing & check splitting
               </p>
             </div>
           </div>
@@ -142,15 +118,7 @@ const Tables: React.FC = () => {
         {/* View Switcher Tabs */}
         <Tabs value={viewMode} onValueChange={(v: any) => setViewMode(v)} className="space-y-6">
           <div className="bg-white/80 dark:bg-gray-800/80 backdrop-blur-xl p-2 rounded-2xl border border-gray-200/50 dark:border-gray-700/50 shadow-md">
-            <TabsList className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-transparent h-auto p-0">
-              <TabsTrigger
-                value="floorplan"
-                className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white font-bold text-xs shadow-sm transition-all"
-              >
-                <Layers className="h-4 w-4" />
-                <span>Visual 2D Floor Plan</span>
-              </TabsTrigger>
-
+            <TabsList className="grid grid-cols-3 gap-2 bg-transparent h-auto p-0">
               <TabsTrigger
                 value="grid"
                 className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white font-bold text-xs shadow-sm transition-all"
@@ -182,28 +150,7 @@ const Tables: React.FC = () => {
             </TabsList>
           </div>
 
-          {/* Tab 1: Visual 2D Floor Plan */}
-          <TabsContent value="floorplan">
-            <FloorPlanCanvas
-              tables={tables}
-              sections={sections}
-              activeSection={activeSection}
-              onSelectSection={setActiveSection}
-              onTableClick={handleTableClick}
-              onSaveLayout={updateTableLayout}
-              onCreateTable={createTable}
-              onDeleteTable={deleteTable}
-              isSaving={isSavingLayout}
-              architecturalElements={architecturalElements}
-              onAddArchitecturalElement={addArchitecturalElement}
-              onDeleteArchitecturalElement={deleteArchitecturalElement}
-              onRotateArchitecturalElement={rotateArchitecturalElement}
-              onResizeArchitecturalElement={resizeArchitecturalElement}
-              onSaveArchitecturalElements={saveArchitecturalElements}
-            />
-          </TabsContent>
-
-          {/* Tab 2: Traditional Grid View */}
+          {/* Tab 1: Card Grid View */}
           <TabsContent value="grid" className="space-y-4">
             <div className="flex justify-between items-center">
               <h3 className="font-bold text-sm text-gray-700 dark:text-gray-300">
@@ -236,6 +183,7 @@ const Tables: React.FC = () => {
                   }}
                   onEdit={handleTableCardEdit}
                   onDelete={deleteTable}
+                  onSelect={() => handleTableClick(t)}
                   onReserve={(tbl) => {
                     setSelectedTableForReservation(tbl);
                     setIsReservationDialogOpen(true);
@@ -317,7 +265,9 @@ const Tables: React.FC = () => {
           onSubmit={async (e) => {
             e.preventDefault();
             const formData = new FormData(e.currentTarget);
-            const name = formData.get("name") as string;
+            const name = ((formData.get("name") as string) || "")
+              .trim()
+              .replace(/\s+/g, " ");
             const capacity = parseInt(formData.get("capacity") as string) || 4;
             const status = (formData.get("status") as any) || "available";
 
@@ -332,7 +282,6 @@ const Tables: React.FC = () => {
               createTable({
                 name,
                 capacity,
-                shape: "rectangle",
                 section: activeSection === "All" ? "Main Dining" : activeSection,
               });
             }
