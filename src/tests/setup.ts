@@ -53,6 +53,14 @@ Object.defineProperty(window, 'scrollTo', {
   value: vi.fn(),
 });
 
+// Polyfill CSS.supports for Highcharts 12.6+ under jsdom
+if (!window.CSS) {
+  (window as unknown as { CSS: { supports?: () => boolean } }).CSS = {};
+}
+if (typeof window.CSS.supports !== 'function') {
+  window.CSS.supports = () => false;
+}
+
 // Cleanup after each test
 afterEach(() => {
   cleanup();
