@@ -18,6 +18,7 @@ import {
   CheckCircle,
   Timer,
   ArrowRightLeft,
+  Loader2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { QSRTable } from "@/types/qsr";
@@ -31,6 +32,7 @@ interface QSRTableGridProps {
   onSelectTable: (table: QSRTable) => void;
   onShiftTable?: (table: QSRTable) => void;
   isLoading?: boolean;
+  loadingTableId?: string | null;
   onRetry?: () => void;
 }
 
@@ -40,6 +42,7 @@ export const QSRTableGrid: React.FC<QSRTableGridProps> = ({
   onSelectTable,
   onShiftTable,
   isLoading = false,
+  loadingTableId = null,
   onRetry,
 }) => {
   // M-8: Confirm before opening a table whose occupancy status could not be verified
@@ -105,6 +108,7 @@ export const QSRTableGrid: React.FC<QSRTableGridProps> = ({
       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
         {tables.map((table, idx) => {
           const isSelected = selectedTableId === table.id;
+          const isTableLoading = loadingTableId === table.id;
           const isOccupied = table.status === "occupied";
           const isAvailable = table.status === "available";
           const isUnknown = table.status === "unknown";
@@ -115,7 +119,9 @@ export const QSRTableGrid: React.FC<QSRTableGridProps> = ({
             <div key={table.id} className="relative">
               <button
                 type="button"
+                aria-busy={isTableLoading}
                 onClick={() => {
+                  if (isTableLoading) return;
                   if (isUnknown) {
                     setPendingUnknownTable(table);
                   } else {
@@ -127,6 +133,7 @@ export const QSRTableGrid: React.FC<QSRTableGridProps> = ({
                   "w-full relative p-3 rounded-xl border-2 transition-all duration-200 touch-manipulation",
                   "flex flex-col items-center justify-center gap-1 min-h-[88px]",
                   "animate-in fade-in duration-200",
+                  isTableLoading && "cursor-wait ring-2 ring-offset-2 ring-blue-400",
                   isSelected && "ring-2 ring-offset-2 ring-blue-500",
                   // Available - Green
                   isAvailable &&
@@ -286,17 +293,34 @@ export const QSRTableGrid: React.FC<QSRTableGridProps> = ({
                     />
                   </div>
                 )}
+
+              {/* Immediate Loading Overlay on Tapped Table */}
+              {isTableLoading && (
+                <div
+                  className="absolute inset-0 z-20 rounded-xl bg-white/80 dark:bg-gray-900/80 backdrop-blur-[1px] flex flex-col items-center justify-center gap-1"
+                  data-testid={`table-loading-${table.id}`}
+                >
+                  <Loader2 className="w-5 h-5 animate-spin text-blue-600 dark:text-blue-400" />
+                  <span className="text-[10px] font-semibold text-blue-700 dark:text-blue-300">
+                    Loading...
+                  </span>
+                </div>
+              )}
             </button>
             {isOccupied && onShiftTable && (
               <button
                 type="button"
+                disabled={isTableLoading}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onShiftTable(table);
+                  if (!isTableLoading) onShiftTable(table);
                 }}
                 title={`Shift / Merge ${table.name}`}
                 aria-label={`Shift ${table.name}`}
-                className="absolute bottom-1.5 right-1.5 z-10 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white/90 dark:bg-gray-900/90 border border-indigo-200 dark:border-indigo-700 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-600 hover:text-white shadow-sm transition-colors"
+                className={cn(
+                  "absolute bottom-1.5 right-1.5 z-10 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white/90 dark:bg-gray-900/90 border border-indigo-200 dark:border-indigo-700 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-600 hover:text-white shadow-sm transition-colors",
+                  isTableLoading && "opacity-50 pointer-events-none",
+                )}
               >
                 <ArrowRightLeft className="w-3 h-3" />
                 <span>Shift</span>

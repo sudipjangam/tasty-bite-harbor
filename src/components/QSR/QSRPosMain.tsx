@@ -10,6 +10,7 @@ import { useActiveKitchenOrders } from "@/hooks/useActiveKitchenOrders";
 import { usePastOrders, PastOrder } from "@/hooks/usePastOrders";
 import { useAuth } from "@/hooks/useAuth";
 import { useToast } from "@/hooks/use-toast";
+import { ToastAction } from "@/components/ui/toast";
 import { formatOrderItemString, formatItemsSummary } from "@/lib/order-utils";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { startOfDay, endOfDay } from "date-fns";
@@ -90,6 +91,55 @@ const tableLabel = (name: string) => {
 };
 
 const TAX_RATE = 0.05; // 5% tax
+const TABLE_ORDER_FETCH_TIMEOUT_MS = 6000;
+const LOCAL_ORDER_READ_TIMEOUT_MS = 1500;
+const TABLE_ORDER_RETRY_DELAY_MS = 250;
+
+function withTimeout<T>(
+  promise: PromiseLike<T>,
+  ms: number,
+  message: string,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    Promise.resolve(promise).then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+function isTransientTableReadError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { name?: string; message?: string; code?: string; status?: number };
+  if (typeof e.status === "number") {
+    if (e.status === 408 || e.status === 429 || e.status >= 500) return true;
+    if (e.status >= 400 && e.status < 500) return false;
+  }
+  const code = String(e.code || "").toUpperCase();
+  if (code === "PGRST116" || code.startsWith("22") || code.startsWith("23") || code.startsWith("42")) {
+    return false;
+  }
+  const name = String(e.name || "");
+  if (name === "AbortError" || name === "TypeError") return true;
+  const msg = String(e.message || "").toLowerCase();
+  return (
+    msg.includes("timed out") ||
+    msg.includes("timeout") ||
+    msg.includes("failed to fetch") ||
+    msg.includes("network") ||
+    msg.includes("load failed") ||
+    msg.includes("socket") ||
+    msg.includes("connection") ||
+    msg.includes("abort")
+  );
+}
 
 export const QSRPosMain: React.FC = () => {
   // State
@@ -124,6 +174,11 @@ export const QSRPosMain: React.FC = () => {
     null,
   );
   const tableSelectReqRef = React.useRef(0);
+  const [loadingTableId, setLoadingTableId] = useState<string | null>(null);
+  const loadingTableIdRef = React.useRef<string | null>(null);
+  const handleSelectTableRef = React.useRef<(table: QSRTable) => Promise<void>>(
+    async () => {},
+  );
   const pendingOfflinePrePayRef = React.useRef<{
     fingerprint: string;
     orderId: string;
@@ -542,11 +597,17 @@ export const QSRPosMain: React.FC = () => {
     }));
   }, [checkoutSource, orderItems, paymentOrderItems]);
 
+  const clearTableSelectState = useCallback(() => {
+    tableSelectReqRef.current += 1;
+    loadingTableIdRef.current = null;
+    setLoadingTableId(null);
+  }, []);
+
   // Mode change handler - clear table and cart when switching modes
   const handleModeChange = useCallback(
     (mode: QSROrderMode) => {
       // H-4: invalidate any in-flight handleSelectTable async recall from previous mode
-      tableSelectReqRef.current += 1;
+      clearTableSelectState();
       setOrderMode(mode);
       if (mode !== "dine_in") {
         setSelectedTable(null);
@@ -564,15 +625,23 @@ export const QSRPosMain: React.FC = () => {
         setPaymentOrderItems([]);
       }
     },
-    [orderItems.length],
+    [orderItems.length, clearTableSelectState],
   );
 
   // Table selection handler (supports recalling offline table orders)
   const handleSelectTable = useCallback(
     async (table: QSRTable) => {
+      // Ignore duplicate taps on the exact same table while it is actively loading
+      if (table.status === "occupied" && table.activeOrderId && loadingTableIdRef.current === table.id) {
+        return;
+      }
+
       const reqId = ++tableSelectReqRef.current;
 
       if (table.status === "occupied" && table.activeOrderId) {
+        loadingTableIdRef.current = table.id;
+        setLoadingTableId(table.id);
+
         const restoreRecalledOrder = (
           kitchenOrderId: string,
           items: { name: string; quantity: number; price: number; notes?: string | string[]; printed_qty?: number }[],
@@ -617,9 +686,11 @@ export const QSRPosMain: React.FC = () => {
         };
 
         try {
-          const localOrder = await getLocalOrder(table.activeOrderId).catch(
-            () => undefined,
-          );
+          const localOrder = await withTimeout(
+            getLocalOrder(table.activeOrderId),
+            LOCAL_ORDER_READ_TIMEOUT_MS,
+            "Local cache read timed out",
+          ).catch(() => undefined);
           if (tableSelectReqRef.current !== reqId) return;
           if (
             localOrder &&
@@ -646,13 +717,76 @@ export const QSRPosMain: React.FC = () => {
             return;
           }
 
-          const offline = isOfflineNow();
-          if (offline) {
-            const cachedActive = activeOrders.find(
-              (o) =>
-                o.id === table.activeOrderId &&
-                o.status !== "completed",
+          const mapKitchenItems = (
+            kitchenOrderId: string,
+            items: { name: string; quantity: number; price: number; notes?: string | string[]; printed_qty?: number }[],
+          ): QSROrderItem[] =>
+            items.map((item, idx) => {
+              const menuItem = menuItems.find(
+                (m) => m.name.toLowerCase() === item.name.toLowerCase(),
+              );
+              return {
+                id: `${kitchenOrderId}-${idx}`,
+                menuItemId: menuItem?.id || `custom-${idx}`,
+                name: item.name,
+                price: item.price,
+                quantity: item.quantity,
+                printed_qty: item.printed_qty || 0,
+                notes: Array.isArray(item.notes) ? item.notes.join(", ") : item.notes,
+                isCustom: !menuItem,
+              };
+            });
+
+          const itemsSignature = (items: QSROrderItem[]) =>
+            JSON.stringify(
+              items.map((i) => [i.name, i.price, i.quantity, i.printed_qty || 0, i.notes || ""]),
             );
+
+          const fetchKitchenOrderWithRetry = async (orderId: string) => {
+            let lastReadError: unknown = null;
+            for (let attempt = 0; attempt < 2; attempt++) {
+              try {
+                const { data, error } = await withTimeout(
+                  supabase
+                    .from("kitchen_orders")
+                    .select("*")
+                    .eq("id", orderId)
+                    .maybeSingle(),
+                  TABLE_ORDER_FETCH_TIMEOUT_MS,
+                  "Table order request timed out",
+                );
+                if (tableSelectReqRef.current !== reqId) {
+                  return { cancelled: true as const, data: null };
+                }
+                if (error) throw error;
+                return { cancelled: false as const, data };
+              } catch (readErr) {
+                if (tableSelectReqRef.current !== reqId) {
+                  return { cancelled: true as const, data: null };
+                }
+                lastReadError = readErr;
+                const canRetry =
+                  attempt === 0 &&
+                  !isOfflineNow() &&
+                  isTransientTableReadError(readErr);
+                if (!canRetry) throw readErr;
+                await new Promise((r) => setTimeout(r, TABLE_ORDER_RETRY_DELAY_MS));
+                if (tableSelectReqRef.current !== reqId) {
+                  return { cancelled: true as const, data: null };
+                }
+              }
+            }
+            throw lastReadError;
+          };
+
+          const offline = isOfflineNow();
+          const cachedActive = activeOrders.find(
+            (o) =>
+              o.id === table.activeOrderId &&
+              o.status !== "completed",
+          );
+
+          if (offline) {
             if (cachedActive) {
               restoreRecalledOrder(
                 cachedActive.id,
@@ -668,14 +802,90 @@ export const QSRPosMain: React.FC = () => {
             throw new Error("Order details not cached for offline recall");
           }
 
-          const { data: kitchenOrder, error } = await supabase
-            .from("kitchen_orders")
-            .select("*")
-            .eq("id", table.activeOrderId)
-            .maybeSingle();
+          // Optimistic instant recall from activeOrders when online so 1st tap never stalls after idle,
+          // then refresh from DB in the background with timeout + single retry (without clobbering user edits).
+          if (cachedActive) {
+            const optimisticItems = mapKitchenItems(
+              cachedActive.id,
+              cachedActive.items || [],
+            );
+            const optimisticSig = itemsSignature(optimisticItems);
+            restoreRecalledOrder(
+              cachedActive.id,
+              cachedActive.items || [],
+              cachedActive.itemCompletionStatus || [],
+              cachedActive.orderId,
+              cachedActive.customerName,
+              cachedActive.customerPhone,
+            );
+            setSelectedTable(table);
+            loadingTableIdRef.current = null;
+            setLoadingTableId(null);
 
-          if (tableSelectReqRef.current !== reqId) return;
-          if (error) throw error;
+            try {
+              const res = await fetchKitchenOrderWithRetry(table.activeOrderId);
+              if (res.cancelled || tableSelectReqRef.current !== reqId) return;
+              const kitchenOrder = res.data;
+              if (!kitchenOrder) {
+                refetchTables();
+                toast({
+                  variant: "destructive",
+                  title: "Order unavailable",
+                  description: `${table.name} order was closed or removed. Tables refreshed.`,
+                });
+                return;
+              }
+              const freshItems = mapKitchenItems(
+                kitchenOrder.id,
+                (kitchenOrder.items as any[]) || [],
+              );
+              setOrderItems((prev) =>
+                itemsSignature(prev) === optimisticSig ? freshItems : prev,
+              );
+              setPaymentOrderItems((prev) =>
+                itemsSignature(prev) === optimisticSig ? freshItems : prev,
+              );
+              setItemCompletionStatus(
+                (kitchenOrder.item_completion_status as boolean[]) || [],
+              );
+              if (kitchenOrder.order_id) {
+                setPendingOrderId(kitchenOrder.order_id);
+              }
+              if (kitchenOrder.customer_name) {
+                setCustomerName((prev) => prev || kitchenOrder.customer_name || "");
+              }
+              if (kitchenOrder.customer_phone) {
+                setCustomerPhone((prev) => prev || kitchenOrder.customer_phone || "");
+              }
+              if ((kitchenOrder as any).nc_reason) {
+                setNcReason((prev) => prev || (kitchenOrder as any).nc_reason || "");
+              }
+            } catch (bgErr) {
+              if (tableSelectReqRef.current !== reqId) return;
+              console.warn("Background table order refresh failed:", bgErr);
+              toast({
+                variant: "destructive",
+                title: "Showing cached order",
+                description: `Could not verify latest order for ${table.name}.`,
+                action: (
+                  <ToastAction
+                    altText="Retry refreshing table order"
+                    onClick={() => {
+                      void handleSelectTableRef.current(table);
+                    }}
+                  >
+                    Retry
+                  </ToastAction>
+                ),
+              });
+            }
+            return;
+          }
+
+          // Cold fetch (no cached active order): keep spinner on card, timeout + safe single retry
+          const res = await fetchKitchenOrderWithRetry(table.activeOrderId);
+          if (res.cancelled || tableSelectReqRef.current !== reqId) return;
+          const kitchenOrder = res.data;
 
           if (kitchenOrder) {
             restoreRecalledOrder(
@@ -694,14 +904,45 @@ export const QSRPosMain: React.FC = () => {
         } catch (error) {
           if (tableSelectReqRef.current !== reqId) return;
           console.error("Error loading table order:", error);
+          const message =
+            error instanceof Error ? error.message : "";
+          const isTimeout = message.toLowerCase().includes("timed out");
+          const isMissing =
+            message.includes("no longer active") ||
+            message.includes("not found");
           toast({
             variant: "destructive",
-            title: "Error",
-            description: "Failed to load table order",
+            title: isTimeout
+              ? "Connection slow"
+              : isMissing
+              ? "Order unavailable"
+              : "Error loading table",
+            description: isTimeout
+              ? `Timed out loading ${table.name}. Please retry.`
+              : isMissing
+              ? `${table.name} order was closed or removed. Tables refreshed.`
+              : `Failed to load order for ${table.name}.`,
+            action: isMissing ? undefined : (
+              <ToastAction
+                altText="Retry loading table order"
+                onClick={() => {
+                  void handleSelectTableRef.current(table);
+                }}
+              >
+                Retry
+              </ToastAction>
+            ),
           });
           return;
+        } finally {
+          if (tableSelectReqRef.current === reqId) {
+            loadingTableIdRef.current = null;
+            setLoadingTableId(null);
+          }
         }
       } else {
+        loadingTableIdRef.current = null;
+        setLoadingTableId(null);
         setOrderItems([]);
         setRecalledKitchenOrderId(null);
         setItemCompletionStatus([]);
@@ -715,8 +956,9 @@ export const QSRPosMain: React.FC = () => {
       if (tableSelectReqRef.current !== reqId) return;
       setSelectedTable(table);
     },
-    [menuItems, activeOrders, isOfflineNow, toast],
+    [menuItems, activeOrders, isOfflineNow, refetchTables, toast],
   );
+  handleSelectTableRef.current = handleSelectTable;
 
   // Add menu item to cart
   const handleAddItem = useCallback(
@@ -1987,6 +2229,8 @@ export const QSRPosMain: React.FC = () => {
   const handleRecallOrder = useCallback(
     (order: ActiveKitchenOrder) => {
       const recallReqId = ++tableSelectReqRef.current;
+      loadingTableIdRef.current = null;
+      setLoadingTableId(null);
       // Restore customer details from recalled order if available
       setCustomerName((order as any).customer_name || order.customerName || "");
       setCustomerPhone((order as any).customer_phone || order.customerPhone || "");
@@ -3403,11 +3647,12 @@ export const QSRPosMain: React.FC = () => {
 
   // Back-to-tables handler (shared)
   const handleBackToTables = useCallback(() => {
+    clearTableSelectState();
     setSelectedTable(null);
     if (orderItems.length > 0 && !pendingKitchenOrderId && !recalledKitchenOrderId) {
       setOrderItems([]);
     }
-  }, [orderItems.length, pendingKitchenOrderId, recalledKitchenOrderId]);
+  }, [orderItems.length, pendingKitchenOrderId, recalledKitchenOrderId, clearTableSelectState]);
 
   // Refresh tables with toast
   const handleRefreshTables = useCallback(() => {
@@ -3740,6 +3985,7 @@ export const QSRPosMain: React.FC = () => {
             onClearOrder={handleClearOrder}
             onAddCustomItem={() => setShowCustomItemDialog(true)}
             onChangeTable={() => {
+              clearTableSelectState();
               setSelectedTable(null);
               // Clear cart if there are items and no order sent yet
               if (
@@ -3781,6 +4027,7 @@ export const QSRPosMain: React.FC = () => {
               <QSRTableGrid
                 tables={tables}
                 selectedTableId={selectedTable?.id || null}
+                loadingTableId={loadingTableId}
                 onSelectTable={handleSelectTable}
                 onShiftTable={(table) => setShiftSourceTable(table)}
                 isLoading={tablesLoading}
@@ -3829,6 +4076,7 @@ export const QSRPosMain: React.FC = () => {
         onClearOrder={handleClearOrder}
         onAddCustomItem={() => setShowCustomItemDialog(true)}
         onChangeTable={() => {
+          clearTableSelectState();
           setSelectedTable(null);
           // Clear cart if there are items and no order sent yet
           if (

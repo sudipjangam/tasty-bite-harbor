@@ -1583,7 +1583,12 @@ const QuickServePOS: React.FC = () => {
             .lte("start_date", todayStr)
             .gte("end_date", todayStr)
             .maybeSingle();
-          if (!error && data) matchedCoupon = data;
+          if (error) {
+            console.error("Failed to verify coupon:", error);
+            setCouponError("Could not verify coupon. Check connection and retry.");
+            return;
+          }
+          if (data) matchedCoupon = data;
         }
 
         if (!matchedCoupon) {

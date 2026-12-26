@@ -20,6 +20,7 @@ import { CurrencyProvider } from "@/contexts/CurrencyContext";
 import { NetworkStatusProvider } from "@/contexts/NetworkStatusContext";
 import { BrandingProvider } from "@/contexts/BrandingContext";
 import { useRealtimeAnalytics } from "@/hooks/useRealtimeAnalytics";
+import { useIdleWakeRecovery } from "@/hooks/useIdleWakeRecovery";
 import { useOfflineCache } from "@/hooks/useOfflineCache";
 import { usePermissions } from "@/hooks/usePermissions";
 import { usePushNotifications } from "@/hooks/usePushNotifications";
@@ -47,7 +48,14 @@ function createQueryClient() {
         refetchIntervalInBackground: false,
         staleTime: 1000 * 60 * 3,
         gcTime: 1000 * 60 * 10,
-        retry: 1,
+        retry: (failureCount, error) => {
+          if (failureCount >= 1) return false;
+          const status = (error as { status?: number })?.status;
+          if (typeof status === "number" && status >= 400 && status < 500) {
+            return false;
+          }
+          return true;
+        },
       },
     },
   });
@@ -55,6 +63,7 @@ function createQueryClient() {
 
 // Real-time analytics wrapper component
 function AppWithRealtime() {
+  useIdleWakeRecovery(); // Recover auth, Realtime & stale queries after idle/wake
   useRealtimeAnalytics(); // Initialize real-time subscriptions
   useOfflineCache(); // Pre-populate IDB for offline use
   usePermissions(); // Request system permissions on startup

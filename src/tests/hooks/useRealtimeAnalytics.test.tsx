@@ -285,4 +285,109 @@ describe('useRealtimeAnalytics', () => {
     expect(mockRemoveChannel).toHaveBeenCalledTimes(1);
     expect(invalidateSpy).not.toHaveBeenCalled();
   });
+
+  it('resubscribes with capped exponential backoff on CHANNEL_ERROR, TIMED_OUT, and CLOSED', () => {
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    renderHook(() => useRealtimeAnalytics(), {
+      wrapper: createWrapper(queryClient),
+    });
+
+    // Initial subscribe succeeds
+    act(() => {
+      subscribeCallbacks[0]('SUBSCRIBED');
+    });
+    expect(mockChannel).toHaveBeenCalledTimes(1);
+
+    // First failure -> 2s backoff
+    act(() => {
+      subscribeCallbacks[0]('CHANNEL_ERROR');
+      vi.advanceTimersByTime(1999);
+    });
+    expect(mockChannel).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(mockRemoveChannel).toHaveBeenCalledTimes(1);
+    expect(mockChannel).toHaveBeenCalledTimes(2);
+
+    // Second failure -> 4s backoff
+    act(() => {
+      subscribeCallbacks[1]('TIMED_OUT');
+      vi.advanceTimersByTime(3999);
+    });
+    expect(mockChannel).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(mockRemoveChannel).toHaveBeenCalledTimes(2);
+    expect(mockChannel).toHaveBeenCalledTimes(3);
+
+    // Third failure -> 8s backoff (CLOSED)
+    act(() => {
+      subscribeCallbacks[2]('CLOSED');
+      vi.advanceTimersByTime(8000);
+    });
+    expect(mockChannel).toHaveBeenCalledTimes(4);
+
+    // Reconnect succeeds -> recovers missed operational queries & resets backoff
+    act(() => {
+      subscribeCallbacks[3]('SUBSCRIBED');
+      vi.advanceTimersByTime(600);
+    });
+    const keys = invalidateSpy.mock.calls.map((c) => c[0]?.queryKey);
+    expect(keys).toContainEqual(['all-orders']);
+    expect(keys).toContainEqual(['active-kitchen-orders']);
+
+    // Next error starts back at 2s base delay
+    act(() => {
+      subscribeCallbacks[3]('CLOSED');
+      vi.advanceTimersByTime(2000);
+    });
+    expect(mockChannel).toHaveBeenCalledTimes(5);
+  });
+
+  it('skips resubscribe on app:wake when healthy, resubscribes immediately when degraded', () => {
+    renderHook(() => useRealtimeAnalytics(), {
+      wrapper: createWrapper(queryClient),
+    });
+
+    act(() => {
+      subscribeCallbacks[0]('SUBSCRIBED');
+      window.dispatchEvent(new CustomEvent('app:wake'));
+    });
+    expect(mockChannel).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      subscribeCallbacks[0]('CLOSED');
+      window.dispatchEvent(new CustomEvent('app:wake'));
+    });
+    expect(mockRemoveChannel).toHaveBeenCalledTimes(1);
+    expect(mockChannel).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores reconnect scheduling while hidden and recovers on app:wake', () => {
+    const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try {
+      renderHook(() => useRealtimeAnalytics(), {
+        wrapper: createWrapper(queryClient),
+      });
+
+      act(() => {
+        subscribeCallbacks[0]('SUBSCRIBED');
+        subscribeCallbacks[0]('CHANNEL_ERROR');
+        vi.advanceTimersByTime(35000);
+      });
+      expect(mockChannel).toHaveBeenCalledTimes(1);
+
+      hiddenSpy.mockReturnValue(false);
+      act(() => {
+        window.dispatchEvent(new CustomEvent('app:wake'));
+      });
+      expect(mockChannel).toHaveBeenCalledTimes(2);
+    } finally {
+      hiddenSpy.mockRestore();
+    }
+  });
 });

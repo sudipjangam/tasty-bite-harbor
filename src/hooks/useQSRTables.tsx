@@ -93,6 +93,7 @@ export const useQSRTables = () => {
       // Fetch active kitchen orders when online; fall back to cached ticket snapshot when offline/error
       type OrderShape = {
         id: string;
+        order_id?: string | null;
         source: string | null;
         items: unknown;
         status: string;
@@ -134,7 +135,7 @@ export const useQSRTables = () => {
           const { data: activeOrders, error: ordersError } = await supabase
             .from("kitchen_orders")
             .select(
-              "id, source, items, status, created_at, updated_at, customer_name, item_completion_status, table_number",
+              "id, order_id, source, items, status, created_at, updated_at, customer_name, item_completion_status, table_number",
             )
             .eq("restaurant_id", restaurantId)
             .in("status", ["new", "preparing", "ready", "held"]);
@@ -145,7 +146,53 @@ export const useQSRTables = () => {
             serverActiveOrders = snap.orders;
             hasOccupancyKnowledge = snap.hasSnapshot;
           } else {
-            serverActiveOrders = activeOrders || [];
+            const rawActive = (activeOrders || []) as OrderShape[];
+            const linkedOrderIds = Array.from(
+              new Set(
+                rawActive
+                  .map((o) => o.order_id)
+                  .filter((id): id is string => Boolean(id)),
+              ),
+            );
+
+            // Cross-check parent orders so KOTs linked to already closed/paid bills never hold tables occupied
+            const closedOrderIds = new Set<string>();
+            if (linkedOrderIds.length > 0) {
+              try {
+                const { data: parentOrders, error: parentErr } = await supabase
+                  .from("orders")
+                  .select("id, status, payment_status, payment_method")
+                  .in("id", linkedOrderIds);
+                if (!parentErr && Array.isArray(parentOrders)) {
+                  for (const po of parentOrders as Array<{
+                    id: string;
+                    status?: string | null;
+                    payment_status?: string | null;
+                    payment_method?: string | null;
+                  }>) {
+                    const st = String(po.status || "").toLowerCase();
+                    const ps = String(po.payment_status || "").toLowerCase();
+                    const hasPm = Boolean(String(po.payment_method || "").trim());
+                    if (
+                      st === "completed" ||
+                      st === "cancelled" ||
+                      st === "nc" ||
+                      (st === "pending" &&
+                        (ps === "paid" || ps === "completed" || ps === "refunded") &&
+                        hasPm)
+                    ) {
+                      closedOrderIds.add(po.id);
+                    }
+                  }
+                }
+              } catch (parentErr) {
+                console.warn("[useQSRTables] Parent orders check failed:", parentErr);
+              }
+            }
+
+            serverActiveOrders = rawActive.filter(
+              (ko) => !ko.order_id || !closedOrderIds.has(ko.order_id),
+            );
             hasOccupancyKnowledge = true;
             serverFetchSucceeded = true;
             try {
@@ -172,8 +219,8 @@ export const useQSRTables = () => {
         orderMap.set(order.id, order);
       }
       for (const lo of localOrders) {
-        if (serverFetchSucceeded && lo.synced === true) {
-          // M-5: Ignore already-synced mirrors once a fresh live fetch succeeded
+        if (serverFetchSucceeded && (lo.synced === true || lo.syncFailed === true)) {
+          // Ignore already-synced or dead-lettered failed mirrors once a fresh live fetch succeeded
           continue;
         }
         if (lo.status === "completed" || lo.status === "deleted" || lo.status === "cancelled") {
@@ -355,6 +402,7 @@ export const useQSRTables = () => {
     };
     window.addEventListener(LOCAL_ORDERS_EVENT, handleLocalChange);
 
+    let hadChannelDisconnect = false;
     const channel = supabase
       .channel(`qsr-tables-${restaurantId}`)
       .on(
@@ -406,7 +454,18 @@ export const useQSRTables = () => {
           scheduleTablesRefresh();
         },
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (
+          status === "CHANNEL_ERROR" ||
+          status === "TIMED_OUT" ||
+          status === "CLOSED"
+        ) {
+          hadChannelDisconnect = true;
+        } else if (status === "SUBSCRIBED" && hadChannelDisconnect) {
+          hadChannelDisconnect = false;
+          scheduleTablesRefresh();
+        }
+      });
 
     return () => {
       if (refreshTimer) clearTimeout(refreshTimer);

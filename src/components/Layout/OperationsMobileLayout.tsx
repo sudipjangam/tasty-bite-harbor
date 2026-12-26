@@ -26,6 +26,7 @@ import {
   shouldLockOnResume,
 } from "@/hooks/useBiometricAuth";
 import { App } from "@capacitor/app";
+import { isNativeApp } from "@/utils/platform";
 import { BiometricPromptDialog } from "@/components/Auth/BiometricPromptDialog";
 import { useAuth } from "@/hooks/useAuth";
 import { PullToRefresh } from "@/components/ui/PullToRefresh";
@@ -78,9 +79,12 @@ export const OperationsMobileLayout: React.FC<OperationsMobileLayoutProps> = ({
   const navigate  = useNavigate();
   const queryClient = useQueryClient();
 
-  // Re-lock when app returns from background after 30s
+  // Re-lock when app returns from background after LOCK_AFTER_SECONDS (300s)
   useEffect(() => {
+    if (!isNativeApp()) return;
+    let active = true;
     const listener = App.addListener("appStateChange", ({ isActive }) => {
+      if (!active) return;
       if (!isActive) {
         // App went to background — record timestamp
         markBackgrounded();
@@ -92,7 +96,8 @@ export const OperationsMobileLayout: React.FC<OperationsMobileLayoutProps> = ({
       }
     });
     return () => {
-      listener.then((l) => l.remove());
+      active = false;
+      listener.then((l) => l.remove()).catch(() => {});
     };
   }, []);
 

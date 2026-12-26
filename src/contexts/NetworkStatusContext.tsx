@@ -24,6 +24,7 @@ import {
 } from "@/utils/syncManager";
 import { OFFLINE_QUEUE_EVENT } from "@/utils/offlineDB";
 import { isNativeApp } from "@/utils/platform";
+import { APP_WAKE_EVENT } from "@/hooks/useIdleWakeRecovery";
 
 interface NetworkStatusContextType {
   isOnline: boolean;
@@ -163,9 +164,26 @@ export function NetworkStatusProvider({
       }
     };
 
+    const handleAppWake = () => {
+      const onlineNow =
+        typeof navigator !== "undefined" ? navigator.onLine : true;
+      setIsOnline(onlineNow);
+      refreshCount();
+      if (onlineNow) {
+        getPendingCount()
+          .then((count) => {
+            if (count > 0 || hasLegacyPendingPayments()) {
+              triggerSync();
+            }
+          })
+          .catch(() => {});
+      }
+    };
+
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
     window.addEventListener(OFFLINE_QUEUE_EVENT, handleQueueChanged);
+    window.addEventListener(APP_WAKE_EVENT, handleAppWake);
 
     // BUG-08 fix: only listen for SW messages on web
     if (!isNativeApp()) {
@@ -204,6 +222,7 @@ export function NetworkStatusProvider({
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
       window.removeEventListener(OFFLINE_QUEUE_EVENT, handleQueueChanged);
+      window.removeEventListener(APP_WAKE_EVENT, handleAppWake);
       if (!isNativeApp()) {
         navigator.serviceWorker?.removeEventListener("message", handleSWMessage);
       }

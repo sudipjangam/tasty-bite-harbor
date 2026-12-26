@@ -115,6 +115,14 @@ const KitchenDisplay = () => {
   const [stationFilter, setStationFilter] = useState("all");
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [channelStatus, setChannelStatus] = useState<
+    "connected" | "reconnecting" | "disconnected"
+  >("reconnecting");
+  const lastWakeRefreshRef = useRef<number>(Date.now());
+  const fetchOrdersRef = useRef<(resetPage?: boolean) => Promise<void>>(
+    async () => {},
+  );
   const [page, setPage] = useState(0);
   const [hasMore, setHasMore] = useState(true);
   const [restaurantId, setRestaurantId] = useState<string | null>(null);
@@ -178,27 +186,48 @@ const KitchenDisplay = () => {
     };
   }, []);
 
-  // Fetch restaurant ID on mount
-  useEffect(() => {
-    const fetchRestaurantId = async () => {
+  // Fetch restaurant ID on mount (with explicit error/retry state)
+  const fetchRestaurantId = useCallback(async () => {
+    setIsLoading(true);
+    try {
       const {
         data: { user },
+        error: userError,
       } = await supabase.auth.getUser();
-      if (!user) return;
+      if (userError) throw userError;
+      if (!user) {
+        setLoadError(null);
+        return;
+      }
 
-      const { data: profile } = await supabase
+      const { data: profile, error: profileError } = await supabase
         .from("profiles")
         .select("restaurant_id")
         .eq("id", user.id)
         .maybeSingle();
+      if (profileError) throw profileError;
 
-      if (profile?.restaurant_id) {
-        setRestaurantId(profile.restaurant_id);
+      if (!profile?.restaurant_id) {
+        throw new Error("No restaurant associated with this account");
       }
-    };
+      setLoadError(null);
+      setRestaurantId(profile.restaurant_id);
+    } catch (error) {
+      console.error("Error fetching restaurant ID:", error);
+      setLoadError("Unable to load kitchen orders. Please retry.");
+      toast({
+        variant: "destructive",
+        title: "Connection Error",
+        description: "Could not load kitchen session. Tap Retry.",
+      });
+    } finally {
+      setIsLoading(false);
+    }
+  }, [toast]);
 
-    fetchRestaurantId();
-  }, []);
+  useEffect(() => {
+    void fetchRestaurantId();
+  }, [fetchRestaurantId]);
 
   // Fetch orders with server-side filtering and pagination
   const fetchOrders = useCallback(
@@ -281,8 +310,11 @@ const KitchenDisplay = () => {
 
           setHasMore(data.length === PAGE_SIZE);
         }
+        setLoadError(null);
+        lastWakeRefreshRef.current = Date.now();
       } catch (error) {
         console.error("Error fetching orders:", error);
+        setLoadError("Failed to fetch orders. Please retry.");
         toast({
           variant: "destructive",
           title: "Error",
@@ -294,6 +326,7 @@ const KitchenDisplay = () => {
     },
     [restaurantId, dateFilter, stationFilter, page, transformOrderData, toast],
   );
+  fetchOrdersRef.current = fetchOrders;
 
   // Re-fetch when filters change
   useEffect(() => {
@@ -335,189 +368,286 @@ const KitchenDisplay = () => {
     [dateFilter],
   );
 
-  // Subscribe to real-time updates with restaurant_id filter
+  // Subscribe to real-time updates with restaurant_id filter + reconnect/wake recovery
   useEffect(() => {
     if (!restaurantId) return;
 
-    const channel = supabase
-      .channel(`kitchen-orders-${restaurantId}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "kitchen_orders",
-          filter: `restaurant_id=eq.${restaurantId}`,
-        },
-        (payload) => {
-          const isQuickServeTicket = (source: unknown) =>
-            typeof source === "string" &&
-            source.toLowerCase().startsWith("quickserve");
+    let isCancelled = false;
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    let resubscribeTimer: ReturnType<typeof setTimeout> | null = null;
+    let resubscribeAttempt = 0;
+    let hasSubscribedOnce = false;
+    const WAKE_STALE_MS = 60_000;
 
-          if (payload.eventType === "INSERT") {
-            const newOrderData = payload.new;
+    const clearResubscribeTimer = () => {
+      if (resubscribeTimer !== null) {
+        clearTimeout(resubscribeTimer);
+        resubscribeTimer = null;
+      }
+    };
 
-            if (isQuickServeTicket(newOrderData.source)) {
-              return;
-            }
+    const scheduleResubscribe = () => {
+      if (isCancelled || resubscribeTimer !== null) return;
+      const staleChannel = channel;
+      channel = null;
+      if (staleChannel) {
+        void supabase.removeChannel(staleChannel);
+      }
+      setChannelStatus("reconnecting");
+      resubscribeAttempt += 1;
+      const delayMs = Math.min(1000 * Math.pow(2, resubscribeAttempt - 1), 15000);
+      resubscribeTimer = setTimeout(() => {
+        resubscribeTimer = null;
+        if (!isCancelled) {
+          setupChannel();
+        }
+      }, delayMs);
+    };
 
-            // Check if the new order falls within current date filter
-            if (!isWithinDateFilter(newOrderData.created_at)) {
-              return;
-            }
+    const setupChannel = () => {
+      if (isCancelled || channel) return;
+      const thisChannel = supabase.channel(`kitchen-orders-${restaurantId}`);
+      channel = thisChannel;
+      thisChannel
+        .on(
+          "postgres_changes",
+          {
+            event: "*",
+            schema: "public",
+            table: "kitchen_orders",
+            filter: `restaurant_id=eq.${restaurantId}`,
+          },
+          (payload) => {
+            if (isCancelled || thisChannel !== channel) return;
+            const isQuickServeTicket = (source: unknown) =>
+              typeof source === "string" &&
+              source.toLowerCase().startsWith("quickserve");
 
-            // Check station filter
-            if (
-              stationFilter !== "all" &&
-              newOrderData.station !== stationFilter
-            ) {
-              return;
-            }
+            if (payload.eventType === "INSERT") {
+              const newOrderData = payload.new;
 
-            const newOrder = transformOrderData(newOrderData);
+              if (isQuickServeTicket(newOrderData.source)) {
+                return;
+              }
 
-            setOrders((prev) => {
-              const updated = [newOrder, ...prev];
-              // Re-sort by priority
-              return updated.sort((a, b) => {
-                const priorityOrder = { vip: 0, rush: 1, normal: 2 };
-                const priorityDiff =
-                  priorityOrder[a.priority] - priorityOrder[b.priority];
-                if (priorityDiff !== 0) return priorityDiff;
-                return (
-                  new Date(b.created_at).getTime() -
-                  new Date(a.created_at).getTime()
+              // Check if the new order falls within current date filter
+              if (!isWithinDateFilter(newOrderData.created_at)) {
+                return;
+              }
+
+              // Check station filter
+              if (
+                stationFilter !== "all" &&
+                newOrderData.station !== stationFilter
+              ) {
+                return;
+              }
+
+              const newOrder = transformOrderData(newOrderData);
+
+              setOrders((prev) => {
+                const updated = [newOrder, ...prev];
+                // Re-sort by priority
+                return updated.sort((a, b) => {
+                  const priorityOrder = { vip: 0, rush: 1, normal: 2 };
+                  const priorityDiff =
+                    priorityOrder[a.priority] - priorityOrder[b.priority];
+                  if (priorityDiff !== 0) return priorityDiff;
+                  return (
+                    new Date(b.created_at).getTime() -
+                    new Date(a.created_at).getTime()
+                  );
+                });
+              });
+
+              // Speak vernacular voice order call
+              speakOrder({
+                source: newOrder.source,
+                orderType: newOrder.order_type,
+                items: newOrder.items,
+                isRush: newOrder.priority === "vip" || newOrder.priority === "rush",
+              });
+
+              toast({
+                title:
+                  newOrder.priority === "vip"
+                    ? "🌟 VIP Order!"
+                    : newOrder.priority === "rush"
+                      ? "🔥 RUSH Order!"
+                      : "New Order",
+                description: `Order from ${newOrder.source}${
+                  newOrder.customer_name ? ` - ${newOrder.customer_name}` : ""
+                }`,
+              });
+            } else if (payload.eventType === "UPDATE") {
+              const updatedOrderData = payload.new;
+
+              if (isQuickServeTicket(updatedOrderData.source)) {
+                setOrders((prev) =>
+                  prev.filter((order) => order.id !== updatedOrderData.id),
                 );
-              });
-            });
-
-            // Speak vernacular voice order call
-            speakOrder({
-              source: newOrder.source,
-              orderType: newOrder.order_type,
-              items: newOrder.items,
-              isRush: newOrder.priority === "vip" || newOrder.priority === "rush",
-            });
-
-            toast({
-              title:
-                newOrder.priority === "vip"
-                  ? "🌟 VIP Order!"
-                  : newOrder.priority === "rush"
-                    ? "🔥 RUSH Order!"
-                    : "New Order",
-              description: `Order from ${newOrder.source}${
-                newOrder.customer_name ? ` - ${newOrder.customer_name}` : ""
-              }`,
-            });
-          } else if (payload.eventType === "UPDATE") {
-            const updatedOrderData = payload.new;
-
-            if (isQuickServeTicket(updatedOrderData.source)) {
-              setOrders((prev) =>
-                prev.filter((order) => order.id !== updatedOrderData.id),
-              );
-              return;
-            }
-
-            // If order was bumped, remove from list
-            if (updatedOrderData.bumped_at) {
-              setOrders((prev) =>
-                prev.filter((order) => order.id !== updatedOrderData.id),
-              );
-              return;
-            }
-
-            // Check if the updated order now falls within current date filter
-            const nowWithinDateFilter = isWithinDateFilter(
-              updatedOrderData.created_at,
-            );
-
-            // Check station filter
-            const matchesStationFilter =
-              stationFilter === "all" ||
-              updatedOrderData.station === stationFilter;
-
-            const updatedOrder = transformOrderData(updatedOrderData);
-
-            let itemsChanged = false;
-
-            setOrders((prev) => {
-              const existingIndex = prev.findIndex(
-                (order) => order.id === updatedOrder.id,
-              );
-
-              if (existingIndex >= 0) {
-                const oldOrder = prev[existingIndex];
-                itemsChanged = JSON.stringify(oldOrder.items) !== JSON.stringify(updatedOrder.items);
+                return;
               }
 
-              if (nowWithinDateFilter && matchesStationFilter) {
+              // If order was bumped, remove from list
+              if (updatedOrderData.bumped_at) {
+                setOrders((prev) =>
+                  prev.filter((order) => order.id !== updatedOrderData.id),
+                );
+                return;
+              }
+
+              // Check if the updated order now falls within current date filter
+              const nowWithinDateFilter = isWithinDateFilter(
+                updatedOrderData.created_at,
+              );
+
+              // Check station filter
+              const matchesStationFilter =
+                stationFilter === "all" ||
+                updatedOrderData.station === stationFilter;
+
+              const updatedOrder = transformOrderData(updatedOrderData);
+
+              let itemsChanged = false;
+
+              setOrders((prev) => {
+                const existingIndex = prev.findIndex(
+                  (order) => order.id === updatedOrder.id,
+                );
+
                 if (existingIndex >= 0) {
-                  // Order exists, update it
-                  const updated = [...prev];
-                  updated[existingIndex] = updatedOrder;
-                  return updated;
+                  const oldOrder = prev[existingIndex];
+                  itemsChanged = JSON.stringify(oldOrder.items) !== JSON.stringify(updatedOrder.items);
+                }
+
+                if (nowWithinDateFilter && matchesStationFilter) {
+                  if (existingIndex >= 0) {
+                    // Order exists, update it
+                    const updated = [...prev];
+                    updated[existingIndex] = updatedOrder;
+                    return updated;
+                  } else {
+                    // Order doesn't exist but now matches filters, add it (e.g., created_at was updated to today)
+                    const updated = [updatedOrder, ...prev];
+                    // Re-sort by priority
+                    return updated.sort((a, b) => {
+                      const priorityOrder = { vip: 0, rush: 1, normal: 2 };
+                      const priorityDiff =
+                        priorityOrder[a.priority] - priorityOrder[b.priority];
+                      if (priorityDiff !== 0) return priorityDiff;
+                      return (
+                        new Date(b.created_at).getTime() -
+                        new Date(a.created_at).getTime()
+                      );
+                    });
+                  }
                 } else {
-                  // Order doesn't exist but now matches filters, add it (e.g., created_at was updated to today)
-                  const updated = [updatedOrder, ...prev];
-                  // Re-sort by priority
-                  return updated.sort((a, b) => {
-                    const priorityOrder = { vip: 0, rush: 1, normal: 2 };
-                    const priorityDiff =
-                      priorityOrder[a.priority] - priorityOrder[b.priority];
-                    if (priorityDiff !== 0) return priorityDiff;
-                    return (
-                      new Date(b.created_at).getTime() -
-                      new Date(a.created_at).getTime()
-                    );
-                  });
+                  // Order no longer matches filters, remove if present
+                  if (existingIndex >= 0) {
+                    return prev.filter((order) => order.id !== updatedOrder.id);
+                  }
+                  return prev;
                 }
-              } else {
-                // Order no longer matches filters, remove if present
-                if (existingIndex >= 0) {
-                  return prev.filter((order) => order.id !== updatedOrder.id);
-                }
-                return prev;
-              }
-            });
+              });
 
-            // Play notification on item modifications or status refreshes
-            if (itemsChanged) {
-              if (updatedOrder.priority === "vip" || updatedOrder.priority === "rush") {
-                playRushOrder();
-              } else {
-                playModified();
+              // Play notification on item modifications or status refreshes
+              if (itemsChanged) {
+                if (updatedOrder.priority === "vip" || updatedOrder.priority === "rush") {
+                  playRushOrder();
+                } else {
+                  playModified();
+                }
+                toast({
+                  title: "Order Items Modified",
+                  description: `Items for ${updatedOrder.source} have been updated`,
+                });
+              } else if (
+                updatedOrderData.status === "new" &&
+                nowWithinDateFilter &&
+                matchesStationFilter
+              ) {
+                if (updatedOrder.priority === "vip" || updatedOrder.priority === "rush") {
+                  playRushOrder();
+                } else {
+                  playNewOrder();
+                }
+                toast({
+                  title: "Order Updated",
+                  description: `Order from ${updatedOrder.source} status is updated`,
+                });
               }
-              toast({
-                title: "Order Items Modified",
-                description: `Items for ${updatedOrder.source} have been updated`,
-              });
-            } else if (
-              updatedOrderData.status === "new" &&
-              nowWithinDateFilter &&
-              matchesStationFilter
-            ) {
-              if (updatedOrder.priority === "vip" || updatedOrder.priority === "rush") {
-                playRushOrder();
-              } else {
-                playNewOrder();
-              }
-              toast({
-                title: "Order Updated",
-                description: `Order from ${updatedOrder.source} status is updated`,
-              });
+            } else if (payload.eventType === "DELETE") {
+              const deletedId = payload.old.id;
+              setOrders((prev) => prev.filter((order) => order.id !== deletedId));
             }
-          } else if (payload.eventType === "DELETE") {
-            const deletedId = payload.old.id;
-            setOrders((prev) => prev.filter((order) => order.id !== deletedId));
+          },
+        )
+        .subscribe((status) => {
+          if (isCancelled || thisChannel !== channel) return;
+          if (status === "SUBSCRIBED") {
+            resubscribeAttempt = 0;
+            clearResubscribeTimer();
+            setChannelStatus("connected");
+            if (hasSubscribedOnce) {
+              void fetchOrdersRef.current(true);
+            }
+            hasSubscribedOnce = true;
+          } else if (
+            status === "CHANNEL_ERROR" ||
+            status === "TIMED_OUT" ||
+            status === "CLOSED"
+          ) {
+            setChannelStatus("disconnected");
+            scheduleResubscribe();
           }
-        },
-      )
-      .subscribe();
+        });
+    };
+
+    const handleWake = (force = false) => {
+      if (isCancelled) return;
+      const channelDisconnected =
+        !channel || (channel.state !== "joined" && channel.state !== "joining");
+      if (
+        force ||
+        channelDisconnected ||
+        Date.now() - lastWakeRefreshRef.current >= WAKE_STALE_MS
+      ) {
+        if (channelDisconnected) {
+          clearResubscribeTimer();
+          const staleChannel = channel;
+          channel = null;
+          if (staleChannel) {
+            void supabase.removeChannel(staleChannel);
+          }
+          setupChannel();
+        }
+        void fetchOrdersRef.current(true);
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") handleWake(false);
+    };
+    const onFocus = () => handleWake(false);
+    const onOnline = () => handleWake(true);
+    const onAppWake = () => handleWake(false);
+
+    setupChannel();
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("app:wake", onAppWake);
 
     return () => {
-      supabase.removeChannel(channel);
+      isCancelled = true;
+      clearResubscribeTimer();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("app:wake", onAppWake);
+      if (channel) {
+        void supabase.removeChannel(channel);
+      }
     };
   }, [
     restaurantId,
@@ -735,6 +865,11 @@ const KitchenDisplay = () => {
       );
     } catch (error) {
       console.error("Error updating item completion:", error);
+      toast({
+        variant: "destructive",
+        title: "Error",
+        description: "Failed to update item status. Please retry.",
+      });
     }
   };
 
@@ -932,7 +1067,22 @@ const KitchenDisplay = () => {
                   <h1 className="text-sm font-bold text-gray-900 dark:text-white truncate">
                     Kitchen Display System
                   </h1>
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse flex-shrink-0" title="Live connection" />
+                  <span
+                    className={`w-2 h-2 rounded-full flex-shrink-0 ${
+                      channelStatus === "connected"
+                        ? "bg-emerald-500 animate-pulse"
+                        : channelStatus === "reconnecting"
+                          ? "bg-amber-500 animate-pulse"
+                          : "bg-rose-500"
+                    }`}
+                    title={
+                      channelStatus === "connected"
+                        ? "Live connection"
+                        : channelStatus === "reconnecting"
+                          ? "Reconnecting live feed"
+                          : "Live feed disconnected"
+                    }
+                  />
                 </div>
                 <p className="text-[10px] text-gray-500 dark:text-gray-400 truncate">
                   Real-time order management dashboard
@@ -1361,6 +1511,26 @@ const KitchenDisplay = () => {
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {loadError && (
+        <div className="mb-3 p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive flex items-center justify-between gap-3 text-sm">
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 flex-shrink-0" />
+            {loadError}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isLoading}
+            onClick={() =>
+              restaurantId ? void fetchOrders(true) : void fetchRestaurantId()
+            }
+          >
+            {isLoading ? "Retrying..." : "Retry"}
+          </Button>
         </div>
       )}
 

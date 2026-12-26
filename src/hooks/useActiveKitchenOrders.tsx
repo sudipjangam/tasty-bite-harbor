@@ -186,6 +186,7 @@ export const useActiveKitchenOrders = (
           let paymentMap: Record<
             string,
             {
+              status?: string;
               total?: number | string;
               payment_method?: string;
               payment_status?: string;
@@ -198,7 +199,7 @@ export const useActiveKitchenOrders = (
             const { data: ordersData, error: ordersError } = await supabase
               .from("orders")
               .select(
-                "id, total, payment_method, payment_status, customer_name, customer_phone",
+                "id, status, total, payment_method, payment_status, customer_name, customer_phone",
               )
               .in("id", orderIds);
             // H-24: Throw if unpaid filter requires payment classification; otherwise keep kitchen rows & skip snapshot overwrite
@@ -212,6 +213,7 @@ export const useActiveKitchenOrders = (
               paymentMap = ordersData.reduce(
                 (acc, o) => {
                   acc[o.id] = {
+                    status: o.status,
                     total: o.total,
                     payment_method: o.payment_method,
                     payment_status: o.payment_status,
@@ -225,7 +227,20 @@ export const useActiveKitchenOrders = (
             }
           }
 
-          baseOrders = (data || []).map((order) => {
+          const hideClosedParents =
+            statusFilter !== "completed" && statusFilter !== "unpaid";
+
+          const visibleKitchenRows = hideClosedParents
+            ? (data || []).filter((ko) => {
+                if (!ko.order_id) return true;
+                const parent = paymentMap[ko.order_id];
+                if (!parent) return true;
+                const st = String(parent.status || "").toLowerCase();
+                return st !== "completed" && st !== "cancelled" && st !== "nc";
+              })
+            : data || [];
+
+          baseOrders = visibleKitchenRows.map((order) => {
             const items =
               (order.items as {
                 name: string;

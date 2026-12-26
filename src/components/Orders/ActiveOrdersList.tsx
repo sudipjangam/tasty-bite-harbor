@@ -145,6 +145,8 @@ const ActiveOrdersList = ({
     let channel: any = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let postSubSyncTimer: ReturnType<typeof setTimeout> | null = null;
+    let resubscribeTimer: ReturnType<typeof setTimeout> | null = null;
+    let cleanupWakeListeners: (() => void) | null = null;
     const activeOrderVersions = orderVersions.current;
     activeOrderVersions.clear();
     setActiveOrders([]);
@@ -164,6 +166,13 @@ const ActiveOrdersList = ({
       if (postSubSyncTimer !== null) {
         clearTimeout(postSubSyncTimer);
         postSubSyncTimer = null;
+      }
+    };
+
+    const clearResubscribeTimer = () => {
+      if (resubscribeTimer !== null) {
+        clearTimeout(resubscribeTimer);
+        resubscribeTimer = null;
       }
     };
 
@@ -246,6 +255,9 @@ const ActiveOrdersList = ({
       let bufferedEvents: any[] = [];
       let retryAttempt = 0;
       const MAX_LOAD_RETRIES = 3;
+      let resubscribeAttempt = 0;
+      let lastLoadedAt = Date.now();
+      const WAKE_STALE_MS = 60_000;
       let sawPostgresReady = false;
 
       const scheduleDiscountUpdate = (
@@ -493,10 +505,30 @@ const ActiveOrdersList = ({
         );
       };
 
+      const scheduleResubscribe = () => {
+        if (isCancelled || !resolvedRestaurantId || resubscribeTimer !== null) return;
+        const staleChannel = channel;
+        channel = null;
+        if (staleChannel) {
+          void supabase.removeChannel(staleChannel);
+        }
+        resubscribeAttempt += 1;
+        const delayMs = Math.min(1000 * Math.pow(2, resubscribeAttempt - 1), 15000);
+        resubscribeTimer = setTimeout(() => {
+          resubscribeTimer = null;
+          if (!isCancelled) {
+            ensureSubscription();
+          }
+        }, delayMs);
+      };
+
       const ensureSubscription = () => {
         if (channel || isCancelled || !resolvedRestaurantId) return;
-        channel = supabase
-          .channel(`kitchen-orders-active-${resolvedRestaurantId}`)
+        const thisChannel = supabase.channel(
+          `kitchen-orders-active-${resolvedRestaurantId}`,
+        );
+        channel = thisChannel;
+        thisChannel
           .on(
             "postgres_changes",
             {
@@ -506,7 +538,7 @@ const ActiveOrdersList = ({
               filter: `restaurant_id=eq.${resolvedRestaurantId}`,
             },
             (payload) => {
-              if (isCancelled) return;
+              if (isCancelled || thisChannel !== channel) return;
 
               if (
                 payload.eventType === "INSERT" &&
@@ -600,6 +632,7 @@ const ActiveOrdersList = ({
                       handleNewOrder({ discount_unavailable: true });
                     });
                 } else {
+                  supersedeOrderToken(newOrder.id);
                   handleNewOrder();
                 }
               } else if (payload.eventType === "UPDATE") {
@@ -707,10 +740,10 @@ const ActiveOrdersList = ({
             },
           )
           .on("system", {}, (sysPayload: any) => {
+            if (isCancelled || thisChannel !== channel) return;
             if (
               sysPayload?.extension === "postgres_changes" &&
-              sysPayload?.status === "ok" &&
-              !isCancelled
+              sysPayload?.status === "ok"
             ) {
               sawPostgresReady = true;
               clearPostSubTimer();
@@ -718,16 +751,25 @@ const ActiveOrdersList = ({
             }
           })
           .subscribe((status) => {
-            if (status === "SUBSCRIBED" && !isCancelled) {
+            if (isCancelled || thisChannel !== channel) return;
+            if (status === "SUBSCRIBED") {
+              resubscribeAttempt = 0;
+              clearResubscribeTimer();
               void loadOrders();
               if (!sawPostgresReady && postSubSyncTimer === null) {
                 postSubSyncTimer = setTimeout(() => {
                   postSubSyncTimer = null;
-                  if (!isCancelled) {
+                  if (!isCancelled && thisChannel === channel) {
                     void loadOrders();
                   }
                 }, 350);
               }
+            } else if (
+              status === "CHANNEL_ERROR" ||
+              status === "TIMED_OUT" ||
+              status === "CLOSED"
+            ) {
+              scheduleResubscribe();
             }
           });
       };
@@ -796,6 +838,7 @@ const ActiveOrdersList = ({
             if (isCancelled) return;
 
             retryAttempt = 0;
+            lastLoadedAt = Date.now();
             setLoadError(null);
             ensureSubscription();
 
@@ -889,270 +932,53 @@ const ActiveOrdersList = ({
         void loadOrders();
       };
 
+      const handleWake = (force = false) => {
+        if (isCancelled) return;
+        const channelDisconnected =
+          !channel || (channel.state !== "joined" && channel.state !== "joining");
+        if (force || channelDisconnected || Date.now() - lastLoadedAt >= WAKE_STALE_MS) {
+          retryAttempt = 0;
+          clearRetryTimer();
+          if (channelDisconnected && resolvedRestaurantId) {
+            clearResubscribeTimer();
+            const staleChannel = channel;
+            channel = null;
+            if (staleChannel) {
+              void supabase.removeChannel(staleChannel);
+            }
+            ensureSubscription();
+          }
+          void loadOrders();
+        }
+      };
+      const onVisibilityChange = () => {
+        if (document.visibilityState === "visible") handleWake(false);
+      };
+      const onFocus = () => handleWake(false);
+      const onOnline = () => handleWake(true);
+      const onAppWake = () => handleWake(false);
+      document.addEventListener("visibilitychange", onVisibilityChange);
+      window.addEventListener("focus", onFocus);
+      window.addEventListener("online", onOnline);
+      window.addEventListener("app:wake", onAppWake);
+      cleanupWakeListeners = () => {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+        window.removeEventListener("focus", onFocus);
+        window.removeEventListener("online", onOnline);
+        window.removeEventListener("app:wake", onAppWake);
+      };
+
       await loadOrders();
-      if (isCancelled || !resolvedRestaurantId) return;
-
-      // Real-time subscription scoped to restaurant_id (Egress & log optimization)
-      channel = supabase
-        .channel(`kitchen-orders-active-${resolvedRestaurantId}`)
-        .on(
-          "postgres_changes",
-          {
-            event: "*",
-            schema: "public",
-            table: "kitchen_orders",
-            filter: `restaurant_id=eq.${resolvedRestaurantId}`,
-          },
-          (payload) => {
-            if (isCancelled) return;
-
-            if (snapshotInFlight) {
-              bufferedEvents.push(payload);
-              return;
-            }
-
-            if (payload.eventType === "INSERT") {
-              const newOrder = payload.new;
-
-              // If statusFilter is active, ignore new orders not matching current filter
-              if (statusFilter !== "all" && newOrder.status !== statusFilter) {
-                return;
-              }
-
-              const handleNewOrder = (
-                orderData?: {
-                  discount_amount?: number;
-                  discount_percentage?: number;
-                  discount_unavailable?: boolean;
-                  items?: Json;
-                  item_completion_status?: boolean[] | null;
-                } | null,
-              ) => {
-                if (isCancelled) return;
-                const isUnavailable = Boolean(orderData?.discount_unavailable);
-                const resolvedItems =
-                  orderData?.items !== undefined
-                    ? parseOrderItems(orderData.items)
-                    : parseOrderItems(newOrder.items);
-                const resolvedCompletion = Array.isArray(
-                  orderData?.item_completion_status,
-                )
-                  ? orderData.item_completion_status
-                  : Array.isArray(newOrder.item_completion_status)
-                    ? newOrder.item_completion_status
-                    : [];
-                const formattedOrder: ActiveOrder = {
-                  id: newOrder.id,
-                  source: newOrder.source,
-                  status: newOrder.status as
-                    | "new"
-                    | "preparing"
-                    | "ready"
-                    | "completed"
-                    | "held",
-                  priority:
-                    (newOrder.priority as "normal" | "rush" | "vip") ||
-                    "normal",
-                  items: resolvedItems,
-                  created_at: newOrder.created_at,
-                  updated_at: newOrder.updated_at,
-                  discount_amount: isUnavailable
-                    ? undefined
-                    : orderData?.discount_amount || 0,
-                  discount_percentage: isUnavailable
-                    ? undefined
-                    : orderData?.discount_percentage || 0,
-                  discount_unavailable: isUnavailable,
-                  item_completion_status: resolvedCompletion,
-                };
-
-                setActiveOrders((prev) => {
-                  if (prev.some((o) => o.id === formattedOrder.id)) {
-                    return prev.map((o) =>
-                      o.id === formattedOrder.id ? formattedOrder : o,
-                    );
-                  }
-                  return [formattedOrder, ...prev];
-                });
-              };
-
-              // Fetch the discount information from orders table if linked, guarded by per-order token
-              if (newOrder.order_id) {
-                const insertToken = issueOrderToken(newOrder.id);
-                fetchOrderDiscounts(newOrder.order_id, newOrder.id)
-                  .then((orderData) => {
-                    if (!consumeOrderToken(newOrder.id, insertToken)) return;
-                    handleNewOrder(orderData);
-                  })
-                  .catch(() => {
-                    if (!consumeOrderToken(newOrder.id, insertToken)) return;
-                    const formattedOrder: ActiveOrder = {
-                      id: newOrder.id,
-                      source: newOrder.source,
-                      status: newOrder.status as any,
-                      priority:
-                        (newOrder.priority as "normal" | "rush" | "vip") ||
-                        "normal",
-                      items: parseOrderItems(newOrder.items),
-                      created_at: newOrder.created_at,
-                      updated_at: newOrder.updated_at,
-                      discount_unavailable: true,
-                      item_completion_status: Array.isArray(
-                        newOrder.item_completion_status,
-                      )
-                        ? newOrder.item_completion_status
-                        : [],
-                    };
-                    setActiveOrders((prev) => {
-                      if (prev.some((o) => o.id === formattedOrder.id)) {
-                        return prev.map((o) =>
-                          o.id === formattedOrder.id ? formattedOrder : o,
-                        );
-                      }
-                      return [formattedOrder, ...prev];
-                    });
-                  });
-              } else {
-                supersedeOrderToken(newOrder.id);
-                handleNewOrder(null);
-              }
-            } else if (payload.eventType === "UPDATE") {
-              const updatedOrder = payload.new;
-              const matchesFilter =
-                statusFilter === "all" || updatedOrder.status === statusFilter;
-
-              if (!matchesFilter) {
-                supersedeOrderToken(updatedOrder.id);
-                setActiveOrders((prev) =>
-                  prev.filter((order) => order.id !== updatedOrder.id),
-                );
-                return;
-              }
-
-              // H-18: Apply items and item_completion_status together; mark discount unavailable while lookup resolves
-              setActiveOrders((prev) => {
-                const exists = prev.some(
-                  (order) => order.id === updatedOrder.id,
-                );
-                if (exists) {
-                  return prev.map((order) => {
-                    if (order.id !== updatedOrder.id) return order;
-                    return {
-                      ...order,
-                      source: updatedOrder.source,
-                      status: updatedOrder.status as any,
-                      priority: (updatedOrder.priority as any) || "normal",
-                      items: parseOrderItems(updatedOrder.items),
-                      ...(updatedOrder.order_id
-                        ? {
-                            discount_amount: undefined,
-                            discount_percentage: undefined,
-                            discount_unavailable: true,
-                          }
-                        : {
-                            discount_amount: 0,
-                            discount_percentage: 0,
-                            discount_unavailable: false,
-                          }),
-                      created_at: updatedOrder.created_at,
-                      updated_at: updatedOrder.updated_at,
-                      item_completion_status: Array.isArray(
-                        updatedOrder.item_completion_status,
-                      )
-                        ? updatedOrder.item_completion_status
-                        : [],
-                    };
-                  });
-                }
-
-                const formattedOrder: ActiveOrder = {
-                  id: updatedOrder.id,
-                  source: updatedOrder.source,
-                  status: updatedOrder.status as any,
-                  priority: (updatedOrder.priority as any) || "normal",
-                  items: parseOrderItems(updatedOrder.items),
-                  created_at: updatedOrder.created_at,
-                  updated_at: updatedOrder.updated_at,
-                  ...(updatedOrder.order_id
-                    ? { discount_unavailable: true }
-                    : {
-                        discount_amount: 0,
-                        discount_percentage: 0,
-                        discount_unavailable: false,
-                      }),
-                  item_completion_status: Array.isArray(
-                    updatedOrder.item_completion_status,
-                  )
-                    ? updatedOrder.item_completion_status
-                    : [],
-                };
-                return [formattedOrder, ...prev];
-              });
-
-              // Asynchronously enrich discount fields guarded by unique request token
-              if (updatedOrder.order_id) {
-                const currentVer = issueOrderToken(updatedOrder.id);
-                scheduleDiscountUpdate(
-                  updatedOrder.id,
-                  updatedOrder.order_id,
-                  updatedOrder.items,
-                  currentVer,
-                );
-              } else {
-                supersedeOrderToken(updatedOrder.id);
-              }
-
-              if (updatedOrder.status === "ready") {
-                toast({
-                  title: "Order Ready!",
-                  description: `Order from ${updatedOrder.source} is ready for pickup`,
-                });
-              }
-            } else if (payload.eventType === "DELETE") {
-              if (isCancelled) return;
-              const deletedOrderId = payload.old?.id;
-              if (deletedOrderId) {
-                supersedeOrderToken(deletedOrderId);
-                setActiveOrders((prev) =>
-                  prev.filter((order) => order.id !== deletedOrderId),
-                );
-              }
-            }
-          },
-        )
-        .on("system", {}, (sysPayload: any) => {
-          if (
-            sysPayload?.extension === "postgres_changes" &&
-            sysPayload?.status === "ok" &&
-            !isCancelled
-          ) {
-            sawPostgresReady = true;
-            clearPostSubTimer();
-            void loadOrders();
-          }
-        })
-        .subscribe((status) => {
-          // Reconcile snapshot on SUBSCRIBED, plus a short post-join catch-up until Postgres Changes system ready confirms
-          if (status === "SUBSCRIBED" && !isCancelled) {
-            void loadOrders();
-            if (!sawPostgresReady && postSubSyncTimer === null) {
-              postSubSyncTimer = setTimeout(() => {
-                postSubSyncTimer = null;
-                if (!isCancelled) {
-                  void loadOrders();
-                }
-              }, 350);
-            }
-          }
-        });
     };
 
     fetchActiveOrders();
 
     return () => {
       isCancelled = true;
+      cleanupWakeListeners?.();
       clearRetryTimer();
       clearPostSubTimer();
+      clearResubscribeTimer();
       manualRetryRef.current = null;
       orderVersions.current.clear();
       if (channel) {
@@ -1669,6 +1495,7 @@ const ActiveOrdersList = ({
                           className="text-xs"
                           onClick={(e) => {
                             e.stopPropagation();
+                            dialogRefreshSeqRef.current += 1;
                             setSelectedOrder(order);
                           }}
                         >
@@ -1767,10 +1594,19 @@ const ActiveOrdersList = ({
             .maybeSingle();
 
           if (
-            refreshErr ||
             refreshSeq !== dialogRefreshSeqRef.current ||
             selectedOrderIdRef.current !== targetOrderId
           ) {
+            return;
+          }
+
+          if (refreshErr) {
+            console.error("[ActiveOrdersList] Failed to refresh order details:", refreshErr);
+            toast({
+              variant: "destructive",
+              title: "Refresh Failed",
+              description: "Could not refresh order details. Please try again.",
+            });
             return;
           }
 

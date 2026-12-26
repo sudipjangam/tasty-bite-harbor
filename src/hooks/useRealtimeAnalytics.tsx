@@ -12,6 +12,18 @@ interface TableSyncRule {
 
 const FAST_DELAY_MS = 500;
 const MENU_DELAY_MS = 1500;
+const RECONNECT_BASE_DELAY_MS = 2000;
+const RECONNECT_MAX_DELAY_MS = 30000;
+const RECOVERY_QUERY_KEYS: string[][] = [
+  ['all-orders'],
+  ['qs-active-orders'],
+  ['quickserve-todays-revenue'],
+  ['quickserve-todays-count'],
+  ['quickserve-order-history'],
+  ['qsr-todays-revenue'],
+  ['qsr-tables'],
+  ['active-kitchen-orders'],
+];
 
 /**
  * Only live operational tables stay on the global Realtime channel.
@@ -121,6 +133,9 @@ export const useRealtimeAnalytics = () => {
     Record<string, { timer: ReturnType<typeof setTimeout>; fireAt: number }>
   >({});
   const hasConnectedOnceRef = useRef(false);
+  const lastStatusRef = useRef<string | null>(null);
+  const reconnectAttemptRef = useRef(0);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const debounceInvalidate = (keys: string[][], delay: number) => {
     const targetFireAt = Date.now() + delay;
@@ -145,50 +160,116 @@ export const useRealtimeAnalytics = () => {
   useEffect(() => {
     if (!restaurantId || typeof supabase.channel !== 'function') return;
 
+    let cancelled = false;
+    let activeChannel: ReturnType<typeof supabase.channel> | null = null;
     hasConnectedOnceRef.current = false;
-    let channel = supabase.channel(`realtime-analytics-${restaurantId}`);
+    lastStatusRef.current = null;
+    reconnectAttemptRef.current = 0;
 
-    for (const rule of REALTIME_SYNC_RULES) {
-      channel = channel.on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: rule.table,
-          filter: `restaurant_id=eq.${restaurantId}`,
-        },
-        () => {
-          debounceInvalidate(rule.keys, rule.delayMs);
-        },
+    const clearReconnectTimer = () => {
+      if (reconnectTimerRef.current !== null) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (cancelled || reconnectTimerRef.current !== null) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+      const delay = Math.min(
+        RECONNECT_BASE_DELAY_MS * Math.pow(2, reconnectAttemptRef.current),
+        RECONNECT_MAX_DELAY_MS,
       );
+      reconnectAttemptRef.current += 1;
+
+      reconnectTimerRef.current = setTimeout(() => {
+        reconnectTimerRef.current = null;
+        if (cancelled) return;
+        if (typeof document !== 'undefined' && document.hidden) return;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        subscribeChannel();
+      }, delay);
+    };
+
+    const subscribeChannel = () => {
+      if (cancelled) return;
+      if (activeChannel) {
+        const previous = activeChannel;
+        activeChannel = null;
+        supabase.removeChannel?.(previous);
+      }
+
+      let channel = supabase.channel(`realtime-analytics-${restaurantId}`);
+      activeChannel = channel;
+
+      for (const rule of REALTIME_SYNC_RULES) {
+        channel = channel.on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: rule.table,
+            filter: `restaurant_id=eq.${restaurantId}`,
+          },
+          () => {
+            if (cancelled || channel !== activeChannel) return;
+            debounceInvalidate(rule.keys, rule.delayMs);
+          },
+        );
+      }
+
+      channel.subscribe((status) => {
+        if (cancelled || channel !== activeChannel) return;
+        lastStatusRef.current = status;
+
+        if (status === 'SUBSCRIBED') {
+          clearReconnectTimer();
+          reconnectAttemptRef.current = 0;
+          if (hasConnectedOnceRef.current) {
+            // Recover any operational updates missed during temporary socket disconnect
+            debounceInvalidate(RECOVERY_QUERY_KEYS, FAST_DELAY_MS);
+          }
+          hasConnectedOnceRef.current = true;
+        } else if (
+          status === 'CHANNEL_ERROR' ||
+          status === 'TIMED_OUT' ||
+          status === 'CLOSED'
+        ) {
+          scheduleReconnect();
+        }
+      });
+    };
+
+    const handleWake = () => {
+      if (cancelled) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (lastStatusRef.current !== 'SUBSCRIBED') {
+        clearReconnectTimer();
+        reconnectAttemptRef.current = 0;
+        subscribeChannel();
+      }
+    };
+
+    subscribeChannel();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('app:wake', handleWake);
     }
 
-    channel.subscribe((status) => {
-      if (status === 'SUBSCRIBED') {
-        if (hasConnectedOnceRef.current) {
-          // Recover any operational updates missed during temporary socket disconnect
-          debounceInvalidate(
-            [
-              ['all-orders'],
-              ['qs-active-orders'],
-              ['quickserve-todays-revenue'],
-              ['quickserve-todays-count'],
-              ['quickserve-order-history'],
-              ['qsr-todays-revenue'],
-              ['qsr-tables'],
-              ['active-kitchen-orders'],
-            ],
-            FAST_DELAY_MS,
-          );
-        }
-        hasConnectedOnceRef.current = true;
-      }
-    });
-
     return () => {
+      cancelled = true;
+      clearReconnectTimer();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('app:wake', handleWake);
+      }
       Object.values(debounceTimers.current).forEach(({ timer }) => clearTimeout(timer));
       debounceTimers.current = {};
-      supabase.removeChannel?.(channel);
+      if (activeChannel) {
+        const current = activeChannel;
+        activeChannel = null;
+        supabase.removeChannel?.(current);
+      }
     };
   }, [queryClient, restaurantId]);
 
