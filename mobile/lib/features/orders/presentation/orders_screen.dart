@@ -70,14 +70,99 @@ class _OrdersScreenState extends State<OrdersScreen> {
               column: 'restaurant_id',
               value: restaurantId,
             ),
-            callback: (payload) {
-              _loadOrders(silent: true);
-            },
+            callback: _applyRealtimeOrderEvent,
           )
           .subscribe();
     } catch (e) {
       debugPrint('[OrdersScreen] Realtime error: $e');
     }
+  }
+
+  bool _matchesOrderFilters(Map<String, dynamic> row) {
+    if (_sourceFilter != 'all' &&
+        (row['source'] ?? '').toString() != _sourceFilter) {
+      return false;
+    }
+    if (_dateFilter == 'all') return true;
+    final created = DateTime.tryParse(row['created_at']?.toString() ?? '');
+    if (created == null) return true;
+    final now = DateTime.now();
+    final startOfToday = DateTime(now.year, now.month, now.day).toUtc();
+    if (_dateFilter == 'today') {
+      return !created.toUtc().isBefore(startOfToday);
+    }
+    if (_dateFilter == 'yesterday') {
+      final yday = now.subtract(const Duration(days: 1));
+      final startYday = DateTime(yday.year, yday.month, yday.day).toUtc();
+      return !created.toUtc().isBefore(startYday) &&
+          created.toUtc().isBefore(startOfToday);
+    }
+    if (_dateFilter == '7days') {
+      final cutoff = now.subtract(const Duration(days: 7)).toUtc();
+      return !created.toUtc().isBefore(cutoff);
+    }
+    return true;
+  }
+
+  double _computeRevenueRange(List<Map<String, dynamic>> orders) {
+    return orders.where((o) {
+      final s = (o['status'] ?? '').toString().toLowerCase();
+      final type = (o['order_type'] ?? '').toString().toLowerCase();
+      return s == 'completed' && type != 'nc' && type != 'non-chargeable';
+    }).fold(
+      0.0,
+      (sum, o) =>
+          sum + ((o['total'] is num) ? (o['total'] as num).toDouble() : 0.0),
+    );
+  }
+
+  void _applyRealtimeOrderEvent(PostgresChangePayload payload) {
+    if (!mounted) return;
+    final eventType = payload.eventType;
+    final newRec = Map<String, dynamic>.from(payload.newRecord);
+    final oldRec = Map<String, dynamic>.from(payload.oldRecord);
+
+    if (eventType == PostgresChangeEvent.delete) {
+      final id = oldRec['id']?.toString();
+      if (id == null || id.isEmpty) {
+        _loadOrders(silent: true);
+        return;
+      }
+      setState(() {
+        _orders = _orders.where((o) => o['id']?.toString() != id).toList();
+        _totalRevenueRange = _computeRevenueRange(_orders);
+      });
+      return;
+    }
+
+    final id = newRec['id']?.toString();
+    if (id == null || id.isEmpty) {
+      _loadOrders(silent: true);
+      return;
+    }
+
+    final updated = List<Map<String, dynamic>>.from(_orders);
+    final idx = updated.indexWhere((o) => o['id']?.toString() == id);
+    final matches = _matchesOrderFilters(newRec);
+
+    if (idx != -1) {
+      if (matches) {
+        updated[idx] = {...updated[idx], ...newRec};
+      } else {
+        updated.removeAt(idx);
+      }
+    } else if (matches && eventType == PostgresChangeEvent.insert) {
+      updated.insert(0, newRec);
+    } else if (matches && eventType == PostgresChangeEvent.update) {
+      updated.insert(0, newRec);
+    } else {
+      return;
+    }
+
+    setState(() {
+      _orders = updated;
+      _totalRevenueRange = _computeRevenueRange(updated);
+    });
   }
 
   Future<void> _loadOrders({bool silent = false}) async {
@@ -169,6 +254,109 @@ class _OrdersScreenState extends State<OrdersScreen> {
   }
 
   // ─── Filter & Sort Calculations ────────────────────────────────────────────
+
+  int get _pendingApprovalCount => _orders
+      .where((o) =>
+          (o['status'] ?? '').toString().toLowerCase() == 'pending_approval')
+      .length;
+
+  Future<void> _manageQrOrder(
+    String orderId,
+    String action, {
+    String? rejectedReason,
+  }) async {
+    if (!ConnectivityService().isOnline.value) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('QR order approval requires an internet connection.'),
+          backgroundColor: AppColors.warning,
+        ),
+      );
+      return;
+    }
+
+    try {
+      final res = await SupabaseConfig.client.functions.invoke(
+        'manage-qr-order',
+        body: {
+          'action': action,
+          'orderId': orderId,
+          if (rejectedReason != null && rejectedReason.trim().isNotEmpty)
+            'rejectedReason': rejectedReason.trim(),
+        },
+      );
+      final data = res.data;
+      if (data is Map && data['error'] != null) {
+        throw Exception(data['error'].toString());
+      }
+      await _loadOrders(silent: true);
+      if (!mounted) return;
+      final label = switch (action) {
+        'accept' => 'QR order approved & sent to kitchen ✓',
+        'reject' => 'QR order rejected',
+        'mark_served' => 'QR order marked served ✓',
+        _ => 'QR order updated',
+      };
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(label),
+          backgroundColor:
+              action == 'reject' ? AppColors.destructive : AppColors.available,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('QR order action failed: $e'),
+          backgroundColor: AppColors.destructive,
+        ),
+      );
+    }
+  }
+
+  Future<void> _promptRejectQrOrder(Map<String, dynamic> order) async {
+    final rawId = order['id']?.toString() ?? '';
+    if (rawId.isEmpty) return;
+    final reasonCtrl = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          'Reject QR Order',
+          style: GoogleFonts.poppins(fontWeight: FontWeight.w700),
+        ),
+        content: TextField(
+          controller: reasonCtrl,
+          maxLines: 2,
+          decoration: const InputDecoration(
+            labelText: 'Rejection Reason (optional)',
+            hintText: 'e.g. Item out of stock, invalid table',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Back'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.destructive,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Reject Order'),
+          ),
+        ],
+      ),
+    );
+    final reason = reasonCtrl.text.trim();
+    reasonCtrl.dispose();
+    if (confirmed == true) {
+      await _manageQrOrder(rawId, 'reject', rejectedReason: reason);
+    }
+  }
 
   List<Map<String, dynamic>> get _filteredOrders {
     final query = _searchController.text.trim().toLowerCase();
@@ -509,6 +697,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
               child: Row(
                 children: [
                   _buildTab('All', 'all', _orders.length),
+                  _buildTab('QR Pending', 'pending_approval', _pendingApprovalCount),
                   _buildTab('New', 'pending', _orders.where((o) => o['status'] == 'pending').length),
                   _buildTab('Preparing', 'preparing', _orders.where((o) => o['status'] == 'preparing').length),
                   _buildTab('Ready', 'ready', _orders.where((o) => o['status'] == 'ready').length),
@@ -791,7 +980,31 @@ class _OrdersScreenState extends State<OrdersScreen> {
                     const SizedBox(width: 4),
 
                     // Quick Advance Status or Settle
-                    if (status == 'pending')
+                    if (status == 'pending_approval') ...[
+                      ElevatedButton(
+                        onPressed: () => _manageQrOrder(rawId, 'accept'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.available,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: const Text('Approve', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                      ),
+                      const SizedBox(width: 6),
+                      OutlinedButton(
+                        onPressed: () => _promptRejectQrOrder(order),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppColors.destructive,
+                          side: const BorderSide(color: AppColors.destructive),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: const Text('Reject', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                      ),
+                    ] else if (status == 'pending')
                       ElevatedButton(
                         onPressed: () => _updateOrderStatus(rawId, 'preparing'),
                         style: ElevatedButton.styleFrom(
@@ -1002,7 +1215,37 @@ class _OrdersScreenState extends State<OrdersScreen> {
                   ),
                 ),
                 const SizedBox(width: 10),
-                if (status != 'completed' && hasManage)
+                if (status == 'pending_approval' && hasManage) ...[
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () {
+                        Navigator.pop(context);
+                        _promptRejectQrOrder(order);
+                      },
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppColors.destructive,
+                        side: const BorderSide(color: AppColors.destructive),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      child: const Text('Reject QR'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: ElevatedButton(
+                      onPressed: () {
+                        Navigator.pop(context);
+                        _manageQrOrder(rawId, 'accept');
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.available,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      child: const Text('Approve QR'),
+                    ),
+                  ),
+                ] else if (status != 'completed' && hasManage)
                   Expanded(
                     child: ElevatedButton(
                       onPressed: () {

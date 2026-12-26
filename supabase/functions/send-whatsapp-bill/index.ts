@@ -1,6 +1,10 @@
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import {
+  resolveMetaCredentials,
+  sendMetaWhatsAppMessage,
+} from "../_shared/whatsapp-meta.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -18,87 +22,6 @@ interface WhatsAppBillRequest {
   restaurantId?: string;
 }
 
-async function sendWhatsAppMessage(to: string, message: string) {
-  const accountSid = Deno.env.get("TWILIO_ACCOUNT_SID");
-  const authToken = Deno.env.get("TWILIO_AUTH_TOKEN");
-  const fromNumber = Deno.env.get("TWILIO_WHATSAPP_FROM");
-
-  console.log("Twilio Environment Check:", {
-    accountSid: accountSid ? "✓ Present" : "✗ Missing",
-    authToken: authToken ? "✓ Present" : "✗ Missing", 
-    fromNumber: fromNumber ? `✓ Present: ${fromNumber}` : "✗ Missing"
-  });
-
-  if (!accountSid || !authToken || !fromNumber) {
-    throw new Error("Missing Twilio credentials");
-  }
-
-  // Format phone numbers for WhatsApp
-  let cleanToNumber = to.trim().replace(/\s+/g, '');
-  
-  // Add country code if missing
-  if (!cleanToNumber.startsWith('+')) {
-    cleanToNumber = '+91' + cleanToNumber;
-  }
-
-  // Format for WhatsApp - Twilio sandbox uses whatsapp: prefix
-  const whatsappFrom = fromNumber.startsWith('whatsapp:') ? fromNumber : `whatsapp:${fromNumber}`;
-  const whatsappTo = `whatsapp:${cleanToNumber}`;
-
-  console.log("WhatsApp Message Details:", {
-    from: whatsappFrom,
-    to: whatsappTo,
-    originalTo: to,
-    messageLength: message.length
-  });
-
-  const twilioUrl = `https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`;
-  const auth = btoa(`${accountSid}:${authToken}`);
-
-  const formData = new URLSearchParams();
-  formData.append('From', whatsappFrom);
-  formData.append('To', whatsappTo);
-  formData.append('Body', message);
-
-  console.log("Sending to Twilio API...");
-
-  try {
-    const response = await fetch(twilioUrl, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Basic ${auth}`,
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: formData.toString(),
-    });
-
-    const responseText = await response.text();
-    
-    console.log("Twilio Response:", {
-      status: response.status,
-      statusText: response.statusText,
-      body: responseText
-    });
-
-    if (!response.ok) {
-      throw new Error(`Twilio API error (${response.status}): ${responseText}`);
-    }
-
-    const result = JSON.parse(responseText);
-    console.log("Message sent successfully:", {
-      sid: result.sid,
-      status: result.status,
-      to: result.to,
-      from: result.from
-    });
-
-    return result;
-  } catch (error) {
-    console.error("Twilio API call failed:", error);
-    throw error;
-  }
-}
-
 serve(async (req) => {
   console.log(`${req.method} request received at ${new Date().toISOString()}`);
 
@@ -112,7 +35,7 @@ serve(async (req) => {
 
   try {
     const requestBody = await req.json() as WhatsAppBillRequest;
-    const { billingId, phoneNumber, restaurantName, customerName, total, roomName, checkoutDate } = requestBody;
+    const { billingId, phoneNumber, restaurantName, customerName, total, roomName, checkoutDate, restaurantId } = requestBody;
     
     console.log("Processing WhatsApp bill request:", {
       billingId,
@@ -174,19 +97,29 @@ ${restaurantName || "Hotel"} Team`;
 
     console.log("Bill message prepared. Character count:", billMessage.length);
 
-    // Send WhatsApp message
-    let sendResult = null;
+    // Send WhatsApp message via Meta Cloud API
+    let sendResult: { success: boolean; messageId?: string; error?: string } | null = null;
     let sendStatus = 'failed';
-    let errorMessage = null;
+    let errorMessage: string | null = null;
 
-    try {
-      sendResult = await sendWhatsAppMessage(phoneNumber, billMessage);
-      sendStatus = 'sent';
-      console.log("✅ WhatsApp message sent successfully! SID:", sendResult.sid);
-    } catch (error) {
-      console.error("❌ Failed to send WhatsApp message:", error);
-      errorMessage = error instanceof Error ? error.message : 'Unknown error';
+    const creds = await resolveMetaCredentials(supabase, restaurantId);
+    if (!creds.phoneNumberId || !creds.accessToken) {
+      errorMessage = 'Meta Cloud API credentials not configured';
       sendStatus = 'failed';
+    } else {
+      sendResult = await sendMetaWhatsAppMessage({
+        phoneNumberId: creds.phoneNumberId,
+        accessToken: creds.accessToken,
+        to: phoneNumber,
+        messageType: 'text',
+        message: billMessage,
+      });
+      if (sendResult.success) {
+        sendStatus = 'sent';
+      } else {
+        errorMessage = sendResult.error || 'Meta API error';
+        sendStatus = 'failed';
+      }
     }
 
     // Update billing record & log to master table
@@ -217,9 +150,9 @@ ${restaurantName || "Hotel"} Team`;
           customer_phone: phoneNumber,
           customer_name: customerName || 'Guest',
           template_name: 'room_bill',
-          provider: 'twilio',
+          provider: 'meta_cloud',
           message_type: 'bill',
-          message_id: sendResult?.sid || null,
+          message_id: sendResult?.messageId || null,
           status: sendStatus,
           failure_reason: errorMessage || null,
           sent_at: sendStatus === 'sent' ? new Date().toISOString() : null,
@@ -238,7 +171,7 @@ ${restaurantName || "Hotel"} Team`;
         ? `✅ Bill sent successfully via WhatsApp to ${phoneNumber}` 
         : `❌ Failed to send bill: ${errorMessage}`,
       billingId,
-      twilioResponse: sendResult,
+      messageId: sendResult?.messageId,
       error: errorMessage
     };
 

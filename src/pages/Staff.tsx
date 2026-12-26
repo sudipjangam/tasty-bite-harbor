@@ -105,7 +105,14 @@ const Staff = () => {
 
   useRealtimeSubscription({
     table: 'staff',
-    queryKey: ['staff', 'staff-stats'], // invalidating multiple related to staff
+    queryKey: ['staff'],
+    filter: restaurantId ? { column: 'restaurant_id', value: restaurantId } : null,
+    enabled: !!restaurantId,
+  });
+
+  useRealtimeSubscription({
+    table: 'staff',
+    queryKey: ['staff-stats'],
     filter: restaurantId ? { column: 'restaurant_id', value: restaurantId } : null,
     enabled: !!restaurantId,
   });

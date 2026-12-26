@@ -23,13 +23,15 @@ export const usePermissions = () => {
         // 2. Request Bluetooth Permissions (Android 12+) via cordova plugin safely after a short pause
         setTimeout(() => {
           if (Capacitor.getPlatform() === 'android') {
+            const match = navigator.userAgent.match(/Android\s+(\d+)/i);
+            const isBelow12 = match ? Number.parseInt(match[1], 10) < 12 : false;
             const perms = (window as any).cordova?.plugins?.permissions;
             if (perms) {
-              const PERMISSIONS = [
-                perms.BLUETOOTH_CONNECT,
-                perms.BLUETOOTH_SCAN,
-                perms.ACCESS_FINE_LOCATION // For older Androids to scan Bluetooth
-              ].filter(Boolean);
+              const PERMISSIONS = (
+                isBelow12
+                  ? [perms.ACCESS_FINE_LOCATION]
+                  : [perms.BLUETOOTH_CONNECT, perms.BLUETOOTH_SCAN]
+              ).filter(Boolean);
 
               if (PERMISSIONS.length > 0) {
                 perms.requestPermissions(

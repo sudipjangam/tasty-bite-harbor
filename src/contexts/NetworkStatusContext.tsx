@@ -27,6 +27,7 @@ import { isNativeApp } from "@/utils/platform";
 
 interface NetworkStatusContextType {
   isOnline: boolean;
+  isSyncing: boolean;
   pendingCount: number;
   /** Manually trigger a sync flush (e.g. from a retry button) */
   triggerSync: () => void;
@@ -36,10 +37,13 @@ interface NetworkStatusContextType {
 
 const NetworkStatusContext = createContext<NetworkStatusContextType>({
   isOnline: typeof navigator !== "undefined" ? navigator.onLine : true,
+  isSyncing: false,
   pendingCount: 0,
   triggerSync: () => {},
   refreshCount: async () => {},
 });
+
+const RETRY_BACKOFF_MS = [5000, 15000, 30000, 60000];
 
 export function NetworkStatusProvider({
   children,
@@ -49,16 +53,24 @@ export function NetworkStatusProvider({
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== "undefined" ? navigator.onLine : true,
   );
+  const [isSyncing, setIsSyncing] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
   // Avoid duplicate flushes in dev strict-mode double-mount
   const flushingRef = useRef(false);
   const resyncNeededRef = useRef(false);
+  const enqueueTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const backoffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryAttemptRef = useRef(0);
 
   // Refresh pending count from IDB (including any unmigrated legacy queue entries)
   const refreshCount = useCallback(async () => {
     try {
       const count = await getPendingCount();
-      setPendingCount(count + (hasLegacyPendingPayments() ? 1 : 0));
+      const total = count + (hasLegacyPendingPayments() ? 1 : 0);
+      setPendingCount(total);
+      if (total === 0) {
+        retryAttemptRef.current = 0;
+      }
     } catch {
       // Ignore IDB errors in restricted environments
     }
@@ -68,13 +80,23 @@ export function NetworkStatusProvider({
   const triggerSync = useCallback(async () => {
     if (flushingRef.current) return;
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    if (enqueueTimerRef.current) {
+      clearTimeout(enqueueTimerRef.current);
+      enqueueTimerRef.current = null;
+    }
+    if (backoffTimerRef.current) {
+      clearTimeout(backoffTimerRef.current);
+      backoffTimerRef.current = null;
+    }
     flushingRef.current = true;
+    setIsSyncing(true);
     try {
       await flushQueue(async (remaining) => {
         setPendingCount(remaining);
       });
     } finally {
       flushingRef.current = false;
+      setIsSyncing(false);
       await refreshCount();
       if (resyncNeededRef.current) {
         resyncNeededRef.current = false;
@@ -101,6 +123,7 @@ export function NetworkStatusProvider({
 
     const handleOnline = () => {
       setIsOnline(true);
+      retryAttemptRef.current = 0;
       triggerSync();
       // BUG-08 fix: skip Service Worker sync on native Capacitor — no SW registered
       if (!isNativeApp()) {
@@ -119,11 +142,17 @@ export function NetworkStatusProvider({
 
     const handleQueueChanged = (event: Event) => {
       refreshCount();
-      if (
-        flushingRef.current &&
-        (event as CustomEvent)?.detail?.source === "enqueue"
-      ) {
+      const isEnqueue = (event as CustomEvent)?.detail?.source === "enqueue";
+      if (!isEnqueue) return;
+
+      if (flushingRef.current) {
         resyncNeededRef.current = true;
+      } else if (typeof navigator === "undefined" || navigator.onLine) {
+        if (enqueueTimerRef.current) clearTimeout(enqueueTimerRef.current);
+        enqueueTimerRef.current = setTimeout(() => {
+          enqueueTimerRef.current = null;
+          void triggerSync().catch(() => {});
+        }, 250);
       }
     };
 
@@ -164,6 +193,14 @@ export function NetworkStatusProvider({
     }
 
     return () => {
+      if (enqueueTimerRef.current) {
+        clearTimeout(enqueueTimerRef.current);
+        enqueueTimerRef.current = null;
+      }
+      if (backoffTimerRef.current) {
+        clearTimeout(backoffTimerRef.current);
+        backoffTimerRef.current = null;
+      }
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
       window.removeEventListener(OFFLINE_QUEUE_EVENT, handleQueueChanged);
@@ -176,9 +213,32 @@ export function NetworkStatusProvider({
     };
   }, [triggerSync, refreshCount]);
 
+  // Automatic exponential backoff retry if items remain queued while online
+  useEffect(() => {
+    if (!isOnline || pendingCount <= 0 || isSyncing) {
+      return;
+    }
+    const delay =
+      RETRY_BACKOFF_MS[
+        Math.min(retryAttemptRef.current, RETRY_BACKOFF_MS.length - 1)
+      ];
+    backoffTimerRef.current = setTimeout(() => {
+      backoffTimerRef.current = null;
+      retryAttemptRef.current += 1;
+      void triggerSync().catch(() => {});
+    }, delay);
+
+    return () => {
+      if (backoffTimerRef.current) {
+        clearTimeout(backoffTimerRef.current);
+        backoffTimerRef.current = null;
+      }
+    };
+  }, [isOnline, pendingCount, isSyncing, triggerSync]);
+
   return (
     <NetworkStatusContext.Provider
-      value={{ isOnline, pendingCount, triggerSync, refreshCount }}
+      value={{ isOnline, isSyncing, pendingCount, triggerSync, refreshCount }}
     >
       {children}
     </NetworkStatusContext.Provider>

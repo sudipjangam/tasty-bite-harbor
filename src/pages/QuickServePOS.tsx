@@ -141,6 +141,10 @@ const QuickServePOS: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ["quickserve-todays-count"] });
       queryClient.invalidateQueries({ queryKey: ["quickserve-todays-revenue"] });
       queryClient.invalidateQueries({ queryKey: ["daily-summary-data", restaurantId] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["all-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["orders"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics-data"] });
     };
     window.addEventListener(LOCAL_ORDERS_EVENT, refreshQuickServe);
     window.addEventListener(SYNC_COMPLETED_EVENT, refreshQuickServe);
@@ -148,7 +152,7 @@ const QuickServePOS: React.FC = () => {
       window.removeEventListener(LOCAL_ORDERS_EVENT, refreshQuickServe);
       window.removeEventListener(SYNC_COMPLETED_EVENT, refreshQuickServe);
     };
-  }, [queryClient]);
+  }, [queryClient, restaurantId]);
 
   // Revoke daily summary view immediately if revenue access is lost
   useEffect(() => {
@@ -629,6 +633,10 @@ const QuickServePOS: React.FC = () => {
     queryClient.invalidateQueries({ queryKey: ["quickserve-todays-count"] });
     queryClient.invalidateQueries({ queryKey: ["quickserve-todays-revenue"] });
     queryClient.invalidateQueries({ queryKey: ["food-truck-today-stats"] });
+    queryClient.invalidateQueries({ queryKey: ["dashboard-orders"] });
+    queryClient.invalidateQueries({ queryKey: ["all-orders"] });
+    queryClient.invalidateQueries({ queryKey: ["orders"] });
+    queryClient.invalidateQueries({ queryKey: ["analytics-data"] });
   }, [queryClient]);
 
   // ─── Hold Order ─────────────────────────────────────────────────────────
@@ -1153,6 +1161,9 @@ const QuickServePOS: React.FC = () => {
         queryClient.invalidateQueries({
           queryKey: ["quickserve-todays-revenue"],
         });
+        queryClient.invalidateQueries({ queryKey: ["dashboard-orders"] });
+        queryClient.invalidateQueries({ queryKey: ["all-orders"] });
+        queryClient.invalidateQueries({ queryKey: ["orders"] });
         return;
       }
 
@@ -1374,6 +1385,9 @@ const QuickServePOS: React.FC = () => {
         queryClient.invalidateQueries({ queryKey: ["quickserve-todays-count"] });
         queryClient.invalidateQueries({ queryKey: ["quickserve-todays-revenue"] });
         queryClient.invalidateQueries({ queryKey: ["food-truck-today-stats"] });
+        queryClient.invalidateQueries({ queryKey: ["dashboard-orders"] });
+        queryClient.invalidateQueries({ queryKey: ["all-orders"] });
+        queryClient.invalidateQueries({ queryKey: ["orders"] });
         return; // skip new order creation
       }
       // ────────────────────────────────────────────────────────────────

@@ -80,11 +80,14 @@ import {
   type TableTransferConfirmParams,
 } from "@/components/Tables/TableMergeTransferDialog";
 import { shiftTable } from "@/utils/tableShift";
+import { isAutoTableLabel } from "@/utils/tableShiftRpc";
 
 // Helper: only prepend "Table " if name doesn't already start with "table"
 // Handles: "Table 1" → "Table 1", "Table1" → "Table1", "D1" → "Table D1"
-const tableLabel = (name: string) =>
-  /^table/i.test(name) ? name : `Table ${name}`;
+const tableLabel = (name: string) => {
+  const trimmed = (name || "").trim().replace(/\s+/g, " ");
+  return /^table/i.test(trimmed) ? trimmed : `Table ${trimmed}`;
+};
 
 const TAX_RATE = 0.05; // 5% tax
 
@@ -1075,7 +1078,7 @@ export const QSRPosMain: React.FC = () => {
               source: `QSR-${orderSource}`,
               round_number: currentRound,
               ...(orderMode === "dine_in" &&
-                selectedTable && { table_number: selectedTable.name }),
+                selectedTable && { table_number: selectedTable.name.trim() }),
               started_at: null,
               completed_at: null,
               bumped_at: null,
@@ -1116,7 +1119,7 @@ export const QSRPosMain: React.FC = () => {
             restaurant_id: restaurantId,
             source: `QSR-${orderSource}`,
             tableId: selectedTable?.id || localExisting?.tableId || null,
-            tableName: selectedTable?.name || localExisting?.tableName || null,
+            tableName: selectedTable?.name?.trim() || localExisting?.tableName || null,
             orderType: orderMode,
             status: "new",
             priority: localExisting?.priority || "normal",
@@ -1176,7 +1179,7 @@ export const QSRPosMain: React.FC = () => {
               restaurant_id: restaurantId,
               source: `QSR-${orderSource}`,
               tableId: selectedTable?.id || null,
-              tableName: selectedTable?.name || null,
+              tableName: selectedTable?.name?.trim() || null,
               orderType: orderMode,
               status: "new",
               priority: "normal",
@@ -1209,6 +1212,7 @@ export const QSRPosMain: React.FC = () => {
                   items: formattedOrderItems,
                   total: effectiveOrderTotal,
                   status: isNCMode ? "nc" : "pending",
+                  payment_status: isNCMode ? "nc" : "pending",
                   source: "pos",
                   order_type:
                     orderMode === "nc"
@@ -1217,7 +1221,7 @@ export const QSRPosMain: React.FC = () => {
                   ...(orderMode === "dine_in" &&
                     selectedTable && {
                       table_id: selectedTable.id,
-                      entity_name: selectedTable.name,
+                      entity_name: selectedTable.name.trim(),
                     }),
                   nc_reason: isNCMode ? ncReason : null,
                   ...(isNCMode && {
@@ -1250,7 +1254,7 @@ export const QSRPosMain: React.FC = () => {
                   server_name: attendantName,
                   priority: "normal",
                   round_number: 1,
-                  ...(selectedTable?.name && { table_number: selectedTable.name }),
+                  ...(selectedTable?.name && { table_number: selectedTable.name.trim() }),
                   created_at: nowIso,
                   updated_at: nowIso,
                 },
@@ -1266,25 +1270,25 @@ export const QSRPosMain: React.FC = () => {
         const itemsToPrint =
           deltaItemsToPrint.length > 0 ? deltaItemsToPrint : orderItems;
         if (itemsToPrint.length > 0) {
-          try {
-            await thermalPrinterService.printKOT({
+          void thermalPrinterService
+            .printKOT({
               tableName: selectedTable ? selectedTable.name : orderSource,
               serverName: attendantName,
               items: itemsToPrint,
               isAddition: currentRound > 1,
               roundNumber: currentRound,
               orderType: orderMode,
+            })
+            .catch((printErr: any) => {
+              console.error("[QSR POS] KOT print failed:", printErr);
+              toast({
+                variant: "destructive",
+                title: "KOT Print Failed",
+                description:
+                  printErr?.message ||
+                  "Order was queued, but the KOT could not be printed.",
+              });
             });
-          } catch (printErr: any) {
-            console.error("[QSR POS] KOT print failed:", printErr);
-            toast({
-              variant: "destructive",
-              title: "KOT Print Failed",
-              description:
-                printErr?.message ||
-                "Order was queued, but the KOT could not be printed.",
-            });
-          }
         }
 
         if (orderMode === "dine_in" && selectedTable) {
@@ -1366,54 +1370,59 @@ export const QSRPosMain: React.FC = () => {
           };
         });
 
-        // Update existing kitchen order
-        const { error: updateError } = await supabase
-          .from("kitchen_orders")
-          .update({
-            items: finalKitchenItems,
-            status: "new",
-            source: `QSR-${orderSource}`,
-            round_number: currentRound,
-            ...(orderMode === "dine_in" &&
-              selectedTable && { table_number: selectedTable.name }),
-            // Note: NOT resetting created_at - preserves original order timing
-            started_at: null, // Reset preparation status
-            completed_at: null,
-            bumped_at: null,
-            ...(isNCMode && { nc_reason: ncReason }),
-          })
-          .eq("id", recalledKitchenOrderId);
+        // Update existing kitchen order, linked order, and table status in parallel
+        const tableUpdatePromise =
+          orderMode === "dine_in" && selectedTable
+            ? updateTableStatus(selectedTable.id, "occupied")
+            : Promise.resolve();
 
-        if (updateError) throw updateError;
-
-        // Update linked order total
-        if (existingOrderId) {
-          const { error: orderUpdateError } = await supabase
-            .from("orders")
+        const [koUpdateRes, orderUpdateRes] = await Promise.all([
+          supabase
+            .from("kitchen_orders")
             .update({
-              items: orderItems.map((item) =>
-                formatOrderItemString(item.quantity, item.name, item.price, item.notes)
-              ),
-              total: effectiveOrderTotal,
+              items: finalKitchenItems,
+              status: "new",
+              source: `QSR-${orderSource}`,
+              round_number: currentRound,
               ...(orderMode === "dine_in" &&
-                selectedTable && {
-                  table_id: selectedTable.id,
-                  entity_name: selectedTable.name,
-                }),
-              ...(isNCMode && {
-                order_type: "non-chargeable",
-                nc_reason: ncReason,
-                original_subtotal: subtotal,
-                discount_amount: subtotal,
-                discount_percentage: 100,
-                discount_notes: "Non-Chargeable (100% off)",
-              }),
+                selectedTable && { table_number: selectedTable.name.trim() }),
+              // Note: NOT resetting created_at - preserves original order timing
+              started_at: null, // Reset preparation status
+              completed_at: null,
+              bumped_at: null,
+              ...(isNCMode && { nc_reason: ncReason }),
             })
-            .eq("id", existingOrderId);
-            
-          if (orderUpdateError) {
-            console.error("Failed to update linked order:", orderUpdateError);
-          }
+            .eq("id", recalledKitchenOrderId),
+          existingOrderId
+            ? supabase
+                .from("orders")
+                .update({
+                  items: orderItems.map((item) =>
+                    formatOrderItemString(item.quantity, item.name, item.price, item.notes)
+                  ),
+                  total: effectiveOrderTotal,
+                  ...(orderMode === "dine_in" &&
+                    selectedTable && {
+                      table_id: selectedTable.id,
+                      entity_name: selectedTable.name.trim(),
+                    }),
+                  ...(isNCMode && {
+                    order_type: "non-chargeable",
+                    nc_reason: ncReason,
+                    original_subtotal: subtotal,
+                    discount_amount: subtotal,
+                    discount_percentage: 100,
+                    discount_notes: "Non-Chargeable (100% off)",
+                  }),
+                })
+                .eq("id", existingOrderId)
+            : Promise.resolve({ error: null }),
+          tableUpdatePromise,
+        ]);
+
+        if (koUpdateRes.error) throw koUpdateRes.error;
+        if (orderUpdateRes.error) {
+          console.error("Failed to update linked order:", orderUpdateRes.error);
         }
       } else {
         // Build order type for KDS
@@ -1445,34 +1454,15 @@ export const QSRPosMain: React.FC = () => {
           };
         });
 
-        // Create new kitchen order
-        const { data: kitchenOrder, error: kitchenError } = await supabase
-          .from("kitchen_orders")
-          .insert({
-            restaurant_id: restaurantId,
-            source: `QSR-${orderSource}`,
-            status: "new",
-            items: finalKitchenItems,
-            order_type: orderTypeMap[orderMode],
-            ...(orderMode === "dine_in" &&
-              selectedTable && { table_number: selectedTable.name }),
-            ...(isNCMode && { nc_reason: ncReason }),
-            customer_name: finalCustomerName, // Use actual customer name
-            customer_phone: customerPhone || null, // Add phone
-            server_name: attendantName,
-            priority: "normal",
-            round_number: 1,
-          })
-          .select()
-          .single();
+        // Pre-generate UUIDs to avoid the extra kitchen_orders.update({ order_id }) round-trip.
+        // Insert parent order first to satisfy kitchen_orders.order_id FK, then insert KOT + update table in parallel.
+        const newOrderId = crypto.randomUUID();
+        const newKitchenOrderId = crypto.randomUUID();
 
-
-        if (kitchenError) throw kitchenError;
-
-        // Create corresponding order record
-        const { data: createdOrder, error: orderError } = await supabase
+        const { error: orderError } = await supabase
           .from("orders")
           .insert({
+            id: newOrderId,
             restaurant_id: restaurantId,
             customer_name: finalCustomerName, // Use actual customer name
             customer_phone: customerPhone || null, // Add phone
@@ -1481,6 +1471,7 @@ export const QSRPosMain: React.FC = () => {
             ),
             total: effectiveOrderTotal,
             status: isNCMode ? "nc" : "pending",
+            payment_status: isNCMode ? "nc" : "pending",
             source: "pos",
             order_type:
               orderMode === "nc"
@@ -1501,61 +1492,53 @@ export const QSRPosMain: React.FC = () => {
               payment_method: "nc",
             }),
             attendant: attendantName,
-          })
-          .select()
-          .single();
+          });
 
         if (orderError) throw orderError;
 
-        existingOrderId = createdOrder?.id;
+        const [kitchenInsertRes] = await Promise.all([
+          supabase.from("kitchen_orders").insert({
+            id: newKitchenOrderId,
+            order_id: newOrderId,
+            restaurant_id: restaurantId,
+            source: `QSR-${orderSource}`,
+            status: "new",
+            items: finalKitchenItems,
+            order_type: orderTypeMap[orderMode],
+            ...(orderMode === "dine_in" &&
+              selectedTable && { table_number: selectedTable.name.trim() }),
+            ...(isNCMode && { nc_reason: ncReason }),
+            customer_name: finalCustomerName, // Use actual customer name
+            customer_phone: customerPhone || null, // Add phone
+            server_name: attendantName,
+            priority: "normal",
+            round_number: 1,
+          }),
+          orderMode === "dine_in" && selectedTable
+            ? updateTableStatus(selectedTable.id, "occupied")
+            : Promise.resolve(),
+        ]);
 
-        // Link kitchen order to order record
-        if (createdOrder?.id && kitchenOrder?.id) {
-          await supabase
-            .from("kitchen_orders")
-            .update({ order_id: createdOrder.id })
-            .eq("id", kitchenOrder.id);
+        if (kitchenInsertRes.error) throw kitchenInsertRes.error;
 
-          // Store for post-pay flow
-          setPendingOrderId(createdOrder.id);
-          setPendingKitchenOrderId(kitchenOrder.id);
-          setPaymentOrderItems([...orderItems]); // Copy for payment dialog
-        }
+        existingOrderId = newOrderId;
+
+        // Store for post-pay flow
+        setPendingOrderId(newOrderId);
+        setPendingKitchenOrderId(newKitchenOrderId);
+        setPaymentOrderItems([...orderItems]); // Copy for payment dialog
       }
 
-      // Send to thermal printer (Bluetooth or USB/Browser auto-fallback)
-      const itemsToPrint = deltaItemsToPrint.length > 0 ? deltaItemsToPrint : orderItems;
-      if (itemsToPrint.length > 0) {
-        try {
-          await thermalPrinterService.printKOT({
-            tableName: selectedTable ? selectedTable.name : orderSource,
-            serverName: attendantName,
-            items: itemsToPrint,
-            isAddition: currentRound > 1,
-            roundNumber: currentRound,
-            orderType: orderMode,
-          });
-        } catch (printErr: any) {
-          console.error("[QSR POS] KOT print failed:", printErr);
-          toast({
-            variant: "destructive",
-            title: "KOT Print Notice",
-            description: printErr?.message || "Could not print KOT receipt",
-          });
-        }
-      }
-
-      // Update table status if dine-in
-      if (orderMode === "dine_in" && selectedTable) {
-        await updateTableStatus(selectedTable.id, "occupied");
-      }
-
+      // Immediately refresh active views & reset cart — never block UI on Bluetooth/browser printer I/O
       toast({
         title: "Sent to Kitchen",
         description: "Order sent. Ready for payment when customer is done.",
       });
 
-      // Reset cart and clear selected table to prevent duplicate orders
+      const printTableName = selectedTable ? selectedTable.name : orderSource;
+      const printOrderMode = orderMode;
+      const printRound = currentRound;
+
       setOrderItems([]);
       setRecalledKitchenOrderId(null);
       setShowMobileCart(false); // Close cart sheet on mobile
@@ -1565,11 +1548,33 @@ export const QSRPosMain: React.FC = () => {
       setNcReason(""); // Clear NC reason
       refetchTables();
 
-      // Invalidate active orders query immediately
       queryClient.invalidateQueries({ queryKey: ["active-kitchen-orders"] });
       queryClient.invalidateQueries({ queryKey: ["qs-active-orders"] });
       queryClient.invalidateQueries({ queryKey: ["active-orders"] });
       queryClient.invalidateQueries({ queryKey: ["all-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["qsr-tables"] });
+
+      // Fire-and-forget thermal print (Bluetooth or USB/Browser auto-fallback)
+      const itemsToPrint = deltaItemsToPrint.length > 0 ? deltaItemsToPrint : orderItems;
+      if (itemsToPrint.length > 0) {
+        void thermalPrinterService
+          .printKOT({
+            tableName: printTableName,
+            serverName: attendantName,
+            items: itemsToPrint,
+            isAddition: printRound > 1,
+            roundNumber: printRound,
+            orderType: printOrderMode,
+          })
+          .catch((printErr: any) => {
+            console.error("[QSR POS] KOT print failed:", printErr);
+            toast({
+              variant: "destructive",
+              title: "KOT Print Notice",
+              description: printErr?.message || "Could not print KOT receipt",
+            });
+          });
+      }
     } catch (error) {
       console.error("Error sending to kitchen:", error);
       toast({
@@ -1726,7 +1731,7 @@ export const QSRPosMain: React.FC = () => {
             restaurant_id: restaurantId,
             source: `QSR-${orderSource}`,
             tableId: selectedTable?.id || localExisting?.tableId || null,
-            tableName: selectedTable?.name || localExisting?.tableName || null,
+            tableName: selectedTable?.name?.trim() || localExisting?.tableName || null,
             orderType: orderMode,
             status: "held",
             priority: localExisting?.priority || "normal",
@@ -1767,7 +1772,7 @@ export const QSRPosMain: React.FC = () => {
               restaurant_id: restaurantId,
               source: `QSR-${orderSource}`,
               tableId: selectedTable?.id || null,
-              tableName: selectedTable?.name || null,
+              tableName: selectedTable?.name?.trim() || null,
               orderType: orderMode,
               status: "held",
               priority: "normal",
@@ -1793,6 +1798,7 @@ export const QSRPosMain: React.FC = () => {
                   items: formattedItems,
                   total,
                   status: "held",
+                  payment_status: isNCMode ? "nc" : "pending",
                   source: "pos",
                   order_type:
                     orderMode === "nc"
@@ -1801,7 +1807,7 @@ export const QSRPosMain: React.FC = () => {
                   ...(orderMode === "dine_in" &&
                     selectedTable && {
                       table_id: selectedTable.id,
-                      entity_name: selectedTable.name,
+                      entity_name: selectedTable.name.trim(),
                     }),
                   nc_reason: orderMode === "nc" ? ncReason : null,
                   ...(isNCMode && {
@@ -1871,7 +1877,7 @@ export const QSRPosMain: React.FC = () => {
             status: "held",
             source: `QSR-${orderSource}`,
             ...(orderMode === "dine_in" &&
-              selectedTable && { table_number: selectedTable.name }),
+              selectedTable && { table_number: selectedTable.name.trim() }),
             ...(isNCMode && { nc_reason: ncReason }),
           })
           .eq("id", recalledKitchenOrderId);
@@ -1888,6 +1894,7 @@ export const QSRPosMain: React.FC = () => {
             ),
             total: total,
             status: "held",
+            payment_status: isNCMode ? "nc" : "pending",
             source: "pos",
             order_type:
               orderMode === "nc"
@@ -1926,7 +1933,7 @@ export const QSRPosMain: React.FC = () => {
             order_id: createdOrder?.id, // Link to orders record
             order_type: orderMode, // Save order type for recall
             ...(orderMode === "dine_in" &&
-              selectedTable && { table_number: selectedTable.name }),
+              selectedTable && { table_number: selectedTable.name.trim() }),
             ...(isNCMode && { nc_reason: ncReason }),
           });
 
@@ -2922,35 +2929,14 @@ export const QSRPosMain: React.FC = () => {
           };
 
           try {
-            if (!createdKitchenOrderId) {
-              const { data: kitchenOrder, error: kitchenError } = await supabase
-                .from("kitchen_orders")
-                .insert({
-                  restaurant_id: restaurantId,
-                  source: `QSR-${orderSource}`,
-                  status: "completed",
-                  items: kitchenItems,
-                  order_type: isNC ? "nc" : currentMode,
-                  ...(currentMode === "dine_in" &&
-                    currentTable && { table_number: currentTable.name }),
-                  nc_reason: isNC ? effectiveNcReason : null,
-                  customer_name: paymentCustomerName,
-                  server_name: attendantName,
-                  priority: "normal",
-                  bumped_at: new Date().toISOString(),
-                })
-                .select()
-                .maybeSingle();
-
-              if (kitchenError) throw kitchenError;
-              createdKitchenOrderId = kitchenOrder?.id || null;
-              saveOnlineProgress();
-            }
-
+            // Pre-generate UUIDs to skip kitchen_orders.update({ order_id }) round-trip.
+            // Insert parent order first (FK-safe), then run KOT + pos_transaction + room_food_order in parallel.
             if (!createdOrderId) {
-              const { data: createdOrder, error: orderError } = await supabase
+              const newOrderId = crypto.randomUUID();
+              const { error: orderError } = await supabase
                 .from("orders")
                 .insert({
+                  id: newOrderId,
                   restaurant_id: restaurantId,
                   customer_name: paymentCustomerName,
                   items: orderItemsFormatted,
@@ -2972,78 +2958,107 @@ export const QSRPosMain: React.FC = () => {
                   discount_percentage: discountPct,
                   ...(effectiveDiscountNotes && { discount_notes: effectiveDiscountNotes }),
                   attendant: attendantName,
-                })
-                .select()
-                .maybeSingle();
+                });
 
               if (orderError) throw orderError;
-              createdOrderId = createdOrder?.id || null;
-              saveOnlineProgress();
-
-              if (createdOrderId && createdKitchenOrderId) {
-                const { error: linkErr } = await supabase
-                  .from("kitchen_orders")
-                  .update({ order_id: createdOrderId })
-                  .eq("id", createdKitchenOrderId);
-                if (linkErr) throw linkErr;
-              }
-            }
-
-            if (!isNC && restaurantId && !createdTxnId) {
-              const { data: authData } = await supabase.auth.getUser();
-              const prePayTxnId = crypto.randomUUID();
-              const { error: txnErr } = await supabase.from("pos_transactions").insert({
-                id: prePayTxnId,
-                restaurant_id: restaurantId,
-                order_id: createdOrderId || null,
-                kitchen_order_id: createdKitchenOrderId || null,
-                amount: orderTotal,
-                payment_method: finalMethod,
-                status: finalPaymentStatus === "pending" ? "pending" : "completed",
-                customer_name: paymentCustomerName || null,
-                staff_id: authData?.user?.id || user?.id || null,
-                ...(splitPayments && { split_payments: splitPayments }),
-              });
-              if (txnErr) throw txnErr;
-              createdTxnId = prePayTxnId;
+              createdOrderId = newOrderId;
               saveOnlineProgress();
             }
 
-            if (finalMethod === "room" && paymentDetails?.roomId && createdOrderId && restaurantId) {
-              const { error: roomErr } = await supabase.from("room_food_orders").insert({
-                room_id: paymentDetails.roomId,
-                order_id: createdOrderId,
-                restaurant_id: restaurantId,
-                customer_name: paymentCustomerName || "Room Guest",
-                total: orderTotal,
-                status: "pending",
-              });
-              if (roomErr) throw roomErr;
+            const pendingKoId = createdKitchenOrderId || crypto.randomUUID();
+            const pendingTxnId = !isNC && restaurantId && !createdTxnId ? crypto.randomUUID() : null;
+
+            const koInsertPromise = !createdKitchenOrderId
+              ? supabase.from("kitchen_orders").insert({
+                  id: pendingKoId,
+                  order_id: createdOrderId,
+                  restaurant_id: restaurantId,
+                  source: `QSR-${orderSource}`,
+                  status: "completed",
+                  items: kitchenItems,
+                  order_type: isNC ? "nc" : currentMode,
+                  ...(currentMode === "dine_in" &&
+                    currentTable && { table_number: currentTable.name }),
+                  nc_reason: isNC ? effectiveNcReason : null,
+                  customer_name: paymentCustomerName,
+                  server_name: attendantName,
+                  priority: "normal",
+                  bumped_at: new Date().toISOString(),
+                })
+              : null;
+
+            const txnInsertPromise = pendingTxnId
+              ? supabase.from("pos_transactions").insert({
+                  id: pendingTxnId,
+                  restaurant_id: restaurantId,
+                  order_id: createdOrderId || null,
+                  kitchen_order_id: pendingKoId,
+                  amount: orderTotal,
+                  payment_method: finalMethod,
+                  status: finalPaymentStatus === "pending" ? "pending" : "completed",
+                  customer_name: paymentCustomerName || null,
+                  staff_id: user?.id || null,
+                  ...(splitPayments && { split_payments: splitPayments }),
+                })
+              : null;
+
+            const roomInsertPromise =
+              finalMethod === "room" && paymentDetails?.roomId && createdOrderId && restaurantId
+                ? supabase.from("room_food_orders").insert({
+                    room_id: paymentDetails.roomId,
+                    order_id: createdOrderId,
+                    restaurant_id: restaurantId,
+                    customer_name: paymentCustomerName || "Room Guest",
+                    total: orderTotal,
+                    status: "pending",
+                  })
+                : null;
+
+            const [koRes, txnRes, roomRes] = await Promise.all([
+              koInsertPromise,
+              txnInsertPromise,
+              roomInsertPromise,
+            ]);
+
+            if (koRes) {
+              if (koRes.error) throw koRes.error;
+              createdKitchenOrderId = pendingKoId;
+              saveOnlineProgress();
+            }
+            if (txnRes) {
+              if (txnRes.error) throw txnRes.error;
+              createdTxnId = pendingTxnId;
+              saveOnlineProgress();
+            }
+            if (roomRes && roomRes.error) {
+              throw roomRes.error;
             }
 
             pendingOnlinePrePayRef.current = null;
 
+            // Fire-and-forget inventory deduction edge function so Cash/Card checkout never waits 2–6s
             if (createdKitchenOrderId) {
-              try {
-                const { data: deductResult, error: deductError } =
-                  await supabase.functions.invoke("deduct-inventory-on-prep", {
-                    body: { order_id: createdKitchenOrderId },
-                  });
-
-                if (deductError) {
-                  console.error("Inventory deduction error:", deductError.message);
-                } else if (!deductResult?.success && !deductResult?.skipped && deductResult?.errors) {
-                  console.warn("Inventory deduction warnings:", deductResult.errors);
-                  toast({
-                    variant: "destructive",
-                    title: "Inventory Warning",
-                    description: deductResult.errors.join("\n"),
-                    duration: 6000,
-                  });
-                }
-              } catch (invErr) {
-                console.error("Inventory deduction failed (non-blocking):", invErr);
-              }
+              const deductKoId = createdKitchenOrderId;
+              void supabase.functions
+                .invoke("deduct-inventory-on-prep", {
+                  body: { order_id: deductKoId },
+                })
+                .then(({ data: deductResult, error: deductError }) => {
+                  if (deductError) {
+                    console.error("Inventory deduction error:", deductError.message);
+                  } else if (!deductResult?.success && !deductResult?.skipped && deductResult?.errors) {
+                    console.warn("Inventory deduction warnings:", deductResult.errors);
+                    toast({
+                      variant: "destructive",
+                      title: "Inventory Warning",
+                      description: deductResult.errors.join("\n"),
+                      duration: 6000,
+                    });
+                  }
+                })
+                .catch((invErr) => {
+                  console.error("Inventory deduction failed (non-blocking):", invErr);
+                });
             }
           } catch (prePayErr) {
             console.warn("[QSR] Pre-pay parent finalization deferred offline:", prePayErr);
@@ -3162,6 +3177,34 @@ export const QSRPosMain: React.FC = () => {
         user?.email ||
         "Staff";
 
+      const releaseTableIfIdle = async () => {
+        const orderSrc = String((order as any).source || "").replace(/^(qsr|pos)-/i, "").trim();
+        const orderTableNum = String((order as any).tableNumber || (order as any).table_number || "").trim();
+        const orderCust = String((order as any).customerName || "").trim();
+        const matchedTable = tables.find(
+          (t) =>
+            (orderTableNum && isAutoTableLabel(orderTableNum, t.name)) ||
+            (orderSrc && isAutoTableLabel(orderSrc, t.name)) ||
+            (orderCust && isAutoTableLabel(orderCust, t.name)),
+        );
+        if (!matchedTable) return;
+        const hasOtherActive = activeOrders.some((ao) => {
+          if (ao.id === order.id) return false;
+          const aoSrc = String(ao.source || "").replace(/^(qsr|pos)-/i, "").trim();
+          const aoNum = String((ao as any).tableNumber || (ao as any).table_number || "").trim();
+          return (
+            (aoNum && isAutoTableLabel(aoNum, matchedTable.name)) ||
+            (aoSrc && isAutoTableLabel(aoSrc, matchedTable.name))
+          );
+        });
+        if (!hasOtherActive) {
+          await updateTableStatus(matchedTable.id, "available").catch(() => {});
+          if (selectedTable?.id === matchedTable.id) {
+            setSelectedTable(null);
+          }
+        }
+      };
+
       try {
         const offline = isOfflineNow();
         const localExisting = await getLocalOrder(order.id).catch(() => undefined);
@@ -3229,6 +3272,8 @@ export const QSRPosMain: React.FC = () => {
               );
             }
           }
+
+          await releaseTableIfIdle();
 
           if (type === "active") {
             queryClient.invalidateQueries({
@@ -3303,6 +3348,8 @@ export const QSRPosMain: React.FC = () => {
           });
         }
 
+        await releaseTableIfIdle();
+
         // Invalidate queries to refresh data
         if (type === "active") {
           queryClient.invalidateQueries({
@@ -3336,7 +3383,18 @@ export const QSRPosMain: React.FC = () => {
         throw error;
       }
     },
-    [orderToDelete, restaurantId, user, isOfflineNow, queryClient, toast],
+    [
+      orderToDelete,
+      restaurantId,
+      user,
+      isOfflineNow,
+      tables,
+      activeOrders,
+      updateTableStatus,
+      selectedTable,
+      queryClient,
+      toast,
+    ],
   );
 
   // Determine what to show in main area

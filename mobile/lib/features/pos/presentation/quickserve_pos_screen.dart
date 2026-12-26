@@ -13,11 +13,13 @@ import '../../../core/offline/offline_sync_manager.dart';
 import '../../../core/responsive/responsive_layout.dart';
 import '../../../core/services/table_shift_service.dart';
 import '../bloc/cart_bloc.dart';
+import '../data/pos_catalog_repository.dart';
 import '../models/pos_models.dart';
 import 'cart_drawer.dart';
 import 'payment_dialog.dart';
 import 'widgets/modifier_dialog.dart';
 import 'widgets/held_orders_sheet.dart';
+import 'widgets/size_variant_picker_sheet.dart';
 
 enum OrderMode { dineIn, takeaway, delivery, nc }
 
@@ -266,41 +268,8 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
     final rid = AccessController().restaurantId;
 
     if (rid != null && rid.isNotEmpty) {
-      List<Map<String, dynamic>> rows = [];
-      if (ConnectivityService().isOnline.value) {
-        try {
-          final res = await SupabaseConfig.client
-              .from('menu_items')
-              .select()
-              .eq('restaurant_id', rid)
-              .order('name');
-          rows = List<Map<String, dynamic>>.from(res);
-          await OfflineSyncManager().saveSnapshot('menu_items', rid, rows);
-          ConnectivityService().reportNetworkSuccess();
-        } catch (e) {
-          debugPrint('[QuickServePosScreen] Menu DB query note: $e');
-          ConnectivityService().reportNetworkFailure();
-        }
-      }
-      if (rows.isEmpty) {
-        rows = await OfflineSyncManager().loadSnapshot('menu_items', rid);
-      }
-
-      if (rows.isNotEmpty && mounted) {
-        final items = rows.map((row) {
-          return MenuItem(
-            id: row['id']?.toString() ?? '',
-            name: row['name']?.toString() ?? '',
-            category: row['category']?.toString() ?? 'General',
-            price: (row['price'] is num)
-                ? (row['price'] as num).toDouble()
-                : double.tryParse(row['price']?.toString() ?? '0') ?? 0.0,
-            description: row['description']?.toString(),
-            isVeg: row['is_veg'] == true,
-            isAvailable: row['is_available'] != false,
-          );
-        }).toList();
-
+      final items = await PosCatalogRepository.loadCatalog(rid);
+      if (items.isNotEmpty && mounted) {
         setState(() {
           _catalog = items;
           _isLoadingCatalog = false;
@@ -350,6 +319,20 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
       return;
     }
 
+    if (item.hasVariants) {
+      SizeVariantPickerSheet.show(
+        context,
+        item: item,
+        currencyFormatter: currencyFormatter,
+        onSelected: (resolvedItem) => _addResolvedItem(context, resolvedItem),
+      );
+      return;
+    }
+
+    _addResolvedItem(context, item);
+  }
+
+  void _addResolvedItem(BuildContext context, MenuItem item) {
     final bloc = context.read<CartBloc>();
 
     if (item.modifiers.isNotEmpty) {
@@ -1596,7 +1579,7 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
                     maxCrossAxisExtent: 195,
                     crossAxisSpacing: 10,
                     mainAxisSpacing: 10,
-                    childAspectRatio: 0.95,
+                    childAspectRatio: 0.86,
                   ),
                   itemBuilder: (context, index) {
                     return _buildMenuItemTile(_filteredItems[index]);
@@ -1611,16 +1594,16 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
     return BlocBuilder<CartBloc, CartState>(
       buildWhen: (prev, curr) {
         final prevQty = prev.items
-            .where((i) => i.menuItemId == item.id)
+            .where((i) => item.matchesCartMenuItemId(i.menuItemId))
             .fold<int>(0, (s, i) => s + i.quantity);
         final currQty = curr.items
-            .where((i) => i.menuItemId == item.id)
+            .where((i) => item.matchesCartMenuItemId(i.menuItemId))
             .fold<int>(0, (s, i) => s + i.quantity);
         return prevQty != currQty;
       },
       builder: (context, cartState) {
         final inCartQty = cartState.items
-            .where((i) => i.menuItemId == item.id)
+            .where((i) => item.matchesCartMenuItemId(i.menuItemId))
             .fold<int>(0, (sum, i) => sum + i.quantity);
 
         return GestureDetector(
@@ -1643,7 +1626,7 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
                 ),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 10,
-                  vertical: 12,
+                  vertical: 10,
                 ),
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
@@ -1652,14 +1635,14 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
                     Center(
                       child: Text(
                         item.isVeg ? '🥦' : '🍗',
-                        style: const TextStyle(fontSize: 32),
+                        style: const TextStyle(fontSize: 30),
                       ),
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 5),
                     Text(
                       item.name,
                       style: GoogleFonts.poppins(
-                        fontSize: 14,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w700,
                         color: context.textColor,
                       ),
@@ -1667,17 +1650,43 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 3),
                     Text(
                       currencyFormatter.format(item.price),
                       style: GoogleFonts.poppins(
-                        fontSize: 15,
+                        fontSize: 14.5,
                         fontWeight: FontWeight.w800,
                         color: context.isDark
                             ? const Color(0xFF93C5FD)
                             : const Color(0xFF1E3A8A),
                       ),
                     ),
+                    if (item.hasVariants) ...[
+                      const SizedBox(height: 4),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF6366F1).withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: const Color(0xFF6366F1).withValues(alpha: 0.28),
+                          ),
+                        ),
+                        child: Text(
+                          '${item.variants.length} Sizes',
+                          style: GoogleFonts.inter(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: context.isDark
+                                ? const Color(0xFFA5B4FC)
+                                : const Color(0xFF4F46E5),
+                          ),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 4),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.center,

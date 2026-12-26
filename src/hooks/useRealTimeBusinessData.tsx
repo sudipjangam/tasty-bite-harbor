@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { format, subDays, startOfDay, endOfDay } from "date-fns";
-import { useRealtimeSubscription } from "./useRealtimeSubscription";
 import { useRestaurantId } from "./useRestaurantId";
 
 export interface PeakHourData {
@@ -26,15 +25,6 @@ export interface RealTimeBusinessMetrics {
 
 export const useRealTimeBusinessData = () => {
   const { restaurantId, isLoading: isRestaurantLoading } = useRestaurantId();
-
-  // Setup real-time subscription for orders table (scoped to restaurant)
-  useRealtimeSubscription({
-    table: "orders",
-    queryKey: ["realtime-business-data", restaurantId],
-    schema: "public",
-    filter: restaurantId ? { column: "restaurant_id", value: restaurantId } : null,
-    enabled: !!restaurantId,
-  });
 
   return useQuery({
     queryKey: ["realtime-business-data", restaurantId],
@@ -202,8 +192,9 @@ export const useRealTimeBusinessData = () => {
       return metrics;
     },
     enabled: !!restaurantId && !isRestaurantLoading,
-    staleTime: 120000,
-    refetchInterval: 300000, // Refetch every 5 minutes (Realtime handles updates)
+    staleTime: 5 * 60 * 1000,
+    refetchInterval: 5 * 60 * 1000,
     refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
   });
 };

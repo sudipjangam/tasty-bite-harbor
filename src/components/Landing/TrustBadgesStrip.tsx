@@ -13,8 +13,8 @@ const badges = [
   { icon: Wallet, label: "UPI / Razorpay Ready", desc: "Accept all payment modes" },
   { icon: MapPin, label: "Made in India", desc: "On-site support in your city" },
   { icon: Lock, label: "DPDP-Ready", desc: "Data privacy act compliant" },
-  { icon: RotateCcw, label: "14-Day Free Trial", desc: "Full refund, no questions" },
-  { icon: Star, label: "Trusted by 100+ Restaurants", desc: "Live since 2025" },
+  { icon: RotateCcw, label: "30-Day Free Trial", desc: "Full refund, no questions" },
+  { icon: Star, label: "Trusted by 500+ Restaurants", desc: "Serving India since 2023" },
 ];
 
 export const TrustBadgesStrip: React.FC = () => {

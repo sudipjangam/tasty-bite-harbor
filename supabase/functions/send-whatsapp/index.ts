@@ -1,22 +1,27 @@
 
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.29.0";
-import { 
-  checkRateLimit, 
-  createRateLimitResponse, 
+import {
+  checkRateLimit,
+  createRateLimitResponse,
   RATE_LIMITS,
-  getRequestIdentifier 
+  getRequestIdentifier,
 } from "../_shared/rate-limit.ts";
+import {
+  formatWhatsAppPhone,
+  resolveMetaCredentials,
+  sendMetaWhatsAppMessage,
+} from "../_shared/whatsapp-meta.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
-// Create a Supabase client with the Admin key
 const supabaseUrl = Deno.env.get("SUPABASE_URL") || "";
+const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY") || "";
-const supabase = createClient(supabaseUrl, supabaseAnonKey);
+const supabase = createClient(supabaseUrl, supabaseServiceKey || supabaseAnonKey);
 
 interface SendWhatsAppRequest {
   phone: string;
@@ -99,28 +104,31 @@ serve(async (req) => {
     console.log(`Message content: ${message}`);
     console.log(`Additional parameters: billingId=${billingId}, promotionId=${promotionId}, recipientId=${recipientId}, recipientType=${recipientType}, restaurantId=${restaurantId}`);
     
-    // Format phone number for WhatsApp (ensure it has country code)
-    let formattedPhone = phone.replace(/\s+/g, '');
-    if (!formattedPhone.startsWith('+')) {
-      // Assume Indian number if no country code
-      formattedPhone = '+91' + formattedPhone;
-    }
-    
-    console.log(`Formatted phone for WhatsApp: ${formattedPhone}`);
-    
+    const formattedPhone = formatWhatsAppPhone(phone);
+
     let sendStatus = 'sent';
-    let errorDetails = null;
-    let twilioResponse = null;
-    
-    try {
-      // Send actual WhatsApp message via Twilio
-      twilioResponse = await sendWhatsAppViaTwilio(formattedPhone, message);
-      console.log("Twilio response:", twilioResponse);
-      sendStatus = 'sent';
-    } catch (twilioError) {
-      console.error("Twilio error:", twilioError);
-      errorDetails = twilioError instanceof Error ? twilioError.message : 'Unknown error';
+    let errorDetails: string | null = null;
+    let metaResponse: Record<string, unknown> | null = null;
+
+    const creds = await resolveMetaCredentials(supabase, restaurantId);
+    if (!creds.phoneNumberId || !creds.accessToken) {
       sendStatus = 'error';
+      errorDetails = 'Meta Cloud API credentials not configured (WHATSAPP_PHONE_NUMBER_ID / WHATSAPP_ACCESS_TOKEN)';
+    } else {
+      const result = await sendMetaWhatsAppMessage({
+        phoneNumberId: creds.phoneNumberId,
+        accessToken: creds.accessToken,
+        to: formattedPhone,
+        messageType: 'text',
+        message,
+      });
+      if (result.success) {
+        sendStatus = 'sent';
+        metaResponse = { messageId: result.messageId, provider: 'meta_cloud' };
+      } else {
+        sendStatus = 'error';
+        errorDetails = result.error || 'Meta WhatsApp send failed';
+      }
     }
     
     // Update database records based on what type of message was sent
@@ -194,12 +202,12 @@ serve(async (req) => {
     
     // Return success response
     return new Response(
-      JSON.stringify({ 
-        success: sendStatus === 'sent', 
-        phone: formattedPhone, 
+      JSON.stringify({
+        success: sendStatus === 'sent',
+        phone: formattedPhone,
         status: sendStatus,
         error: errorDetails,
-        twilioResponse: twilioResponse
+        metaResponse,
       }),
       {
         status: sendStatus === 'sent' ? 200 : 500,

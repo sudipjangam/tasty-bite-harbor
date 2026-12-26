@@ -282,7 +282,7 @@ async function executeFallbackClientTableShift(
       supabase
         .from("orders")
         .select(
-          "id, table_id, entity_name, customer_name, delivery_notes, items, kitchen_items, total, original_subtotal, discount_amount, status, reservation_id, created_at",
+          "id, table_id, entity_name, customer_name, delivery_notes, items, kitchen_items, total, original_subtotal, discount_amount, status, payment_status, reservation_id, created_at",
         )
         .eq("restaurant_id", restaurantId)
         .in("status", ACTIVE_ORDER_STATUSES),
@@ -298,8 +298,46 @@ async function executeFallbackClientTableShift(
   if (ordersErr) throwIfPostgrestError(ordersErr, "loading active orders");
   if (koErr) throwIfPostgrestError(koErr, "loading active kitchen orders");
 
-  const allOrders = activeOrdersRaw || [];
-  const allKitchen = activeKitchenRaw || [];
+  const allOrders = (activeOrdersRaw || []).filter(
+    (o) =>
+      !(
+        String(o.status || "").toLowerCase() === "pending" &&
+        ["paid", "completed", "refunded"].includes(
+          String((o as any).payment_status || "").toLowerCase(),
+        )
+      ),
+  );
+  const rawKitchen = activeKitchenRaw || [];
+
+  // Exclude kitchen_orders whose parent order is already paid/completed/cancelled
+  const activeOrderIds = new Set(allOrders.map((o) => o.id));
+  const missingOrderIds = Array.from(
+    new Set(
+      rawKitchen
+        .map((ko) => ko.order_id)
+        .filter((oid): oid is string => Boolean(oid) && !activeOrderIds.has(oid)),
+    ),
+  );
+  const closedLinkedOrderIds = new Set<string>();
+  if (missingOrderIds.length > 0) {
+    const { data: linkedRows } = await supabase
+      .from("orders")
+      .select("id, status, payment_status")
+      .in("id", missingOrderIds);
+    for (const lr of linkedRows || []) {
+      const st = String(lr.status || "").toLowerCase();
+      const pst = String((lr as any).payment_status || "").toLowerCase();
+      if (
+        ["completed", "cancelled", "nc"].includes(st) ||
+        (st === "pending" && ["paid", "completed", "refunded"].includes(pst))
+      ) {
+        closedLinkedOrderIds.add(lr.id);
+      }
+    }
+  }
+  const allKitchen = rawKitchen.filter(
+    (ko) => !ko.order_id || !closedLinkedOrderIds.has(ko.order_id),
+  );
 
   const fromOrderIdSet = new Set(
     allOrders
@@ -331,10 +369,7 @@ async function executeFallbackClientTableShift(
     matchesOrderToTable(o, toTableId, toRow.name, toOrderIdSet),
   );
 
-  const destTableBusy =
-    toKitchen.length > 0 ||
-    toOrders.length > 0 ||
-    OCCUPIED_TABLE_STATUSES.has((toRow.status || "available").toLowerCase());
+  const destTableBusy = toKitchen.length > 0 || toOrders.length > 0;
 
   if (mode === "shift" && destTableBusy) {
     throw new Error(`${formatTableLabel(toRow.name)} is already occupied.`);

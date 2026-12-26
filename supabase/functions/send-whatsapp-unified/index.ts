@@ -57,7 +57,7 @@ Deno.serve(async (req: Request) => {
     const supabase = createClient(supabaseUrl, supabaseKey);
 
     // Read global platform config from platform_config table (key = 'whatsapp')
-    let provider = "msg91";
+    let provider = "meta_cloud";
     let metaConfig: any = {};
 
     const { data: platformConfig } = await supabase
@@ -68,7 +68,7 @@ Deno.serve(async (req: Request) => {
 
     if (platformConfig?.value) {
       const cfg = platformConfig.value as any;
-      provider = cfg.provider || "msg91";
+      provider = cfg.provider || "meta_cloud";
       metaConfig = cfg.meta_config || {};
     }
 
@@ -176,7 +176,7 @@ Deno.serve(async (req: Request) => {
     console.log(`[unified] provider=${provider}, template=${usedTemplateName}, lang=${templateLanguage}, phone=${phoneNumber}, hasToken=${!!metaConfig.access_token}, phoneId=${metaConfig.phone_number_id}, cost=${messageCost}`);
 
     // --- META CLOUD API PATH ---
-    if (provider === "meta_cloud") {
+    if (provider === "meta_cloud" || provider === "meta") {
       let phoneNumberId = metaConfig.phone_number_id || Deno.env.get("WHATSAPP_PHONE_NUMBER_ID");
       const accessToken = metaConfig.access_token || Deno.env.get("WHATSAPP_ACCESS_TOKEN");
 
@@ -453,191 +453,20 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // --- MSG91 PATH (default) ---
-    const msg91AuthKey = Deno.env.get("MSG91_AUTH_KEY");
-    const msg91IntegratedNumber = Deno.env.get("MSG91_INTEGRATED_NUMBER") || "917834811114";
-
-    if (!msg91AuthKey) {
-      return new Response(
-        JSON.stringify({ success: false, error: "MSG91_AUTH_KEY not set" }),
-        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    const usedTemplate = templateName || "invoice_with_review";
-    const vars = variables || {};
-    const components: Record<string, any> = {};
-
-    // Positional numbered params:
-    // {{1}}=customer_name, {{2}}=restaurant_name, {{3}}=amount,
-    // {{4}}=order_date, {{5}}=google_review_url
-    const positionalEntries = Object.keys(vars).length > 0
-      ? Object.values(vars)
-      : [
-          customerName || "Customer",
-          restaurantName || "Restaurant",
-          amount || "0",
-          billDate || new Date().toLocaleDateString("en-IN"),
-          googleReviewUrl || "-",
-        ];
-
-    positionalEntries.forEach((val: any, idx: number) => {
-      components[`body_${idx + 1}`] = {
-        type: "text",
-        value: String(val || "-"),
-      };
-    });
-
-    // 2 URL buttons: View Bill (button_1) + Instagram (button_2)
-    // Google Review is {{5}} in body — tappable link
-    if (buttons && buttons.length > 0) {
-      // Take only first 2 buttons (Meta limit)
-      buttons.slice(0, 2).forEach((btn: any, idx: number) => {
-        components[`button_${idx + 1}`] = {
-          subtype: btn.type || "url",
-          type: "text",
-          value: btn.value || "",
-        };
-      });
-    } else if (billUrl) {
-      components.button_1 = {
-        subtype: "url",
-        type: "text",
-        value: billUrl,
-      };
-    }
-
-    // Clean phone number
-    let cleanPhone = phoneNumber.replace(/[\+\-\s]/g, "");
-    if (cleanPhone.length === 10) {
-      cleanPhone = "91" + cleanPhone;
-    }
-
-    const msg91Payload = {
-      integrated_number: msg91IntegratedNumber,
-      content_type: "template",
-      payload: {
-        messaging_product: "whatsapp",
-        type: "template",
-        template: {
-          name: usedTemplateName,
-          language: {
-            code: templateLanguage,
-            policy: "deterministic",
-          },
-          namespace: "7991fb14_798f_46ac_86b2_b0c79f284695",
-          to_and_components: [
-            {
-              to: [cleanPhone],
-              components,
-            },
-          ],
-        },
-      },
-    };
-
-    const msg91Res = await fetch(
-      "https://api.msg91.com/api/v5/whatsapp/whatsapp-outbound-message/bulk/",
-      {
-        method: "POST",
-        headers: {
-          authkey: msg91AuthKey,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(msg91Payload),
-      }
-    );
-
-    const msg91Data = await msg91Res.json();
-
-    if (!msg91Res.ok || msg91Data?.message === "error") {
-      console.error("[msg91] Error with template", usedTemplate, ":", JSON.stringify(msg91Data));
-
-      // If the new template is pending approval, fall back to the old working template
-      const FALLBACK_TEMPLATE = "invoice_with_contact";
-      if (usedTemplate !== FALLBACK_TEMPLATE) {
-        console.log(`[msg91] Retrying with fallback template: ${FALLBACK_TEMPLATE}`);
-        const fallbackPayload = {
-          ...msg91Payload,
-          payload: {
-            ...msg91Payload.payload,
-            template: {
-              ...msg91Payload.payload.template,
-              name: FALLBACK_TEMPLATE,
-              // Fallback uses 5 body params + 1 button (invoice_with_contact format)
-              to_and_components: [
-                {
-                  to: [cleanPhone],
-                  components: {
-                    body_1: { type: "text", value: String(positionalEntries[0] || "Customer") },
-                    body_2: { type: "text", value: String(positionalEntries[1] || "Restaurant") },
-                    body_3: { type: "text", value: String(positionalEntries[2] || "-") },
-                    body_4: { type: "text", value: String(positionalEntries[3] || "-") },
-                    body_5: { type: "text", value: String(positionalEntries[4] || "-") },
-                    ...(components.button_1 ? { button_1: components.button_1 } : {}),
-                  },
-                },
-              ],
-            },
-          },
-        };
-
-        const fallbackRes = await fetch(
-          "https://api.msg91.com/api/v5/whatsapp/whatsapp-outbound-message/bulk/",
-          {
-            method: "POST",
-            headers: { authkey: msg91AuthKey, "Content-Type": "application/json" },
-            body: JSON.stringify(fallbackPayload),
-          }
-        );
-        const fallbackData = await fallbackRes.json();
-        console.log("[msg91] Fallback result:", JSON.stringify(fallbackData));
-
-        if (fallbackRes.ok && fallbackData?.message !== "error") {
-          await logWhatsAppSend(
-            FALLBACK_TEMPLATE,
-            "sent",
-            "msg91",
-            fallbackData?.request_id,
-            undefined,
-            true
-          );
-          return new Response(
-            JSON.stringify({ success: true, provider: "msg91", data: fallbackData, usedFallback: true }),
-            { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-          );
-        }
-      }
-
-      // Log failure (no wallet deduction for failed sends)
-      await logWhatsAppSend(
-        usedTemplateName,
-        "failed",
-        "msg91",
-        undefined,
-        msg91Data?.msg || msg91Data?.message || "MSG91 API error",
-        false
-      );
-
-      return new Response(
-        JSON.stringify({ success: false, error: msg91Data?.msg || msg91Data?.message || "MSG91 API error", details: msg91Data }),
-        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    // Master Logger: atomic deduction + log for MSG91 success
     await logWhatsAppSend(
       usedTemplateName,
-      "sent",
-      "msg91",
-      msg91Data?.request_id,
+      "failed",
+      provider,
       undefined,
-      true
+      `Unsupported WhatsApp provider "${provider}". Only meta_cloud is active (MSG91 removed).`,
+      false
     );
-
     return new Response(
-      JSON.stringify({ success: true, provider: "msg91", data: msg91Data }),
-      { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      JSON.stringify({
+        success: false,
+        error: `Unsupported WhatsApp provider "${provider}". Configure meta_cloud.`,
+      }),
+      { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   } catch (error) {
     console.error("[unified] Error:", error);

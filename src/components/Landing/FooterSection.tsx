@@ -1,22 +1,26 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   Mail,
   Phone,
   MapPin,
-  Facebook,
-  Twitter,
-  Instagram,
-  Linkedin,
-  Youtube,
+  MessageCircle,
+  Play,
+  CheckCircle2,
   ArrowRight,
 } from "lucide-react";
-import { useNavigate, Link } from "react-router-dom";
+import { Link } from "react-router-dom";
+
+interface FooterLinkItem {
+  name: string;
+  href: string;
+}
 
 export const FooterSection: React.FC = () => {
-  const navigate = useNavigate();
   const currentYear = new Date().getFullYear();
+  const [newsletterEmail, setNewsletterEmail] = useState("");
+  const [subscribed, setSubscribed] = useState(false);
 
-  const productLinks = [
+  const productLinks: FooterLinkItem[] = [
     { name: "POS System", href: "#features" },
     { name: "Inventory Management", href: "#features" },
     { name: "Staff Management", href: "#features" },
@@ -25,29 +29,21 @@ export const FooterSection: React.FC = () => {
     { name: "Revenue Management", href: "#features" },
   ];
 
-  const supportLinks = [
-    { name: "Help Center", href: "#" },
-    { name: "Documentation", href: "#" },
-    { name: "Video Tutorials", href: "#" },
-    { name: "API Reference", href: "#" },
-    { name: "System Status", href: "#" },
-    { name: "Contact Support", href: "#" },
+  const supportLinks: FooterLinkItem[] = [
+    { name: "How It Works", href: "#how-it-works" },
+    { name: "Live Demo", href: "/live-experience" },
+    { name: "FAQs & Help", href: "#faq" },
+    { name: "Compare Plans", href: "#compare" },
+    { name: "WhatsApp Support", href: "https://wa.me/918806957143" },
+    { name: "Contact Support", href: "mailto:inquiry@swadeshisolutions.co.in" },
   ];
 
-  const companyLinks = [
-    { name: "About Us", href: "#" },
-    { name: "Careers", href: "#" },
-    { name: "Blog", href: "#" },
-    { name: "Partners", href: "#" },
-    { name: "Press Kit", href: "#" },
-  ];
-
-  const socialLinks = [
-    { icon: <Facebook className="w-5 h-5" />, href: "#", label: "Facebook" },
-    { icon: <Twitter className="w-5 h-5" />, href: "#", label: "Twitter" },
-    { icon: <Instagram className="w-5 h-5" />, href: "#", label: "Instagram" },
-    { icon: <Linkedin className="w-5 h-5" />, href: "#", label: "LinkedIn" },
-    { icon: <Youtube className="w-5 h-5" />, href: "#", label: "YouTube" },
+  const companyLinks: FooterLinkItem[] = [
+    { name: "About Us", href: "#about" },
+    { name: "Features", href: "#features" },
+    { name: "Pricing", href: "#pricing" },
+    { name: "Compare Competitors", href: "#compare" },
+    { name: "Interactive Demo", href: "/live-experience" },
   ];
 
   const scrollToSection = (href: string) => {
@@ -57,6 +53,50 @@ export const FooterSection: React.FC = () => {
         element.scrollIntoView({ behavior: "smooth" });
       }
     }
+  };
+
+  const renderFooterLink = (link: FooterLinkItem) => {
+    const baseClass =
+      "text-gray-400 hover:text-[#FF6B6B] transition-colors text-left";
+
+    if (link.href.startsWith("#")) {
+      return (
+        <button
+          type="button"
+          onClick={() => scrollToSection(link.href)}
+          className={baseClass}
+        >
+          {link.name}
+        </button>
+      );
+    }
+
+    if (link.href.startsWith("/")) {
+      return (
+        <Link to={link.href} className={baseClass}>
+          {link.name}
+        </Link>
+      );
+    }
+
+    const isExternalHttp = link.href.startsWith("http");
+    return (
+      <a
+        href={link.href}
+        target={isExternalHttp ? "_blank" : undefined}
+        rel={isExternalHttp ? "noopener noreferrer" : undefined}
+        className={baseClass}
+      >
+        {link.name}
+      </a>
+    );
+  };
+
+  const handleNewsletterSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newsletterEmail.trim()) return;
+    setSubscribed(true);
+    setNewsletterEmail("");
   };
 
   return (
@@ -121,18 +161,34 @@ export const FooterSection: React.FC = () => {
               </div>
             </div>
 
-            {/* Social Links */}
-            <div className="flex gap-3">
-              {socialLinks.map((social, index) => (
-                <a
-                  key={index}
-                  href={social.href}
-                  aria-label={social.label}
-                  className="w-10 h-10 rounded-xl bg-white/10 hover:bg-[#FF6B6B] flex items-center justify-center transition-all duration-300 hover:scale-110"
-                >
-                  {social.icon}
-                </a>
-              ))}
+            {/* Quick Contact & Demo Actions */}
+            <div className="flex flex-wrap gap-2.5">
+              <a
+                href="https://wa.me/918806957143"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Chat on WhatsApp"
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-[#25D366] text-xs font-medium text-white transition-all duration-300"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>WhatsApp</span>
+              </a>
+              <a
+                href="mailto:inquiry@swadeshisolutions.co.in"
+                aria-label="Send email to Swadeshi Solutions"
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-[#FF6B6B] text-xs font-medium text-white transition-all duration-300"
+              >
+                <Mail className="w-4 h-4" />
+                <span>Email</span>
+              </a>
+              <Link
+                to="/live-experience"
+                aria-label="Try Live Demo"
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-[#FF6B6B] text-xs font-medium text-white transition-all duration-300"
+              >
+                <Play className="w-4 h-4" />
+                <span>Live Demo</span>
+              </Link>
             </div>
           </div>
 
@@ -141,14 +197,7 @@ export const FooterSection: React.FC = () => {
             <h3 className="text-lg font-semibold mb-6 text-white">Products</h3>
             <ul className="space-y-3">
               {productLinks.map((link, index) => (
-                <li key={index}>
-                  <button
-                    onClick={() => scrollToSection(link.href)}
-                    className="text-gray-400 hover:text-[#FF6B6B] transition-colors text-left"
-                  >
-                    {link.name}
-                  </button>
-                </li>
+                <li key={index}>{renderFooterLink(link)}</li>
               ))}
             </ul>
           </div>
@@ -158,14 +207,7 @@ export const FooterSection: React.FC = () => {
             <h3 className="text-lg font-semibold mb-6 text-white">Support</h3>
             <ul className="space-y-3">
               {supportLinks.map((link, index) => (
-                <li key={index}>
-                  <a
-                    href={link.href}
-                    className="text-gray-400 hover:text-[#FF6B6B] transition-colors"
-                  >
-                    {link.name}
-                  </a>
-                </li>
+                <li key={index}>{renderFooterLink(link)}</li>
               ))}
             </ul>
           </div>
@@ -175,30 +217,38 @@ export const FooterSection: React.FC = () => {
             <h3 className="text-lg font-semibold mb-6 text-white">Company</h3>
             <ul className="space-y-3">
               {companyLinks.map((link, index) => (
-                <li key={index}>
-                  <a
-                    href={link.href}
-                    className="text-gray-400 hover:text-[#FF6B6B] transition-colors"
-                  >
-                    {link.name}
-                  </a>
-                </li>
+                <li key={index}>{renderFooterLink(link)}</li>
               ))}
             </ul>
 
             {/* Newsletter signup */}
             <div className="mt-8">
               <h4 className="font-semibold mb-3 text-white">Stay Updated</h4>
-              <div className="flex gap-2">
-                <input
-                  type="email"
-                  placeholder="Your email"
-                  className="flex-1 px-4 py-2 rounded-xl bg-white/10 border border-white/20 text-white placeholder-gray-500 focus:outline-none focus:border-[#FF6B6B] transition-colors text-sm"
-                />
-                <button className="px-4 py-2 bg-[#FF6B6B] hover:bg-[#e85555] rounded-xl transition-colors">
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </div>
+              {subscribed ? (
+                <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-xs">
+                  <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
+                  <span>Subscribed! We&apos;ll send product updates to your inbox.</span>
+                </div>
+              ) : (
+                <form onSubmit={handleNewsletterSubmit} className="flex gap-2">
+                  <input
+                    type="email"
+                    required
+                    value={newsletterEmail}
+                    onChange={(e) => setNewsletterEmail(e.target.value)}
+                    placeholder="Your email"
+                    aria-label="Email address for updates"
+                    className="flex-1 min-w-0 px-4 py-2 rounded-xl bg-white/10 border border-white/20 text-white placeholder-gray-500 focus:outline-none focus:border-[#FF6B6B] transition-colors text-sm"
+                  />
+                  <button
+                    type="submit"
+                    aria-label="Subscribe for updates"
+                    className="px-4 py-2 bg-[#FF6B6B] hover:bg-[#e85555] rounded-xl transition-colors"
+                  >
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </form>
+              )}
             </div>
           </div>
         </div>

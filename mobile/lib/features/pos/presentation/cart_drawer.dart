@@ -10,6 +10,7 @@ import '../../../core/network/supabase_config.dart';
 import '../../../core/offline/connectivity_service.dart';
 import '../../../core/offline/offline_sync_manager.dart';
 import '../../../core/offline/order_payload_helper.dart';
+import '../../../core/services/whatsapp_service.dart';
 import '../bloc/cart_bloc.dart';
 import '../models/pos_models.dart';
 import 'payment_dialog.dart';
@@ -930,6 +931,17 @@ class CartDrawer extends StatelessWidget {
                                 'orders',
                                 rid,
                                 {...orderPayload, '_offline': true},
+                              );
+                            }
+                            final mobile =
+                                details['customerMobile']?.toString().trim() ?? '';
+                            if (!isNc && mobile.isNotEmpty) {
+                              WhatsAppBillService.sendOrderBill(
+                                phone: mobile,
+                                total: state.grandTotal,
+                                customerName:
+                                    orderPayload['customer_name']?.toString(),
+                                orderId: orderId,
                               );
                             }
                           }

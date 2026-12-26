@@ -16,7 +16,7 @@ export const CTASection: React.FC = () => {
           setIsVisible(true);
         }
       },
-      { threshold: 0.2 },
+      { threshold: 0.05, rootMargin: "80px 0px" },
     );
 
     if (sectionRef.current) {

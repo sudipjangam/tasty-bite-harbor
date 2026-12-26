@@ -252,7 +252,6 @@ export type SandboxTab =
   | "kitchen"
   | "kitchen-tv"
   | "aggregators"
-  | "digital-twin"
   | "recipes"
   | "menu"
   | "tables"

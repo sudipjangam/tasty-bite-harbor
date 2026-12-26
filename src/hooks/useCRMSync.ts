@@ -73,7 +73,10 @@ export const useCRMSync = () => {
         "guest",
         "customer",
       ];
-      if (genericNames.includes(trimmedName.toLowerCase())) {
+      if (
+        genericNames.includes(trimmedName.toLowerCase()) ||
+        (!trimmedPhone && /^(table\s+|t[-_\s]?\d+|qsr[-_\s]|room\s+|bar\s+table)/i.test(trimmedName))
+      ) {
         return null;
       }
 

@@ -1846,108 +1846,122 @@ const PaymentDialog = ({
             settlement.loyaltyDone = true;
           }
 
-          // 2. Update kitchen order and orders in DB if orderId exists
+          // 2. Update kitchen order, orders, and pos_transaction in parallel if orderId exists
           let resolvedOrderId: string | null = linkedOrderId ?? null;
+          let isKitchenOrderId = false;
           if (orderId) {
+            if (linkedOrderId && linkedOrderId !== orderId) {
+              // Caller already supplied both kitchen_orders.id (orderId) and orders.id (linkedOrderId)
+              resolvedOrderId = linkedOrderId;
+              isKitchenOrderId = true;
+            } else {
+              // Fallback lookup only when linkedOrderId is unknown
+              const { data: ko, error: koLookupErr } = await supabase
+                .from("kitchen_orders")
+                .select("order_id")
+                .eq("id", orderId)
+                .maybeSingle();
+              if (koLookupErr) throw koLookupErr;
+              if (attemptId !== paymentAttemptRef.current) return;
 
-            // First check if orderId is a kitchen_orders.id
-            const { data: ko, error: koLookupErr } = await supabase
-              .from("kitchen_orders")
-              .select("order_id")
-              .eq("id", orderId)
-              .maybeSingle();
-            if (koLookupErr) throw koLookupErr;
-            if (attemptId !== paymentAttemptRef.current) return;
-
-            resolvedOrderId = ko?.order_id ?? linkedOrderId ?? (ko ? null : orderId);
+              isKitchenOrderId = Boolean(ko);
+              resolvedOrderId = ko?.order_id ?? linkedOrderId ?? (ko ? null : orderId);
+            }
             const targetOrderId = resolvedOrderId ?? orderId;
+            const nowPaidIso = new Date().toISOString();
 
-            if (!settlement.koUpdated) {
-              if (ko) {
-                const { error: koErr } = await supabase
-                  .from("kitchen_orders")
-                  .update({
-                    status: "completed",
-                    bumped_at: new Date().toISOString(),
-                    ...(customerName.trim() && { customer_name: customerName.trim() }),
-                    ...(customerMobile.trim() && { customer_phone: customerMobile.trim() }),
-                    ...(isNC && {
-                      order_type: "nc",
-                      nc_reason: ncReason,
-                    }),
+            const koUpdatePromise = !settlement.koUpdated
+              ? (isKitchenOrderId
+                  ? supabase
+                      .from("kitchen_orders")
+                      .update({
+                        status: "completed",
+                        bumped_at: nowPaidIso,
+                        ...(customerName.trim() && { customer_name: customerName.trim() }),
+                        ...(customerMobile.trim() && { customer_phone: customerMobile.trim() }),
+                        ...(isNC && {
+                          order_type: "nc",
+                          nc_reason: ncReason,
+                        }),
+                      })
+                      .eq("id", orderId)
+                  : supabase
+                      .from("kitchen_orders")
+                      .update({
+                        status: "completed",
+                        bumped_at: nowPaidIso,
+                        ...(customerName.trim() && { customer_name: customerName.trim() }),
+                        ...(customerMobile.trim() && { customer_phone: customerMobile.trim() }),
+                        ...(isNC && {
+                          order_type: "nc",
+                          nc_reason: ncReason,
+                        }),
+                      })
+                      .eq("order_id", orderId))
+              : null;
+
+            const orderUpdatePromise =
+              targetOrderId && !settlement.orderUpdated
+                ? supabase
+                    .from("orders")
+                    .update({
+                      status: isNC ? "nc" : "completed",
+                      payment_status: finalStatus,
+                      payment_method: finalMethod,
+                      total: finalAmount,
+                      discount_amount: effectiveDiscountAmount,
+                      discount_percentage: effectiveDiscountPct,
+                      ...(isNC && {
+                        original_subtotal: subtotal,
+                        order_type: "non-chargeable",
+                        discount_notes: effectiveDiscountNotes,
+                        nc_reason: ncReason,
+                      }),
+                      updated_at: nowPaidIso,
+                      ...(isSplit && splitPayload && { split_payments: splitPayload }),
+                      ...(customerName.trim() && { customer_name: customerName.trim() }),
+                      ...(customerMobile.trim() && { customer_phone: customerMobile.trim() }),
+                    })
+                    .eq("id", targetOrderId)
+                : null;
+
+            const txnInsertPromise =
+              method !== "nc" && !isOffline && !settlement.txnInserted
+                ? supabase.from("pos_transactions").insert({
+                    id: settlement.txnId,
+                    restaurant_id: targetRestaurantId,
+                    order_id: targetOrderId || null,
+                    kitchen_order_id: isKitchenOrderId ? orderId : null,
+                    amount: finalAmount,
+                    payment_method: finalMethod,
+                    status: method === "pay_later" ? "pending" : "completed",
+                    customer_name: customerName.trim() || null,
+                    customer_phone: customerMobile.trim() || null,
+                    staff_id: authUser?.id || null,
+                    discount_amount: totalDiscountAmount,
+                    ...(isSplit && splitPayload && { split_payments: splitPayload }),
                   })
-                  .eq("id", orderId);
-                if (koErr) throw koErr;
-              } else {
-                // orderId might be orders.id — update linked kitchen_orders if any
-                const { error: koErr } = await supabase
-                  .from("kitchen_orders")
-                  .update({
-                    status: "completed",
-                    bumped_at: new Date().toISOString(),
-                    ...(customerName.trim() && { customer_name: customerName.trim() }),
-                    ...(customerMobile.trim() && { customer_phone: customerMobile.trim() }),
-                    ...(isNC && {
-                      order_type: "nc",
-                      nc_reason: ncReason,
-                    }),
-                  })
-                  .eq("order_id", orderId);
-                if (koErr) throw koErr;
-              }
+                : null;
+
+            const [koRes, orderRes, txnRes] = await Promise.all([
+              koUpdatePromise,
+              orderUpdatePromise,
+              txnInsertPromise,
+            ]);
+
+            if (koRes) {
+              if (koRes.error) throw koRes.error;
               settlement.koUpdated = true;
-              if (attemptId !== paymentAttemptRef.current) return;
             }
-
-            // Always update the orders table record so Orders Management reflects completed status and split payments
-            if (targetOrderId && !settlement.orderUpdated) {
-              const { error: orderErr } = await supabase
-                .from("orders")
-                .update({
-                  status: isNC ? "nc" : "completed",
-                  payment_status: finalStatus,
-                  payment_method: finalMethod,
-                  total: finalAmount,
-                  discount_amount: effectiveDiscountAmount,
-                  discount_percentage: effectiveDiscountPct,
-                  ...(isNC && {
-                    original_subtotal: subtotal,
-                    order_type: "non-chargeable",
-                    discount_notes: effectiveDiscountNotes,
-                    nc_reason: ncReason,
-                  }),
-                  updated_at: new Date().toISOString(),
-                  ...(isSplit && splitPayload && { split_payments: splitPayload }),
-                  ...(customerName.trim() && { customer_name: customerName.trim() }),
-                  ...(customerMobile.trim() && { customer_phone: customerMobile.trim() }),
-                })
-                .eq("id", targetOrderId);
-              if (orderErr) throw orderErr;
+            if (orderRes) {
+              if (orderRes.error) throw orderRes.error;
               settlement.orderUpdated = true;
-              if (attemptId !== paymentAttemptRef.current) return;
             }
-
-            // 2b. Log pos_transaction (matches MobilePaymentDialog pattern)
-            if (method !== "nc" && !isOffline && !settlement.txnInserted) {
-              const { data: authData } = await supabase.auth.getUser();
-              const { error: txnErr } = await supabase.from("pos_transactions").insert({
-                id: settlement.txnId,
-                restaurant_id: targetRestaurantId,
-                order_id: targetOrderId || null,
-                kitchen_order_id: ko ? orderId : null,
-                amount: finalAmount,
-                payment_method: finalMethod,
-                status: method === "pay_later" ? "pending" : "completed",
-                customer_name: customerName.trim() || null,
-                customer_phone: customerMobile.trim() || null,
-                staff_id: authData?.user?.id || authUser?.id || null,
-                discount_amount: totalDiscountAmount,
-                ...(isSplit && splitPayload && { split_payments: splitPayload }),
-              });
-              if (txnErr) throw txnErr;
+            if (txnRes) {
+              if (txnRes.error) throw txnRes.error;
               settlement.txnInserted = true;
-              if (attemptId !== paymentAttemptRef.current) return;
             }
+            if (attemptId !== paymentAttemptRef.current) return;
           }
 
           // 3. Room Charge handler (only when orderId exists; !orderId delegates to parent after order creation)
@@ -1965,22 +1979,19 @@ const PaymentDialog = ({
             settlement.roomInserted = true;
           }
 
-          // Sync CRM customer details only after loyalty redemption & payment writes succeed
+          // Sync CRM customer details in the background so it never blocks payment UI or printing
           if (customerMobile.trim() && targetRestaurantId && !settlement.crmSynced) {
-            try {
-              await syncCustomerToCRM({
-                customerName: customerName.trim() || customerMobile.trim(),
-                customerPhone: customerMobile.trim(),
-                orderTotal: finalAmount,
-                orderId: orderId,
-                source: "pos",
-              });
-              if (attemptId !== paymentAttemptRef.current) return;
-              settlement.crmSynced = true;
-            } catch (err) {
-              if (attemptId !== paymentAttemptRef.current) return;
+            settlement.crmSynced = true;
+            void syncCustomerToCRM({
+              customerName: customerName.trim() || customerMobile.trim(),
+              customerPhone: customerMobile.trim(),
+              orderTotal: finalAmount,
+              orderId: orderId,
+              source: "pos",
+            }).catch((err) => {
+              settlement.crmSynced = false;
               console.warn("CRM Sync warning:", err);
-            }
+            });
           }
         }
 

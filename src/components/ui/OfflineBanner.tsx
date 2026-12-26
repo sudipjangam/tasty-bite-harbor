@@ -13,7 +13,7 @@ import { useNetworkStatus } from "@/contexts/NetworkStatusContext";
 import { cn } from "@/lib/utils";
 
 export function OfflineBanner() {
-  const { isOnline, pendingCount, triggerSync } = useNetworkStatus();
+  const { isOnline, isSyncing, pendingCount, triggerSync } = useNetworkStatus();
 
   if (isOnline && pendingCount === 0) return null;
 
@@ -31,10 +31,16 @@ export function OfflineBanner() {
       <div className="flex items-center gap-2">
         {syncingInProgress ? (
           <>
-            <CloudUpload className="h-4 w-4 animate-bounce shrink-0" />
+            <CloudUpload
+              className={cn(
+                "h-4 w-4 shrink-0",
+                isSyncing ? "animate-bounce" : "",
+              )}
+            />
             <span>
-              Syncing {pendingCount} order{pendingCount !== 1 ? "s" : ""} to
-              server…
+              {isSyncing
+                ? `Syncing ${pendingCount} pending ${pendingCount !== 1 ? "updates" : "update"} to server…`
+                : `${pendingCount} ${pendingCount !== 1 ? "updates" : "update"} pending sync · Retrying automatically`}
             </span>
           </>
         ) : (
@@ -54,10 +60,10 @@ export function OfflineBanner() {
         <button
           onClick={triggerSync}
           className="flex items-center gap-1 text-xs underline underline-offset-2 opacity-90 hover:opacity-100"
-          title="Sync pending orders now"
+          title="Sync pending updates now"
         >
-          <RefreshCw className="h-3 w-3" />
-          {isOnline ? "Sync Now" : "Retry"}
+          <RefreshCw className={cn("h-3 w-3", isSyncing && "animate-spin")} />
+          {isOnline ? (isSyncing ? "Syncing..." : "Sync Now") : "Retry"}
         </button>
       )}
     </div>

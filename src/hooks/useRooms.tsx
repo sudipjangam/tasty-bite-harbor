@@ -30,6 +30,7 @@ export const useRooms = () => {
   const [restaurantId, setRestaurantId] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [roomFoodOrders, setRoomFoodOrders] = useState<Record<string, RoomFoodOrder[]>>({});
+  const [refreshTick, setRefreshTick] = useState(0);
   const { toast } = useToast();
   
   // Fetch restaurant ID
@@ -118,7 +119,44 @@ export const useRooms = () => {
     };
 
     fetchRooms();
-  }, [restaurantId, toast]);
+  }, [restaurantId, toast, refreshTick]);
+
+  useEffect(() => {
+    if (!restaurantId || typeof supabase.channel !== 'function') return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const triggerRefresh = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => setRefreshTick((t) => t + 1), 700);
+    };
+    const channel = supabase
+      .channel(`rooms-live-${restaurantId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'rooms', filter: `restaurant_id=eq.${restaurantId}` },
+        triggerRefresh,
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'room_food_orders', filter: `restaurant_id=eq.${restaurantId}` },
+        triggerRefresh,
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'reservations', filter: `restaurant_id=eq.${restaurantId}` },
+        triggerRefresh,
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'check_ins', filter: `restaurant_id=eq.${restaurantId}` },
+        triggerRefresh,
+      )
+      .subscribe();
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      supabase.removeChannel?.(channel);
+    };
+  }, [restaurantId]);
 
   // Fetch room food orders
   const fetchRoomFoodOrders = async (roomIds: string[]) => {

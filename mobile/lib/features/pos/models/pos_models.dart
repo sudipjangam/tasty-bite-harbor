@@ -29,6 +29,59 @@ class MenuItemModifier extends Equatable {
   List<Object?> get props => [id, name, price];
 }
 
+/// Size/portion variant for a menu item (from `menu_item_variants` table, e.g. Half, Full)
+class MenuItemSizeVariant extends Equatable {
+  final String id;
+  final String menuItemId;
+  final String name;
+  final double price;
+  final int sortOrder;
+  final bool isAvailable;
+
+  const MenuItemSizeVariant({
+    required this.id,
+    this.menuItemId = '',
+    required this.name,
+    required this.price,
+    this.sortOrder = 0,
+    this.isAvailable = true,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'menu_item_id': menuItemId,
+        'name': name,
+        'price': price,
+        'sort_order': sortOrder,
+        'is_available': isAvailable,
+      };
+
+  factory MenuItemSizeVariant.fromJson(Map<String, dynamic> json) {
+    final rawPrice = json['price'];
+    final parsedPrice = rawPrice is num
+        ? rawPrice.toDouble()
+        : double.tryParse(rawPrice?.toString() ?? '0') ?? 0.0;
+    final rawSort = json['sort_order'] ?? json['sortOrder'];
+    final parsedSort = rawSort is num
+        ? rawSort.toInt()
+        : int.tryParse(rawSort?.toString() ?? '0') ?? 0;
+
+    return MenuItemSizeVariant(
+      id: json['id']?.toString() ?? '',
+      menuItemId: (json['menu_item_id'] ?? json['menuItemId'])?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      price: parsedPrice,
+      sortOrder: parsedSort,
+      isAvailable:
+          (json['is_available'] ?? json['isAvailable']) as bool? ?? true,
+    );
+  }
+
+  @override
+  List<Object?> get props =>
+      [id, menuItemId, name, price, sortOrder, isAvailable];
+}
+
 /// Catalog menu item displayed in the POS grid
 class MenuItem extends Equatable {
   final String id;
@@ -40,6 +93,7 @@ class MenuItem extends Equatable {
   final bool isAvailable;
   final bool isVeg;
   final List<MenuItemModifier> modifiers;
+  final List<MenuItemSizeVariant> variants;
 
   const MenuItem({
     required this.id,
@@ -51,7 +105,22 @@ class MenuItem extends Equatable {
     this.isAvailable = true,
     this.isVeg = true,
     this.modifiers = const [],
+    this.variants = const [],
   });
+
+  bool get hasVariants => variants.isNotEmpty;
+
+  /// Matches both base item ID and variant-suffixed ID (`<id>__<variantId>`).
+  bool matchesCartMenuItemId(String cartMenuItemId) =>
+      cartMenuItemId == id || cartMenuItemId.startsWith('${id}__');
+
+  /// Produces a cart-ready MenuItem with variant suffix and replacement price.
+  MenuItem withSelectedVariant(MenuItemSizeVariant variant) => copyWith(
+        id: '${id}__${variant.id}',
+        name: '$name (${variant.name})',
+        price: variant.price,
+        variants: const [],
+      );
 
   MenuItem copyWith({
     String? id,
@@ -63,6 +132,7 @@ class MenuItem extends Equatable {
     bool? isAvailable,
     bool? isVeg,
     List<MenuItemModifier>? modifiers,
+    List<MenuItemSizeVariant>? variants,
   }) {
     return MenuItem(
       id: id ?? this.id,
@@ -74,6 +144,7 @@ class MenuItem extends Equatable {
       isAvailable: isAvailable ?? this.isAvailable,
       isVeg: isVeg ?? this.isVeg,
       modifiers: modifiers ?? this.modifiers,
+      variants: variants ?? this.variants,
     );
   }
 
@@ -87,12 +158,13 @@ class MenuItem extends Equatable {
         'isAvailable': isAvailable,
         'isVeg': isVeg,
         'modifiers': modifiers.map((m) => m.toJson()).toList(),
+        'variants': variants.map((v) => v.toJson()).toList(),
       };
 
   factory MenuItem.fromJson(Map<String, dynamic> json) => MenuItem(
-        id: json['id'] as String? ?? '',
-        name: json['name'] as String? ?? '',
-        category: json['category'] as String? ?? 'General',
+        id: json['id']?.toString() ?? '',
+        name: json['name']?.toString() ?? '',
+        category: json['category']?.toString() ?? 'General',
         price: (json['price'] as num?)?.toDouble() ?? 0.0,
         description: json['description'] as String?,
         imageUrl: json['imageUrl'] as String?,
@@ -101,6 +173,11 @@ class MenuItem extends Equatable {
         modifiers: (json['modifiers'] as List<dynamic>?)
                 ?.map((e) =>
                     MenuItemModifier.fromJson(e as Map<String, dynamic>))
+                .toList() ??
+            const [],
+        variants: (json['variants'] as List<dynamic>?)
+                ?.map((e) =>
+                    MenuItemSizeVariant.fromJson(e as Map<String, dynamic>))
                 .toList() ??
             const [],
       );
@@ -116,6 +193,7 @@ class MenuItem extends Equatable {
         isAvailable,
         isVeg,
         modifiers,
+        variants,
       ];
 }
 

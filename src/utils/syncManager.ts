@@ -53,6 +53,30 @@ function normalizeKitchenOrderTypeForSync(
 // BUG-03 fix: Maximum retries before moving item to dead letter queue
 const MAX_RETRIES = 10;
 
+/**
+ * Return true when an error reflects a permanent schema, validation, or constraint
+ * failure (4xx / SQL 22P02/23502/23505/23514/42703/42P01/PGRST1xx-2xx) that will never
+ * succeed on retry and would otherwise keep "Syncing X orders" pinned forever.
+ */
+export function isPermanentSyncError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as Record<string, unknown>;
+  const code = typeof e.code === "string" ? e.code : "";
+  const status = typeof e.status === "number" ? e.status : Number(e.status || 0);
+  if (
+    code === "22P02" ||
+    code === "23502" ||
+    code === "23505" ||
+    code === "23514" ||
+    code === "42703" ||
+    code === "42P01" ||
+    /^PGRST(1|2)\d\d$/.test(code)
+  ) {
+    return true;
+  }
+  return status === 400 || status === 404 || status === 422;
+}
+
 function emitSyncEvent(eventName: string, detail?: Record<string, unknown>) {
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(eventName, detail ? { detail } : undefined));
@@ -271,10 +295,12 @@ export async function flushQueue(
         }
 
         const nextRetries = stillExists.retries + 1;
-        if (nextRetries >= MAX_RETRIES) {
-          // BUG-03 fix: evict to conflict log as dead letter instead of retrying forever
+        const permanent = isPermanentSyncError(err);
+        if (permanent || nextRetries >= MAX_RETRIES) {
+          // Evict permanent 4xx/schema errors or retry-exhausted entries to conflict log
           console.error(
-            `[SyncManager] Max retries (${MAX_RETRIES}) exceeded for ${stillExists.type}/${stillExists.id}, moving to dead letter`,
+            `[SyncManager] ${permanent ? "Permanent error" : `Max retries (${MAX_RETRIES}) exceeded`} for ${stillExists.type}/${stillExists.id}, moving to dead letter`,
+            err,
           );
           const deadLetter: ConflictRecord = {
             id: stillExists.id,
@@ -284,7 +310,7 @@ export async function flushQueue(
             resolvedAt: Date.now(),
             payload: {
               ...stillExists.payload,
-              _deadLetterReason: String(err),
+              _deadLetterReason: String((err as any)?.message || err),
               _retries: nextRetries,
             },
           };

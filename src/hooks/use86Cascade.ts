@@ -69,11 +69,17 @@ export const use86Cascade = () => {
     },
   });
 
+  const recipeIdsKey = useMemo(
+    () => recipes.map((r) => r.id).sort().join(","),
+    [recipes]
+  );
+
   const { data: recipeIngredients = [] } = useQuery({
-    queryKey: ["recipe-ingredients-for-86", restaurantId],
-    enabled: !!restaurantId,
+    queryKey: ["recipe-ingredients-for-86", restaurantId, recipeIdsKey],
+    enabled: !!restaurantId && recipes.length > 0,
     queryFn: async () => {
-      if (!restaurantId) return [];
+      if (!restaurantId || recipes.length === 0) return [];
+      const recipeIds = recipes.map((r) => r.id);
       const { data, error } = await supabase
         .from("recipe_ingredients")
         .select(`
@@ -85,7 +91,8 @@ export const use86Cascade = () => {
             name,
             unit
           )
-        `);
+        `)
+        .in("recipe_id", recipeIds);
 
       if (error) throw error;
       return data || [];

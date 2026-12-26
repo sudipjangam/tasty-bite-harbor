@@ -13,6 +13,7 @@ import {
   Shield,
   Flame,
   Users,
+  Coffee,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
@@ -94,7 +95,7 @@ export const PricingSection: React.FC = () => {
         "6m": { total: 2499, monthlyEquiv: 416, note: "Billed ₹2,499 for 6 months", discount: "Save 16%" },
         "12m": { total: 4499, monthlyEquiv: 375, note: "Billed ₹4,499/year", discount: "Save 25%", savings: "Save ₹1,489 vs 3M rate" },
       },
-      competitorPrice: "RestroSoft / Restroworks charge ₹18,000–₹25,000+/yr",
+      competitorPrice: "Petpooja / Restroworks charge ₹18,000–₹25,000+/yr",
       features: [
         "Everything in Starter, plus:",
         "1 Outlet • 5 Users • 2 Android Devices",
@@ -116,7 +117,7 @@ export const PricingSection: React.FC = () => {
       popular: true,
       color: "#FF6B6B",
       freeBonuses: [
-        "Free Data Migration from RestroSoft",
+        "Free Menu & Data Migration",
         "Live Staff Training",
         "Priority Onboarding",
       ],
@@ -297,7 +298,7 @@ export const PricingSection: React.FC = () => {
     <section
       id="pricing"
       ref={sectionRef}
-      className="py-24 bg-gradient-to-b from-[#FFF8F0] to-white dark:from-[#2D3A5F]/30 dark:to-[#1A1A2E] relative overflow-hidden"
+      className="py-16 lg:py-20 bg-gradient-to-b from-[#FFF8F0] to-white dark:from-[#2D3A5F]/30 dark:to-[#1A1A2E] relative overflow-hidden"
     >
       {/* Background decorations */}
       <div className="absolute top-0 left-1/4 w-96 h-96 bg-[#FF6B6B]/5 rounded-full blur-3xl" />
@@ -318,7 +319,7 @@ export const PricingSection: React.FC = () => {
             No hidden annual maintenance charges (AMC). 30 days free trial on all plans.
           </p>
           <p className="text-sm text-[#FF6B6B] font-medium">
-            Compare: Petpooja ₹10,000+/yr • RestroSoft ₹8,000-15,000/yr + AMC • Restroworks ₹25,000+/yr
+            Compare: Petpooja ₹10,000+/yr • Restroworks ₹25,000+/yr • Legacy POS ₹8,000–15,000/yr + AMC
           </p>
         </div>
 
@@ -384,7 +385,7 @@ export const PricingSection: React.FC = () => {
 
         {/* Commitment Term Toggle (3M / 6M / 12M) */}
         <div
-          className={`flex flex-col items-center mb-12 px-2 ${isVisible ? "animate-fade-in-up animation-delay-300" : "opacity-0"}`}
+          className={`flex flex-col items-center mb-8 lg:mb-10 px-2 ${isVisible ? "animate-fade-in-up animation-delay-300" : "opacity-0"}`}
         >
           <div className="grid grid-cols-3 p-1 rounded-2xl bg-white dark:bg-[#2D3A5F]/50 shadow-md border border-gray-200 dark:border-gray-700 max-w-lg w-full mx-auto gap-1">
             <button
@@ -454,7 +455,7 @@ export const PricingSection: React.FC = () => {
                 )}
 
                 <div
-                  className={`h-full flex flex-col justify-between bg-white dark:bg-[#2D3A5F]/50 rounded-3xl p-6 sm:p-7 border-2 transition-all duration-500 hover:shadow-2xl hover:-translate-y-1 ${
+                  className={`h-full flex flex-col justify-between bg-white dark:bg-[#2D3A5F]/50 rounded-3xl p-5 sm:p-6 border-2 transition-all duration-500 hover:shadow-2xl hover:-translate-y-1 ${
                     plan.popular
                       ? "border-[#FF6B6B] shadow-xl shadow-[#FF6B6B]/10"
                       : "border-gray-200 dark:border-gray-700"
@@ -523,8 +524,9 @@ export const PricingSection: React.FC = () => {
                       </div>
 
                       <div className="mt-2 pt-2 border-t border-gray-200/60 dark:border-gray-700/60">
-                        <span className="landing-perday-price text-[11px]">
-                          ≈ ₹{getPerDayPrice(plan)}/day — less than a chai ☕
+                        <span className="landing-perday-price text-[11px] inline-flex items-center justify-center gap-1">
+                          <span>≈ ₹{getPerDayPrice(plan)}/day — less than a chai</span>
+                          <Coffee className="w-3.5 h-3.5 inline-block text-amber-700 dark:text-amber-400" aria-hidden="true" />
                         </span>
                       </div>
                       <div className="mt-1">
@@ -622,7 +624,7 @@ export const PricingSection: React.FC = () => {
 
         {/* Custom Franchise / Multi-Location Quote CTA */}
         <div
-          className={`mt-14 text-center ${isVisible ? "animate-fade-in-up animation-delay-700" : "opacity-0"}`}
+          className={`mt-10 text-center ${isVisible ? "animate-fade-in-up animation-delay-700" : "opacity-0"}`}
         >
           <div className="inline-flex flex-col items-center gap-3 px-8 py-6 bg-white/80 dark:bg-[#2D3A5F]/50 rounded-2xl shadow-lg border border-gray-200 dark:border-gray-700 max-w-2xl mx-auto">
             <p className="text-lg font-bold text-[#2D3A5F] dark:text-white">
@@ -643,7 +645,7 @@ export const PricingSection: React.FC = () => {
 
         {/* Trust Badges */}
         <div
-          className={`mt-10 text-center ${isVisible ? "animate-fade-in-up animation-delay-700" : "opacity-0"}`}
+          className={`mt-8 text-center ${isVisible ? "animate-fade-in-up animation-delay-700" : "opacity-0"}`}
         >
           <div className="inline-flex flex-wrap justify-center gap-4 text-xs sm:text-sm text-gray-600 dark:text-gray-400">
             <span className="flex items-center gap-2 px-4 py-2 bg-white/80 dark:bg-[#2D3A5F]/50 rounded-full shadow-sm">
@@ -660,7 +662,7 @@ export const PricingSection: React.FC = () => {
             </span>
             <span className="flex items-center gap-2 px-4 py-2 bg-white/80 dark:bg-[#2D3A5F]/50 rounded-full shadow-sm">
               <Gift className="w-4 h-4 text-[#6BCB77]" />
-              Free Menu Migration from RestroSoft
+              Free Menu & Data Migration
             </span>
           </div>
         </div>

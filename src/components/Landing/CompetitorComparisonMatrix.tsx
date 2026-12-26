@@ -2,9 +2,8 @@ import React, { useState } from "react";
 import {
   CheckCircle2,
   XCircle,
-  Minus,
   Zap,
-  TrendingUp,
+  MoveHorizontal,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 
@@ -12,21 +11,33 @@ const features = [
   { name: "Payment Model", swadeshi: "From ₹208/mo (₹2,499/yr)", petpooja: "₹10K-25K/yr + AMC", posist: "₹25K-35K/yr + AMC" },
   { name: "Own Branded Website (Free)", swadeshi: true, petpooja: false, posist: false },
   { name: "Direct Ordering (0% Commission)", swadeshi: true, petpooja: false, posist: false },
+  { name: "Native WhatsApp Integration", swadeshi: true, petpooja: "Limited", posist: false },
   { name: "Unified KDS (Swiggy + Zomato + Dine-in)", swadeshi: true, petpooja: "Add-on ₹6K/yr", posist: "Add-on" },
   { name: "Live Profit Margin Per Dish", swadeshi: true, petpooja: false, posist: false },
   { name: "Franchise / Multi-Branch Sync", swadeshi: true, petpooja: "Enterprise only", posist: "Enterprise only" },
   { name: "Hotel Room & PMS Module", swadeshi: true, petpooja: false, posist: false },
   { name: "Telugu / Hindi / Tamil Staff UI", swadeshi: true, petpooja: false, posist: false },
-  { name: "On-Site Setup (Your City)", swadeshi: true, petpooja: "Self-setup", posist: "Self-setup" },
+  { name: "24-Hr Free Onboarding & On-Site Setup", swadeshi: true, petpooja: "₹2K-5K (Self)", posist: "₹5K-10K (Self)" },
+  { name: "24/7 Indian Support (Call & WhatsApp)", swadeshi: true, petpooja: "Paid add-on", posist: "Enterprise only" },
   { name: "Row-Level Security (RLS)", swadeshi: true, petpooja: false, posist: false },
   { name: "Offline POS / PWA Mode", swadeshi: true, petpooja: true, posist: true },
   { name: "Customer Data Stays Yours", swadeshi: true, petpooja: "Partial", posist: "Partial" },
 ];
 
-const renderCell = (value: boolean | string) => {
+const renderCell = (value: boolean | string, isSwadeshi = false) => {
   if (value === true) return <CheckCircle2 className="w-5 h-5 text-emerald-500 mx-auto" />;
   if (value === false) return <XCircle className="w-5 h-5 text-red-400 mx-auto" />;
-  return <span className="text-xs font-medium text-amber-600 dark:text-amber-400">{value}</span>;
+  return (
+    <span
+      className={`text-xs font-medium leading-snug ${
+        isSwadeshi
+          ? "text-emerald-700 dark:text-emerald-400 font-semibold"
+          : "text-amber-600 dark:text-amber-400"
+      }`}
+    >
+      {value}
+    </span>
+  );
 };
 
 export const CompetitorComparisonMatrix: React.FC = () => {
@@ -53,7 +64,7 @@ export const CompetitorComparisonMatrix: React.FC = () => {
   const savingsVsPosist = posistCost - swadeshiCost;
 
   return (
-    <section id="compare" className="py-20 bg-white dark:bg-[#1A1A2E]">
+    <section id="compare" className="py-20 bg-gray-50/70 dark:bg-[#161628]">
       <div className="container mx-auto px-4 sm:px-6 lg:px-8">
         {/* Header */}
         <div className="text-center max-w-3xl mx-auto mb-12">
@@ -123,15 +134,18 @@ export const CompetitorComparisonMatrix: React.FC = () => {
         </div>
 
         {/* Feature Matrix Table */}
-        <p className="text-center text-xs text-gray-400 sm:hidden mb-2">👉 Swipe left to compare all features</p>
-        <div className="max-w-4xl mx-auto rounded-2xl border border-gray-200 dark:border-gray-800 overflow-x-auto shadow-lg">
-          <div className="min-w-[500px]">
+        <div className="flex items-center justify-center gap-1.5 text-xs font-medium text-gray-500 dark:text-gray-400 sm:hidden mb-2.5">
+          <MoveHorizontal className="w-3.5 h-3.5 text-[#F26722]" />
+          <span>Swipe left to compare all features</span>
+        </div>
+        <div className="max-w-4xl mx-auto rounded-2xl border border-gray-200 dark:border-gray-800 overflow-x-auto shadow-lg bg-white dark:bg-[#1E1E34]">
+          <div className="min-w-[640px]">
             {/* Table Header */}
-            <div className="grid grid-cols-4 bg-gray-100 dark:bg-[#161628] text-xs font-bold">
-              <div className="p-3 sm:p-4 text-gray-700 dark:text-gray-300">Feature</div>
-              <div className="p-3 sm:p-4 text-center text-[#2E3192] dark:text-[#F26722]">Swadeshi</div>
-              <div className="p-3 sm:p-4 text-center text-gray-500">PetPooja</div>
-              <div className="p-3 sm:p-4 text-center text-gray-500">Posist</div>
+            <div className="grid grid-cols-[1.5fr_1fr_1fr_1fr] bg-gray-100 dark:bg-[#121222] text-xs font-bold">
+              <div className="px-4 py-3.5 text-gray-700 dark:text-gray-300">Feature</div>
+              <div className="px-3 py-3.5 sm:px-4 text-center text-[#2E3192] dark:text-[#F26722]">Swadeshi</div>
+              <div className="px-3 py-3.5 sm:px-4 text-center text-gray-500 dark:text-gray-400">PetPooja</div>
+              <div className="px-3 py-3.5 sm:px-4 text-center text-gray-500 dark:text-gray-400">Posist</div>
             </div>
 
             {/* Table Rows */}
@@ -139,22 +153,22 @@ export const CompetitorComparisonMatrix: React.FC = () => {
               {features.map((f, i) => (
                 <div
                   key={i}
-                  className={`grid grid-cols-4 text-xs sm:text-sm items-center ${
+                  className={`grid grid-cols-[1.5fr_1fr_1fr_1fr] text-xs sm:text-sm items-center ${
                     i % 2 === 0
                       ? "bg-white dark:bg-[#1E1E34]"
-                      : "bg-gray-50/50 dark:bg-[#1A1A2E]"
+                      : "bg-gray-50/60 dark:bg-[#1A1A2E]"
                   }`}
                 >
-                  <div className="p-3 sm:p-4 font-medium text-gray-800 dark:text-gray-200">
+                  <div className="px-4 py-3.5 font-medium text-gray-800 dark:text-gray-200">
                     {f.name}
                   </div>
-                  <div className="p-3 sm:p-4 text-center">
-                    {renderCell(f.swadeshi)}
+                  <div className="px-3 py-3.5 sm:px-4 text-center">
+                    {renderCell(f.swadeshi, true)}
                   </div>
-                  <div className="p-3 sm:p-4 text-center">
+                  <div className="px-3 py-3.5 sm:px-4 text-center">
                     {renderCell(f.petpooja)}
                   </div>
-                  <div className="p-3 sm:p-4 text-center">
+                  <div className="px-3 py-3.5 sm:px-4 text-center">
                     {renderCell(f.posist)}
                   </div>
                 </div>

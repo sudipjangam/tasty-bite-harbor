@@ -164,6 +164,7 @@ export const NCOrdersReport = () => {
   const [sortDir, setSortDir] = useState<SortDirection>("desc");
   const [reasonFilter, setReasonFilter] = useState<string>("all");
   const [currentPage, setCurrentPage] = useState(1);
+  const [refreshTick, setRefreshTick] = useState(0);
 
   // Fetch data
   useEffect(() => {
@@ -232,7 +233,32 @@ export const NCOrdersReport = () => {
     };
 
     fetchData();
-  }, [restaurantId, dateRange]);
+  }, [restaurantId, dateRange, refreshTick]);
+
+  useEffect(() => {
+    if (!restaurantId || typeof supabase.channel !== "function") return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const channel = supabase
+      .channel(`nc-orders-report-${restaurantId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "orders",
+          filter: `restaurant_id=eq.${restaurantId}`,
+        },
+        () => {
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(() => setRefreshTick((t) => t + 1), 800);
+        },
+      )
+      .subscribe();
+    return () => {
+      if (timer) clearTimeout(timer);
+      supabase.removeChannel?.(channel);
+    };
+  }, [restaurantId]);
 
   const handlePresetClick = (preset: DatePreset) => {
     setActivePreset(preset);

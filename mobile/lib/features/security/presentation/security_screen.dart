@@ -11,6 +11,8 @@ import '../../../core/offline/offline_status_banner.dart';
 import '../../../core/offline/offline_sync_manager.dart';
 import '../../../core/responsive/responsive_layout.dart';
 import '../../../core/theme/app_theme.dart';
+import 'widgets/bill_cancellation_logs_sheet.dart';
+import 'widgets/manager_pin_policy_sheet.dart';
 
 class SecurityScreen extends StatefulWidget {
   final List<Map<String, dynamic>>? initialLogs;
@@ -186,6 +188,16 @@ class _SecurityScreenState extends State<SecurityScreen> {
         ),
         actions: [
           IconButton(
+            tooltip: 'Manager Cancel PIN & Policy',
+            onPressed: () => ManagerPinPolicySheet.show(context),
+            icon: const Icon(LucideIcons.keyRound, size: 19),
+          ),
+          IconButton(
+            tooltip: 'Bill Cancellation Report',
+            onPressed: () => BillCancellationLogsSheet.show(context),
+            icon: const Icon(LucideIcons.fileWarning, size: 19),
+          ),
+          IconButton(
             tooltip: 'Refresh',
             onPressed: _loadLogs,
             icon: const Icon(LucideIcons.refreshCw, size: 19),
@@ -251,6 +263,49 @@ class _SecurityScreenState extends State<SecurityScreen> {
                   color: context.mutedTextColor,
                 ),
               ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+            child: Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => ManagerPinPolicySheet.show(context),
+                    icon: const Icon(LucideIcons.lock, size: 15),
+                    label: const Text(
+                      'Cancel PIN Policy',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 8),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => BillCancellationLogsSheet.show(context),
+                    icon: const Icon(LucideIcons.fileWarning,
+                        size: 15, color: AppColors.destructive),
+                    label: const Text(
+                      'Cancel Report',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 12, color: AppColors.destructive),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: AppColors.destructive),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 8),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           Padding(

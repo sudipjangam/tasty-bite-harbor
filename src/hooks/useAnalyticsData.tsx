@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { addDays, format, subDays, parseISO } from "date-fns";
-import { useEffect } from "react";
 import { useRestaurantId } from "./useRestaurantId";
 import { DateRange } from "react-day-picker";
 // Note: fetchSalesForecasts is now called on-demand from SalesPrediction component
@@ -196,73 +195,11 @@ export const useAnalyticsData = (dateRange?: DateRange) => {
       };
     },
     enabled: !!restaurantId && !isRestaurantLoading,
-    // Note: refetchInterval removed - real-time subscriptions handle live updates
-    refetchOnWindowFocus: true,
-    staleTime: 10000,
+    staleTime: 5 * 60 * 1000,
+    refetchInterval: 5 * 60 * 1000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
   });
-
-  // Set up real-time subscriptions
-  // Egress fix: added restaurant_id filter to all channels so we only receive
-  // events from THIS restaurant, not every restaurant on the platform.
-  useEffect(() => {
-    if (!restaurantId) return;
-
-    const ordersChannel = supabase
-      .channel(`analytics-orders-${restaurantId}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "orders",
-          filter: `restaurant_id=eq.${restaurantId}`,
-        },
-        () => {
-          query.refetch();
-        }
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "room_food_orders",
-          filter: `restaurant_id=eq.${restaurantId}`,
-        },
-        () => {
-          query.refetch();
-        }
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "kitchen_orders",
-          filter: `restaurant_id=eq.${restaurantId}`,
-        },
-        () => {
-          query.refetch();
-        }
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "daily_revenue_stats",
-          filter: `restaurant_id=eq.${restaurantId}`,
-        },
-        () => {
-          query.refetch();
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(ordersChannel);
-    };
-  }, [query, restaurantId]);
 
   return query;
 };

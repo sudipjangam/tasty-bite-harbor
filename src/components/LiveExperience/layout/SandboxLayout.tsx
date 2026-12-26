@@ -11,7 +11,7 @@ import { SandboxOnlineDeliveryView } from "../views/SandboxOnlineDeliveryView";
 import { SandboxRecipesView } from "../views/SandboxRecipesView";
 import { SandboxMenuView } from "../views/SandboxMenuView";
 import { SandboxInventoryView } from "../views/SandboxInventoryView";
-import { SandboxDigitalTwinView } from "../views/SandboxDigitalTwinView";
+import { SandboxTablesView } from "../views/SandboxTablesView";
 import { SandboxAnalyticsView } from "../views/SandboxAnalyticsView";
 import { SandboxStaffView } from "../views/SandboxStaffView";
 import { SandboxSettingsView } from "../views/SandboxSettingsView";
@@ -45,8 +45,7 @@ export const SandboxLayout: React.FC = () => {
       case "inventory":
         return <SandboxInventoryView />;
       case "tables":
-      case "digital-twin":
-        return <SandboxDigitalTwinView />;
+        return <SandboxTablesView />;
       case "analytics":
         return <SandboxAnalyticsView />;
       case "staff":

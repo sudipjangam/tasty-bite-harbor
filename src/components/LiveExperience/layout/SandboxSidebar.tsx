@@ -5,7 +5,6 @@ import {
   Zap,
   Store,
   Globe,
-  Network,
   ChefHat,
   Tv,
   BookOpen,
@@ -98,12 +97,6 @@ export const SandboxSidebar: React.FC = () => {
           tab: "aggregators",
           description: "Swiggy, Zomato & magicpin",
           badge: "Live",
-        },
-        {
-          title: "Digital Twin",
-          icon: Network,
-          tab: "digital-twin",
-          description: "Interactive outlet blueprint",
         },
         {
           title: "Kitchen",

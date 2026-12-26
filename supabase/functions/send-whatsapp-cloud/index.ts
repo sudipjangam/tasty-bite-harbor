@@ -1,10 +1,11 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { 
-  checkRateLimit, 
-  createRateLimitResponse, 
-  getRequestIdentifier 
+import {
+  checkRateLimit,
+  createRateLimitResponse,
+  getRequestIdentifier,
 } from "../_shared/rate-limit.ts";
+import { resolveMetaCredentials } from "../_shared/whatsapp-meta.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -195,11 +196,35 @@ serve(async (req: Request) => {
 
   try {
     const requestBody = await req.json() as WhatsAppCloudRequest;
-    const { phone, message, messageType = 'text', templateName, orderId } = requestBody;
-    
-    // Get WhatsApp Cloud API credentials
-    const phoneNumberId = Deno.env.get('WHATSAPP_PHONE_NUMBER_ID');
-    const accessToken = Deno.env.get('WHATSAPP_ACCESS_TOKEN');
+    const {
+      phone,
+      message,
+      messageType = 'text',
+      templateName,
+      templateLanguage = 'en_US',
+      orderId,
+      restaurantId,
+      customerName,
+      restaurantName,
+      total,
+      tableNumber,
+      items,
+    } = requestBody;
+
+    const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
+    const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
+    const adminClient =
+      supabaseUrl && supabaseServiceKey
+        ? createClient(supabaseUrl, supabaseServiceKey)
+        : null;
+
+    // Get WhatsApp Cloud API credentials (env vars with platform_config + restaurant fallback)
+    const { phoneNumberId, accessToken } = adminClient
+      ? await resolveMetaCredentials(adminClient, restaurantId)
+      : {
+          phoneNumberId: Deno.env.get('WHATSAPP_PHONE_NUMBER_ID') || '',
+          accessToken: Deno.env.get('WHATSAPP_ACCESS_TOKEN') || '',
+        };
     
     if (!phoneNumberId || !accessToken) {
       console.error('Missing WhatsApp Cloud API credentials');
@@ -259,7 +284,8 @@ serve(async (req: Request) => {
       phone,
       finalMessage || '',
       useTemplate ? 'template' : 'text',
-      templateToUse
+      templateToUse,
+      templateLanguage
     );
 
     

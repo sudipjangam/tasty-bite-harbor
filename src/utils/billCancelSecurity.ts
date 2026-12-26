@@ -1,5 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
-import { enqueueWrite } from "@/utils/syncManager";
+import { enqueueWrite, isPermanentSyncError } from "@/utils/syncManager";
 
 const PIN_HASH_KEY_PREFIX = "tbh_mgr_pin_hash_";
 const PIN_ATTEMPTS_KEY_PREFIX = "tbh_mgr_pin_attempts_";
@@ -365,7 +365,11 @@ export async function logBillCancellationAndNotify(
       .from("bill_cancellation_logs" as any)
       .insert(logRow as any);
     if (error) {
-      await enqueueWrite("bill_cancellation_log", logRow, "insert");
+      if (!isPermanentSyncError(error)) {
+        await enqueueWrite("bill_cancellation_log", logRow, "insert");
+      } else {
+        console.warn("[BillCancelSecurity] Dropping unrecoverable audit log write:", error);
+      }
     }
   } catch {
     await enqueueWrite("bill_cancellation_log", logRow, "insert");

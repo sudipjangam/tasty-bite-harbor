@@ -1,21 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { subDays, startOfMonth, subMonths } from "date-fns";
-import { useRealtimeSubscription } from "./useRealtimeSubscription";
 import { useRestaurantId } from "./useRestaurantId";
 
 export const useStatsData = () => {
   const { restaurantId, isLoading: isRestaurantLoading } = useRestaurantId();
-
-  // Setup real-time subscription for orders table (scoped to restaurant)
-  useRealtimeSubscription({
-    table: "orders",
-    queryKey: ["dashboard-orders", restaurantId],
-    schema: "public",
-    filter: restaurantId ? { column: "restaurant_id", value: restaurantId } : null,
-    enabled: !!restaurantId,
-    debounceMs: 2000,
-  });
 
   return useQuery({
     queryKey: ["dashboard-orders", restaurantId],
@@ -65,12 +54,10 @@ export const useStatsData = () => {
       };
     },
     enabled: !!restaurantId && !isRestaurantLoading,
-    // Egress fix: cache for 5 minutes — realtime subscription handles live order
-    // updates, so we don't need to refetch the full dataset on every navigation.
-    // Previously staleTime: 0 caused a full 60-day orders fetch on every page load.
-    staleTime: 5 * 60 * 1000,     // 5 minutes (was 0)
-    refetchOnWindowFocus: false,   // was true — tab switching caused redundant fetches
-    refetchOnMount: true,          // was "always" — now only refetches if stale
+    staleTime: 5 * 60 * 1000,
+    refetchInterval: 5 * 60 * 1000,
+    refetchOnWindowFocus: false,
+    refetchOnMount: true,
     refetchIntervalInBackground: false,
   });
 };

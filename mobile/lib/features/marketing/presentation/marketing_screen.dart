@@ -10,6 +10,7 @@ import '../../../core/offline/connectivity_service.dart';
 import '../../../core/offline/offline_status_banner.dart';
 import '../../../core/offline/offline_sync_manager.dart';
 import '../../../core/responsive/responsive_layout.dart';
+import '../../../core/services/whatsapp_service.dart';
 import '../../../core/theme/app_theme.dart';
 
 class MarketingScreen extends StatefulWidget {
@@ -397,6 +398,20 @@ class _MarketingScreenState extends State<MarketingScreen>
       if (ConnectivityService().isOnline.value) {
         try {
           await SupabaseConfig.client.from('sent_promotions').insert(payload);
+          if (method == 'whatsapp') {
+            final discountPct = camp['discount_percentage']?.toString() ?? '';
+            final promoCode = camp['promotion_code']?.toString() ?? '';
+            final msg =
+                'Hi ${guestCtrl.text.trim()}, enjoy ${camp['name']}${discountPct.isNotEmpty ? ' ($discountPct% OFF)' : ''}${promoCode.isNotEmpty ? ' using code $promoCode' : ''} at ${AccessController().restaurantName ?? 'our restaurant'}!';
+            await SupabaseConfig.client.functions.invoke(
+              'send-whatsapp',
+              body: {
+                'phone': WhatsAppBillService.normalizePhone(phoneCtrl.text.trim()),
+                'message': msg,
+                'restaurantId': rid,
+              },
+            );
+          }
           ConnectivityService().reportNetworkSuccess();
         } catch (_) {
           ConnectivityService().reportNetworkFailure();

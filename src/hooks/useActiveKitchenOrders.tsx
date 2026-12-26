@@ -380,6 +380,17 @@ export const useActiveKitchenOrders = (
     };
     window.addEventListener(LOCAL_ORDERS_EVENT, handleLocalOrdersChange);
 
+    let invalidateTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleInvalidate = () => {
+      if (invalidateTimer) return;
+      invalidateTimer = setTimeout(() => {
+        invalidateTimer = null;
+        queryClient.invalidateQueries({
+          queryKey: ["active-kitchen-orders", restaurantId],
+        });
+      }, 80);
+    };
+
     const channel = supabase
       .channel(`active-kitchen-orders-${restaurantId}`)
       .on(
@@ -391,16 +402,57 @@ export const useActiveKitchenOrders = (
           filter: `restaurant_id=eq.${restaurantId}`,
         },
         (payload: any) => {
-          queryClient.invalidateQueries({
-            queryKey: ["active-kitchen-orders", restaurantId],
-          });
+          const eventType = payload?.eventType;
+          const nextRow = payload?.new;
+          const oldRow = payload?.old;
+
+          // Patch cached kitchen orders immediately for zero-lag status/item flips
+          if (eventType === "UPDATE" && nextRow?.id) {
+            queryClient.setQueriesData<ActiveKitchenOrder[]>(
+              { queryKey: ["active-kitchen-orders", restaurantId] },
+              (prev) => {
+                if (!Array.isArray(prev)) return prev;
+                let matched = false;
+                const updated = prev.map((ko) => {
+                  if (ko.id !== nextRow.id) return ko;
+                  matched = true;
+                  return {
+                    ...ko,
+                    ...(nextRow.status !== undefined && {
+                      status: nextRow.status as ActiveKitchenOrder["status"],
+                    }),
+                    ...(nextRow.priority !== undefined && {
+                      priority: nextRow.priority as ActiveKitchenOrder["priority"],
+                    }),
+                    ...(Array.isArray(nextRow.item_completion_status) && {
+                      itemCompletionStatus: nextRow.item_completion_status as boolean[],
+                    }),
+                    ...(Array.isArray(nextRow.items) && {
+                      items: nextRow.items,
+                    }),
+                  };
+                });
+                return matched ? updated : prev;
+              },
+            );
+          } else if (eventType === "DELETE" && oldRow?.id) {
+            queryClient.setQueriesData<ActiveKitchenOrder[]>(
+              { queryKey: ["active-kitchen-orders", restaurantId] },
+              (prev) =>
+                Array.isArray(prev)
+                  ? prev.filter((ko) => ko.id !== oldRow.id)
+                  : prev,
+            );
+          }
+
+          scheduleInvalidate();
 
           if (
-            payload.eventType === "UPDATE" &&
-            payload.new &&
-            payload.old &&
-            payload.new.status === "ready" &&
-            payload.old.status !== "ready"
+            eventType === "UPDATE" &&
+            nextRow &&
+            oldRow &&
+            nextRow.status === "ready" &&
+            oldRow.status !== "ready"
           ) {
             playReadyChimeRef.current();
           }
@@ -415,6 +467,7 @@ export const useActiveKitchenOrders = (
       });
 
     return () => {
+      if (invalidateTimer) clearTimeout(invalidateTimer);
       window.removeEventListener(LOCAL_ORDERS_EVENT, handleLocalOrdersChange);
       supabase.removeChannel(channel);
     };

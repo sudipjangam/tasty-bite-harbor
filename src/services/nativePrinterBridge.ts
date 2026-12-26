@@ -179,49 +179,92 @@ function _getBT(): any {
 
 // ─── Runtime Bluetooth permissions (Android 12+) ─────────────────────────────
 
+let _permissionRequestPromise: Promise<boolean> | null = null;
+
+function _isAndroidBelow12(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const match = navigator.userAgent.match(/Android\s+(\d+)/i);
+  if (!match) return false;
+  return Number.parseInt(match[1], 10) < 12;
+}
+
 /**
- * Requests BLUETOOTH_CONNECT (and BLUETOOTH_SCAN) at runtime.
- * Required on Android 12+ (API 31+) before any Bluetooth call.
- * Uses cordova-plugin-android-permissions if available, else silently continues.
+ * Requests BLUETOOTH_CONNECT (and optionally BLUETOOTH_SCAN) on Android 12+,
+ * or ACCESS_FINE_LOCATION for unpaired discovery on Android <= 11.
+ * Serializes concurrent calls because cordova-plugin-android-permissions
+ * keeps a single callback reference on the native plugin instance.
  */
-function _requestBluetoothPermissions(): Promise<void> {
-  return new Promise((resolve) => {
+function _requestBluetoothPermissions(includeScan = false): Promise<boolean> {
+  if (_permissionRequestPromise) {
+    return _permissionRequestPromise;
+  }
+
+  _permissionRequestPromise = new Promise<boolean>((resolve) => {
     const perms = (window as any).cordova?.plugins?.permissions;
     if (!perms) {
-      // Plugin not available — continue and let Android throw if needed
-      resolve();
+      // Plugin not available — continue and let BluetoothSerial.java request if needed
+      resolve(true);
       return;
     }
 
-    const PERMISSIONS = [
-      perms.BLUETOOTH_CONNECT,
-      perms.BLUETOOTH_SCAN,
-    ].filter(Boolean); // filter out undefined on older Android
+    const below12 = _isAndroidBelow12();
+    const PERMISSIONS = (
+      below12
+        ? includeScan
+          ? [perms.ACCESS_FINE_LOCATION]
+          : []
+        : includeScan
+          ? [perms.BLUETOOTH_CONNECT, perms.BLUETOOTH_SCAN]
+          : [perms.BLUETOOTH_CONNECT]
+    ).filter(Boolean);
 
     if (PERMISSIONS.length === 0) {
-      resolve();
+      resolve(true);
       return;
     }
 
     perms.requestPermissions(
       PERMISSIONS,
       (status: any) => {
-        // Check if all granted
-        const allGranted = PERMISSIONS.every(
-          (p: string) => status.results?.[p] === true || status[p] === true
-        );
+        const allGranted =
+          typeof status?.hasPermission === "boolean"
+            ? status.hasPermission
+            : PERMISSIONS.every(
+                (p: string) => status?.results?.[p] === true || status?.[p] === true
+              );
         if (!allGranted) {
-          // Some denied — we still resolve, the BT call will fail with a clear message
-          console.warn("[NativePrinter] Bluetooth permission denied by user");
+          console.warn("[NativePrinter] Bluetooth permission denied by user", status);
         }
-        resolve();
+        resolve(allGranted);
       },
       () => {
-        // Error requesting — continue anyway
-        resolve();
+        // Error requesting via permissions plugin — let BluetoothSerial.java handle/report
+        resolve(true);
       }
     );
+  }).finally(() => {
+    _permissionRequestPromise = null;
   });
+
+  return _permissionRequestPromise;
+}
+
+async function _ensureBluetoothEnabled(): Promise<void> {
+  const bt = _getBT();
+  if (typeof bt.isEnabled !== "function") return;
+  const enabled = await new Promise<boolean>((resolve) => {
+    try {
+      bt.isEnabled(
+        () => resolve(true),
+        () => resolve(false)
+      );
+    } catch {
+      resolve(true);
+    }
+  });
+  if (!enabled) {
+    throw new Error("Bluetooth is turned OFF. Please enable Bluetooth and try again.");
+  }
 }
 
 // ─── Promise wrappers around cordova callback style ──────────────────────────
@@ -343,7 +386,13 @@ export const nativePrinterBridge = {
    * Returns list of already-paired Bluetooth devices.
    */
   async discoverBluetooth(): Promise<BluetoothDevice[]> {
-    await _requestBluetoothPermissions();
+    await _ensureBluetoothEnabled();
+    const granted = await _requestBluetoothPermissions(false);
+    if (!granted) {
+      throw new Error(
+        "Bluetooth permission (Nearby devices) denied. Allow it in App Settings to view paired printers."
+      );
+    }
     try {
       return await _btList();
     } catch (err) {
@@ -359,7 +408,15 @@ export const nativePrinterBridge = {
   async discoverUnpairedBluetooth(
     onFound?: (d: BluetoothDevice) => void
   ): Promise<BluetoothDevice[]> {
-    await _requestBluetoothPermissions();
+    await _ensureBluetoothEnabled();
+    const granted = await _requestBluetoothPermissions(true);
+    if (!granted) {
+      throw new Error(
+        _isAndroidBelow12()
+          ? "Location permission is required to scan nearby Bluetooth devices."
+          : "Bluetooth scan/connect permissions (Nearby devices) denied. Allow them in App Settings."
+      );
+    }
     try {
       return await _btDiscoverUnpaired(onFound);
     } catch (err) {
@@ -369,10 +426,36 @@ export const nativePrinterBridge = {
   },
 
   /**
+   * Opens Android's native Bluetooth settings screen so the user can pair a printer.
+   */
+  async openBluetoothSettings(): Promise<boolean> {
+    try {
+      const bt = _getBT();
+      if (typeof bt.showBluetoothSettings !== "function") return false;
+      await new Promise<void>((resolve, reject) => {
+        bt.showBluetoothSettings(
+          () => resolve(),
+          (err: any) => reject(new Error(String(err)))
+        );
+      });
+      return true;
+    } catch (err) {
+      console.warn("[NativePrinter] Could not open Bluetooth settings:", err);
+      return false;
+    }
+  },
+
+  /**
    * Connect to Bluetooth Classic (SPP) printer by MAC address.
    */
   async connectBluetooth(address: string, name?: string): Promise<boolean> {
-    await _requestBluetoothPermissions();
+    const granted = await _requestBluetoothPermissions(false);
+    if (!granted) {
+      console.warn("[NativePrinter] Cannot connect: Bluetooth permission denied");
+      _connected = false;
+      _notify();
+      return false;
+    }
     try {
       if (_connected && _connectionType === "bluetooth") {
         await _btDisconnect().catch(() => {});

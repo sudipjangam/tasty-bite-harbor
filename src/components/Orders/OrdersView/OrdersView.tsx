@@ -76,7 +76,7 @@ const OrdersView = ({
   const [sortOrder, setSortOrder] = useState<string>("newest");
   const isMobile = useIsMobile();
   const { toast } = useToast();
-  const { restaurantName } = useRestaurantId();
+  const { restaurantName, restaurantId } = useRestaurantId();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const { isRole, user } = useAuth();
   const canViewRevenue = Boolean(user?.role_has_full_access || isRole("admin") || isRole("manager") || isRole("owner"));
@@ -143,19 +143,23 @@ const OrdersView = ({
       sourceFilter,
     ],
     queryFn: async () => {
-      const { data: profile } = await supabase
-        .from("profiles")
-        .select("restaurant_id")
-        .eq("id", (await supabase.auth.getUser()).data.user?.id)
-        .maybeSingle();
+      let targetRestaurantId = restaurantId;
+      if (!targetRestaurantId) {
+        const { data: profile } = await supabase
+          .from("profiles")
+          .select("restaurant_id")
+          .eq("id", (await supabase.auth.getUser()).data.user?.id)
+          .maybeSingle();
+        targetRestaurantId = profile?.restaurant_id || null;
+      }
 
-      if (!profile?.restaurant_id) throw new Error("No restaurant found for user");
+      if (!targetRestaurantId) throw new Error("No restaurant found for user");
 
       const dateRange = getDateRange(dateFilter);
       let query = supabase
         .from("orders")
         .select("*")
-        .eq("restaurant_id", profile.restaurant_id)
+        .eq("restaurant_id", targetRestaurantId)
         .gte("created_at", dateRange.start.toISOString())
         .lte("created_at", dateRange.end.toISOString());
 
@@ -177,8 +181,27 @@ const OrdersView = ({
       dateFilter,
       customDateRange?.from?.toISOString(),
       customDateRange?.to?.toISOString(),
+      sourceFilter,
     ],
+    filter: restaurantId ? { column: "restaurant_id", value: restaurantId } : null,
     schema: "public",
+    debounceMs: 80,
+  });
+
+  useRealtimeSubscription({
+    table: "kitchen_orders",
+    queryKey: ["all-orders"],
+    filter: restaurantId ? { column: "restaurant_id", value: restaurantId } : null,
+    schema: "public",
+    debounceMs: 80,
+  });
+
+  useRealtimeSubscription({
+    table: "pos_transactions",
+    queryKey: ["all-orders"],
+    filter: restaurantId ? { column: "restaurant_id", value: restaurantId } : null,
+    schema: "public",
+    debounceMs: 80,
   });
 
   const handleOrderAdded = useCallback(() => {

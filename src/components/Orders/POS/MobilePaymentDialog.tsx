@@ -1090,15 +1090,17 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
     }
 
     try {
-      const { data: ko, error: koErr } = await supabase
-        .from("kitchen_orders")
-        .select("order_id")
-        .eq("id", orderId)
-        .maybeSingle();
+      let targetOrderId: string | null = linkedOrderId ?? orderId;
+      if (!(linkedOrderId && linkedOrderId !== orderId)) {
+        const { data: ko, error: koErr } = await supabase
+          .from("kitchen_orders")
+          .select("order_id")
+          .eq("id", orderId)
+          .maybeSingle();
 
-      if (koErr) throw koErr;
-
-      const targetOrderId = ko?.order_id ?? linkedOrderId ?? orderId;
+        if (koErr) throw koErr;
+        targetOrderId = ko?.order_id ?? linkedOrderId ?? orderId;
+      }
       if (!targetOrderId) return;
 
       // Only set payment_status to pending if not already paid
@@ -1188,46 +1190,64 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
         tableNumber,
       });
 
-      if (hasPrintedRef.current !== billSignature) {
-        await thermalPrinterService.printReceipt({
-          restaurantName: rName,
-          address: rAddress,
-          phone: rPhone,
-          gstin: rGstin,
-          billNumber: `#${Date.now().toString().slice(-6)}`,
-          date: new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }),
-          time: new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
-          tableName: tableNumber || undefined,
-          customerName: customerName || undefined,
-          customerMobile: customerMobile || undefined,
-          serverName: serverName || undefined,
-          items: printItems.map((i) => ({
-            ...i,
-            price: getItemUnitPrice(i),
-          })),
-          subtotal: printSubtotal,
-          cgst: 0,
-          sgst: 0,
-          discount: printDiscount,
-          netAmount: printTotal,
-          currencySymbol,
-          upiId,
-        });
+      const shouldPrint = hasPrintedRef.current !== billSignature;
+      const receiptData = {
+        restaurantName: rName,
+        address: rAddress,
+        phone: rPhone,
+        gstin: rGstin,
+        billNumber: `#${Date.now().toString().slice(-6)}`,
+        date: new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }),
+        time: new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
+        tableName: tableNumber || undefined,
+        customerName: customerName || undefined,
+        customerMobile: customerMobile || undefined,
+        serverName: serverName || undefined,
+        items: printItems.map((i) => ({
+          ...i,
+          price: getItemUnitPrice(i),
+        })),
+        subtotal: printSubtotal,
+        cgst: 0,
+        sgst: 0,
+        discount: printDiscount,
+        netAmount: printTotal,
+        currencySymbol,
+        upiId,
+      };
+
+      const markPendingPromise = step !== "success" ? handleMarkPaymentPending() : null;
+
+      if (shouldPrint) {
         hasPrintedRef.current = billSignature;
+        // Fire-and-forget Bluetooth/thermal print so UI closes immediately without stalling 2–6s
+        void thermalPrinterService
+          .printReceipt(receiptData)
+          .catch((printErr: any) => {
+            hasPrintedRef.current = "";
+            toast({ title: "Print failed", description: printErr?.message, variant: "destructive" });
+          })
+          .finally(() => {
+            isPrintingRef.current = false;
+            setIsPrinting(false);
+          });
       }
 
-      if (step !== "success") {
-        await handleMarkPaymentPending();
+      if (markPendingPromise) {
+        await markPendingPromise;
         toast({ title: "Bill printed ✓" });
         onClose();
       } else {
-        toast({ title: "Receipt printed ✓" });
+        toast({ title: "Receipt printing..." });
+      }
+      if (!shouldPrint) {
+        isPrintingRef.current = false;
+        setIsPrinting(false);
       }
     } catch (err: any) {
-      toast({ title: "Print failed", description: err?.message, variant: "destructive" });
-    } finally {
       isPrintingRef.current = false;
       setIsPrinting(false);
+      toast({ title: "Print failed", description: err?.message, variant: "destructive" });
     }
   }, [activeRestaurantId, restaurantInfo, paymentSettings, tableNumber, customerName, customerMobile, serverName, localItems, getItemUnitPrice, subtotal, totalDiscount, finalTotal, currencySymbol, step, handleMarkPaymentPending, onClose, toast]);
 
@@ -1413,10 +1433,8 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
         : discountNotes || undefined;
       const trimmedNcReason = ncReason.trim();
 
-      // Avoid blocking on Supabase refresh requests while offline; preserve online session lookup
-      const user = isOffline
-        ? authUser
-        : (await supabase.auth.getSession()).data?.session?.user ?? authUser;
+      // Use cached authUser directly so checkout never stalls on a session refresh network call
+      const user = authUser;
 
       const serializedItems = localItems.map((i) => ({
         id: i.id || crypto.randomUUID(),
@@ -1693,117 +1711,145 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
           }
           const settlement = onlineSettlementRef.current;
 
-          // First try: treat orderId as a kitchen_orders.id
-          const { data: ko, error: koLookupErr } = await supabase
-            .from("kitchen_orders")
-            .select("order_id")
-            .eq("id", orderId)
-            .maybeSingle();
-          if (koLookupErr) throw koLookupErr;
-          if (attemptId !== paymentAttemptRef.current) return;
+          let isKitchenOrderId = false;
+          let targetOrderId: string | null = linkedOrderId ?? orderId;
+          if (linkedOrderId && linkedOrderId !== orderId) {
+            isKitchenOrderId = true;
+            targetOrderId = linkedOrderId;
+          } else {
+            // First try: treat orderId as a kitchen_orders.id
+            const { data: ko, error: koLookupErr } = await supabase
+              .from("kitchen_orders")
+              .select("order_id")
+              .eq("id", orderId)
+              .maybeSingle();
+            if (koLookupErr) throw koLookupErr;
+            if (attemptId !== paymentAttemptRef.current) return;
 
-          // orderId may be kitchen_orders.id (POS/QSR) OR orders.id (Orders Management).
-          // Use the linked order_id when available; otherwise use linkedOrderId or orderId.
-          const targetOrderId = ko?.order_id ?? linkedOrderId ?? orderId;
+            isKitchenOrderId = Boolean(ko);
+            // orderId may be kitchen_orders.id (POS/QSR) OR orders.id (Orders Management).
+            targetOrderId = ko?.order_id ?? linkedOrderId ?? orderId;
+          }
 
-          // Update kitchen_order with completed status and updated items/total (H-10: check errors)
-          if (!settlement.koUpdated) {
-            if (ko) {
-              const { error: koUpdateErr } = await supabase.from("kitchen_orders").update({
-                status: "completed",
-                bumped_at: new Date().toISOString(),
-                items: serializedItems,
-                ...(customerName.trim() && { customer_name: customerName.trim() }),
-                ...(customerMobile && { customer_phone: customerMobile }),
-                ...(effectiveIsNC && {
-                  order_type: "nc",
-                  nc_reason: trimmedNcReason,
-                }),
-              }).eq("id", orderId);
-              if (koUpdateErr) throw koUpdateErr;
-            } else {
-              const { error: koUpdateErr } = await supabase.from("kitchen_orders").update({
-                status: "completed",
-                bumped_at: new Date().toISOString(),
-                items: serializedItems,
-                ...(customerName.trim() && { customer_name: customerName.trim() }),
-                ...(customerMobile && { customer_phone: customerMobile }),
-                ...(effectiveIsNC && {
-                  order_type: "nc",
-                  nc_reason: trimmedNcReason,
-                }),
-              }).eq("order_id", orderId);
-              if (koUpdateErr) throw koUpdateErr;
-            }
+          const nowPaidIso = new Date().toISOString();
+
+          const koUpdatePromise = !settlement.koUpdated
+            ? (isKitchenOrderId
+                ? supabase
+                    .from("kitchen_orders")
+                    .update({
+                      status: "completed",
+                      bumped_at: nowPaidIso,
+                      items: serializedItems,
+                      ...(customerName.trim() && { customer_name: customerName.trim() }),
+                      ...(customerMobile && { customer_phone: customerMobile }),
+                      ...(effectiveIsNC && {
+                        order_type: "nc",
+                        nc_reason: trimmedNcReason,
+                      }),
+                    })
+                    .eq("id", orderId)
+                : supabase
+                    .from("kitchen_orders")
+                    .update({
+                      status: "completed",
+                      bumped_at: nowPaidIso,
+                      items: serializedItems,
+                      ...(customerName.trim() && { customer_name: customerName.trim() }),
+                      ...(customerMobile && { customer_phone: customerMobile }),
+                      ...(effectiveIsNC && {
+                        order_type: "nc",
+                        nc_reason: trimmedNcReason,
+                      }),
+                    })
+                    .eq("order_id", orderId))
+            : null;
+
+          const orderUpdatePromise =
+            targetOrderId && !settlement.orderUpdated
+              ? supabase
+                  .from("orders")
+                  .update({
+                    payment_status: finalPaymentStatus,
+                    payment_method: finalPaymentMethod,
+                    status: effectiveIsNC ? "nc" : "completed",
+                    total: finalTotalAmount,
+                    items: formattedOrderItems,
+                    updated_at: nowPaidIso,
+                    discount_amount: finalDiscountAmount,
+                    discount_percentage: finalDiscountPct,
+                    promotion_code: effectiveIsNC ? null : (appliedPromo?.promotion_code || appliedPromo?.code || null),
+                    promotion_name: effectiveIsNC ? null : (appliedPromo?.name || null),
+                    ...(finalDiscountNotes && { discount_notes: finalDiscountNotes }),
+                    ...(effectiveIsNC && {
+                      original_subtotal: subtotal,
+                      order_type: "non-chargeable",
+                      nc_reason: trimmedNcReason,
+                    }),
+                    ...(splitData && { split_payments: splitData }),
+                    ...(customerName.trim() && { customer_name: customerName.trim() }),
+                    ...(customerMobile && { customer_phone: customerMobile }),
+                  })
+                  .eq("id", targetOrderId)
+              : null;
+
+          const txnInsertPromise =
+            !effectiveIsNC && restaurantId && !settlement.txnInserted
+              ? supabase.from("pos_transactions").insert({
+                  id: settlement.txnId,
+                  restaurant_id: restaurantId,
+                  order_id: targetOrderId || null,
+                  kitchen_order_id: isKitchenOrderId ? orderId : null,
+                  amount: finalTotal,
+                  payment_method: finalPaymentMethod,
+                  status: finalPaymentMethod === "pay_later" ? "pending" : "completed",
+                  customer_name: customerName || null,
+                  customer_phone: customerMobile || null,
+                  staff_id: user?.id || null,
+                  discount_amount: totalDiscount,
+                  promotion_id: appliedPromo?.id || null,
+                  ...(splitData && { split_payments: splitData }),
+                })
+              : null;
+
+          const [koRes, orderRes, txnRes] = await Promise.all([
+            koUpdatePromise,
+            orderUpdatePromise,
+            txnInsertPromise,
+          ]);
+
+          if (koRes) {
+            if (koRes.error) throw koRes.error;
             settlement.koUpdated = true;
-            if (attemptId !== paymentAttemptRef.current) return;
           }
-
-          if (targetOrderId && !settlement.orderUpdated) {
-            const { error: orderUpdateErr } = await supabase.from("orders").update({
-              payment_status: finalPaymentStatus,
-              payment_method: finalPaymentMethod,
-              status: effectiveIsNC ? "nc" : "completed",
-              total: finalTotalAmount,
-              items: formattedOrderItems,
-              updated_at: new Date().toISOString(),
-              discount_amount: finalDiscountAmount,
-              discount_percentage: finalDiscountPct,
-              promotion_code: effectiveIsNC ? null : (appliedPromo?.promotion_code || appliedPromo?.code || null),
-              promotion_name: effectiveIsNC ? null : (appliedPromo?.name || null),
-              ...(finalDiscountNotes && { discount_notes: finalDiscountNotes }),
-              ...(effectiveIsNC && {
-                original_subtotal: subtotal,
-                order_type: "non-chargeable",
-                nc_reason: trimmedNcReason,
-              }),
-              ...(splitData && { split_payments: splitData }),
-              ...(customerName.trim() && { customer_name: customerName.trim() }),
-              ...(customerMobile && { customer_phone: customerMobile }),
-            }).eq("id", targetOrderId);
-            if (orderUpdateErr) throw orderUpdateErr;
+          if (orderRes) {
+            if (orderRes.error) throw orderRes.error;
             settlement.orderUpdated = true;
-            if (attemptId !== paymentAttemptRef.current) return;
           }
+          if (txnRes) {
+            if (txnRes.error) throw txnRes.error;
+            settlement.txnInserted = true;
+          }
+          if (attemptId !== paymentAttemptRef.current) return;
 
           onOrderUpdated?.();
           pendingOfflineTxnIdRef.current = null; // C-3: clear on success
 
-          // Log transaction
-          if (!effectiveIsNC && restaurantId && !settlement.txnInserted) {
-            const { error: txnErr } = await supabase.from("pos_transactions").insert({
-              id: settlement.txnId,
-              restaurant_id: restaurantId,
-              order_id: targetOrderId || null,
-              kitchen_order_id: ko ? orderId : null,
-              amount: finalTotal,
-              payment_method: finalPaymentMethod,
-              status: finalPaymentMethod === "pay_later" ? "pending" : "completed",
-              customer_name: customerName || null,
-              customer_phone: customerMobile || null,
-              staff_id: user?.id || null,
-              discount_amount: totalDiscount,
-              promotion_id: appliedPromo?.id || null,
-              ...(splitData && { split_payments: splitData }),
-            });
-            if (txnErr) throw txnErr;
-            settlement.txnInserted = true;
-            if (attemptId !== paymentAttemptRef.current) return;
-          }
-
-          // Log promo usage
+          // Fire-and-forget promo usage logging so it never blocks Payment Received screen
           if (appliedPromo && restaurantId) {
-            await supabase.functions.invoke("log-promotion-usage", {
-              body: {
-                orderId,
-                promotionId: appliedPromo.id,
-                restaurantId,
-                customerName: customerName || "Walk-in Customer",
-                customerPhone: customerMobile || null,
-                orderTotal: finalTotal,
-                discountAmount: promoDiscountAmt,
-              },
-            }).catch(console.error);
+            void supabase.functions
+              .invoke("log-promotion-usage", {
+                body: {
+                  orderId,
+                  promotionId: appliedPromo.id,
+                  restaurantId,
+                  customerName: customerName || "Walk-in Customer",
+                  customerPhone: customerMobile || null,
+                  orderTotal: finalTotal,
+                  discountAmount: promoDiscountAmt,
+                },
+              })
+              .catch(console.error);
           }
           if (onlineSettlementRef.current?.attemptId === attemptId) {
             onlineSettlementRef.current = null;
@@ -1816,36 +1862,40 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
           if (attemptId !== paymentAttemptRef.current) return;
         }
 
-        // ── CRM sync (earn points) ───────────────────────────────────────────
+        // ── Background CRM sync & loyalty redemption (non-blocking) ─────────
         if (customerName.trim()) {
-          const pts = await syncCustomerToCRM({
+          void syncCustomerToCRM({
             customerName: customerName.trim(),
             customerPhone: customerMobile || undefined,
             orderTotal: finalTotal,
             orderId: orderId || undefined,
             source: tableNumber ? "pos" : "qsr",
-          }).catch(() => null);
-          if (attemptId === paymentAttemptRef.current && (pts as any)?.pointsAwarded) {
-            setLoyaltyPointsAwarded((pts as any).pointsAwarded);
-          }
+          })
+            .then((pts) => {
+              if (attemptId === paymentAttemptRef.current && (pts as any)?.pointsAwarded) {
+                setLoyaltyPointsAwarded((pts as any).pointsAwarded);
+              }
+            })
+            .catch(() => null);
         }
 
-        // ── Loyalty redemption: insert loyalty_transactions redeem row ────────
         if (pointsToRedeem > 0 && customerRecord?.id && restaurantId) {
-          await supabase.from("loyalty_transactions").insert({
-            customer_id: customerRecord.id,
-            restaurant_id: restaurantId,
-            transaction_type: "redeem",
-            points: -pointsToRedeem,
-            order_id: orderId || null,
-            notes: `Redeemed at checkout — ${currencySymbol}${loyaltyDiscount.toFixed(2)} off`,
+          void Promise.all([
+            supabase.from("loyalty_transactions").insert({
+              customer_id: customerRecord.id,
+              restaurant_id: restaurantId,
+              transaction_type: "redeem",
+              points: -pointsToRedeem,
+              order_id: orderId || null,
+              notes: `Redeemed at checkout — ${currencySymbol}${loyaltyDiscount.toFixed(2)} off`,
+            }),
+            supabase
+              .from("customers")
+              .update({ loyalty_points: (customerRecord.loyalty_points || 0) - pointsToRedeem })
+              .eq("id", customerRecord.id),
+          ]).catch((err) => {
+            console.warn("MobilePaymentDialog: loyalty redemption background error", err);
           });
-
-          // Update customer's loyalty_points balance in DB
-          await supabase
-            .from("customers")
-            .update({ loyalty_points: (customerRecord.loyalty_points || 0) - pointsToRedeem })
-            .eq("id", customerRecord.id);
         }
       }
 

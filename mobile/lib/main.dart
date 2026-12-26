@@ -14,6 +14,7 @@ import 'core/offline/connectivity_service.dart';
 import 'core/offline/offline_status_banner.dart';
 import 'core/offline/offline_sync_manager.dart';
 import 'core/responsive/responsive_layout.dart';
+import 'core/services/app_update_service.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/theme_controller.dart';
 import 'features/aggregators/presentation/aggregators_screen.dart';
@@ -171,6 +172,15 @@ class _MainNavigationShellState extends State<MainNavigationShell>
     ThermalPrinterService().initPreferences().then((_) {
       ThermalPrinterService().autoReconnect();
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkAppUpdates());
+  }
+
+  Future<void> _checkAppUpdates() async {
+    final status = await AppUpdateService.checkForUpdates();
+    if (!mounted || status == null) return;
+    if (status.isMandatory || status.isUpdateAvailable) {
+      await AppUpdateService.showUpdateDialog(context, status);
+    }
   }
 
   Future<void> _checkBiometricStartup() async {

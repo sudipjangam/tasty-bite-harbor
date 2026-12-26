@@ -302,6 +302,88 @@ describe("executeOnlineTableShift", () => {
       }),
     ).rejects.toThrow(/Permission denied during updating table status/);
   });
+
+  it("allows shift onto destination with stale 'occupied' flag and historical paid pending rows", async () => {
+    mockRpc.mockResolvedValueOnce({
+      data: null,
+      error: { code: "PGRST202", message: "Could not find the function public.shift_table" },
+    });
+
+    mockTableData = {
+      restaurant_tables: [
+        { id: "t1", name: "Table 1", status: "occupied" },
+        { id: "t2", name: "Table 2", status: "occupied" },
+      ],
+      orders: [
+        {
+          id: "ord-live",
+          table_id: "t1",
+          entity_name: "Table 1",
+          customer_name: "Table 1",
+          delivery_notes: null,
+          items: ["1x Tea"],
+          kitchen_items: [],
+          total: 40,
+          status: "pending",
+          payment_status: "pending",
+          reservation_id: null,
+          created_at: "2026-12-21T04:00:00Z",
+        },
+        {
+          id: "ord-old-paid",
+          table_id: "t2",
+          entity_name: "Table 2",
+          customer_name: "Table 2",
+          delivery_notes: null,
+          items: ["1x Coffee"],
+          kitchen_items: [],
+          total: 80,
+          status: "pending",
+          payment_status: "paid",
+          reservation_id: null,
+          created_at: "2026-09-10T10:00:00Z",
+        },
+      ],
+      kitchen_orders: [
+        {
+          id: "ko-live",
+          order_id: "ord-live",
+          table_number: "Table 1",
+          source: "QSR-Table 1",
+          customer_name: "Table 1",
+          items: [{ name: "Tea", quantity: 1 }],
+          item_completion_status: [false],
+          status: "new",
+          created_at: "2026-12-21T04:00:00Z",
+        },
+        {
+          id: "ko-old-paid",
+          order_id: "ord-old-paid",
+          table_number: "Table 2",
+          source: "QSR-Table 2",
+          customer_name: "Table 2",
+          items: [{ name: "Coffee", quantity: 1 }],
+          item_completion_status: [false],
+          status: "pending",
+          created_at: "2026-09-10T10:00:00Z",
+        },
+      ],
+      customer_order_sessions: [],
+      table_reservations: [],
+    };
+
+    const res = await executeOnlineTableShift({
+      restaurantId: "rest-1",
+      fromTableId: "t1",
+      fromTableName: "Table 1",
+      toTableId: "t2",
+      toTableName: "Table 2",
+    });
+
+    expect(res.success).toBe(true);
+    expect(res.shiftedOrdersCount).toBe(1);
+    expect(res.shiftedKitchenOrdersCount).toBe(1);
+  });
 });
 
 describe("shiftTable offline & snapshot sync", () => {

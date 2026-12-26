@@ -4,7 +4,6 @@ import { format, subDays, startOfWeek, addDays, isSameDay } from "date-fns";
 import { useExpenseData } from "./useExpenseData";
 import { useRealTimeBusinessData } from "./useRealTimeBusinessData";
 import { useRestaurantId } from "./useRestaurantId";
-import { useRealtimeSubscription } from "./useRealtimeSubscription";
 
 // Define proper types for inventory items
 interface InventoryItem {
@@ -78,21 +77,6 @@ export const useBusinessDashboardData = () => {
   const { restaurantId, isLoading: isRestaurantLoading } = useRestaurantId();
   const { data: expenseDataFromHook } = useExpenseData();
   const { data: realTimeData } = useRealTimeBusinessData();
-
-  // Setup heavy debounced real-time subscriptions for all related tables (scoped to restaurant)
-  const subscriptionConfig = {
-    queryKey: ["business-dashboard-data", restaurantId],
-    schema: "public",
-    filter: restaurantId ? { column: "restaurant_id", value: restaurantId } : null,
-    enabled: !!restaurantId,
-    debounceMs: 5000 // 5 seconds debounce to prevent refetch thrashing
-  };
-
-  useRealtimeSubscription({ table: "orders", ...subscriptionConfig });
-  useRealtimeSubscription({ table: "inventory_items", ...subscriptionConfig });
-  useRealtimeSubscription({ table: "staff", ...subscriptionConfig });
-  useRealtimeSubscription({ table: "promotion_campaigns", ...subscriptionConfig });
-  useRealtimeSubscription({ table: "daily_revenue_stats", ...subscriptionConfig });
 
   return useQuery({
     queryKey: ["business-dashboard-data", restaurantId],
@@ -776,5 +760,9 @@ export const useBusinessDashboardData = () => {
       };
     },
     enabled: !!restaurantId && !isRestaurantLoading,
+    staleTime: 5 * 60 * 1000,
+    refetchInterval: 5 * 60 * 1000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
   });
 };

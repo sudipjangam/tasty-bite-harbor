@@ -12,12 +12,15 @@ import '../../../core/offline/offline_sync_manager.dart';
 import '../../../core/offline/offline_status_banner.dart';
 import '../../../core/offline/order_payload_helper.dart';
 import '../../../core/responsive/responsive_layout.dart';
+import '../../../core/services/whatsapp_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../pos/bloc/cart_bloc.dart';
+import '../../pos/data/pos_catalog_repository.dart';
 import '../../pos/models/pos_models.dart';
 import '../../pos/presentation/payment_dialog.dart';
 import '../../pos/presentation/widgets/held_orders_sheet.dart';
 import '../../pos/presentation/widgets/modifier_dialog.dart';
+import '../../pos/presentation/widgets/size_variant_picker_sheet.dart';
 import 'daily_summary_sheet.dart';
 
 class QuickServeCounterScreen extends StatefulWidget {
@@ -76,53 +79,11 @@ class _QuickServeCounterScreenState extends State<QuickServeCounterScreen> {
     if (rid == null || rid.isEmpty) return;
     setState(() => _loadingCatalog = true);
 
-    List<Map<String, dynamic>> rows = [];
-    if (ConnectivityService().isOnline.value) {
-      try {
-        final res = await SupabaseConfig.client
-            .from('menu_items')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('name');
-        rows = List<Map<String, dynamic>>.from(res);
-        await OfflineSyncManager().saveSnapshot('menu_items', rid, rows);
-        ConnectivityService().reportNetworkSuccess();
-      } catch (e) {
-        debugPrint('[QuickServeCounter] menu load note: $e');
-        ConnectivityService().reportNetworkFailure();
-      }
-    }
-
-    if (rows.isEmpty) {
-      rows = await OfflineSyncManager().loadSnapshot('menu_items', rid);
-    }
+    final items = await PosCatalogRepository.loadCatalog(rid);
 
     if (!mounted) return;
     setState(() {
-      _catalog = rows.map((row) {
-        final rawMods = row['modifiers'];
-        final mods = <MenuItemModifier>[];
-        if (rawMods is List) {
-          for (final m in rawMods) {
-            if (m is Map) {
-              mods.add(MenuItemModifier.fromJson(Map<String, dynamic>.from(m)));
-            }
-          }
-        }
-        return MenuItem(
-          id: row['id']?.toString() ?? '',
-          name: row['name']?.toString() ?? '',
-          category: row['category']?.toString() ?? 'General',
-          price: (row['price'] as num?)?.toDouble() ??
-              double.tryParse(row['price']?.toString() ?? '0') ??
-              0.0,
-          description: row['description']?.toString(),
-          imageUrl: row['image_url']?.toString(),
-          isAvailable: row['is_available'] as bool? ?? true,
-          isVeg: row['is_veg'] as bool? ?? true,
-          modifiers: mods,
-        );
-      }).toList();
+      _catalog = items;
       _loadingCatalog = false;
     });
   }
@@ -196,7 +157,28 @@ class _QuickServeCounterScreenState extends State<QuickServeCounterScreen> {
   }
 
   void _quickAddItem(BuildContext ctx, MenuItem item) {
+    if (item.hasVariants) {
+      SizeVariantPickerSheet.show(
+        ctx,
+        item: item,
+        currencyFormatter: _currency,
+        onSelected: (resolved) => _addResolvedCounterItem(ctx, resolved),
+      );
+      return;
+    }
+    _addResolvedCounterItem(ctx, item);
+  }
+
+  void _addResolvedCounterItem(BuildContext ctx, MenuItem item) {
     final bloc = ctx.read<CartBloc>();
+    if (item.modifiers.isNotEmpty) {
+      ModifierDialog.show(
+        ctx,
+        item: item,
+        onAddToCart: (cartItem) => bloc.add(CartItemAdded(cartItem)),
+      );
+      return;
+    }
     bloc.add(
       CartItemAdded(
         CartItem(
@@ -357,6 +339,15 @@ class _QuickServeCounterScreenState extends State<QuickServeCounterScreen> {
         items: kitchenItems,
       );
       await ThermalPrinterService().printBuffer(bytes: kotBytes);
+    }
+
+    if (!isNc && custPhone != null && custPhone.trim().isNotEmpty) {
+      WhatsAppBillService.sendOrderBill(
+        phone: custPhone.trim(),
+        total: cartState.grandTotal,
+        customerName: custName,
+        orderId: orderId,
+      );
     }
 
     if (!ctx.mounted) return;
@@ -795,7 +786,7 @@ class _QuickServeCounterScreenState extends State<QuickServeCounterScreen> {
         maxCrossAxisExtent: 190,
         mainAxisSpacing: 10,
         crossAxisSpacing: 10,
-        childAspectRatio: 1.05,
+        childAspectRatio: 0.96,
       ),
       itemCount: items.length,
       itemBuilder: (_, idx) {
@@ -805,12 +796,16 @@ class _QuickServeCounterScreenState extends State<QuickServeCounterScreen> {
           currency: _currency,
           onTap: () => _quickAddItem(context, item),
           onLongPress: () {
-            ModifierDialog.show(
-              context,
-              item: item,
-              onAddToCart: (cartItem) =>
-                  context.read<CartBloc>().add(CartItemAdded(cartItem)),
-            );
+            if (item.hasVariants) {
+              _quickAddItem(context, item);
+            } else {
+              ModifierDialog.show(
+                context,
+                item: item,
+                onAddToCart: (cartItem) =>
+                    context.read<CartBloc>().add(CartItemAdded(cartItem)),
+              );
+            }
           },
         );
       },
@@ -950,16 +945,42 @@ class _MenuQuickTile extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Expanded(
-                child: Text(
-                  item.name,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.poppins(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: context.textColor,
-                    height: 1.25,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.poppins(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: context.textColor,
+                        height: 1.25,
+                      ),
+                    ),
+                    if (item.hasVariants) ...[
+                      const SizedBox(height: 4),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.primary.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '${item.variants.length} Sizes',
+                          style: GoogleFonts.inter(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.primary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
               Row(
@@ -1028,15 +1049,18 @@ class _CounterCartPanel extends StatelessWidget {
                 children: [
                   Row(
                     children: [
-                      Text(
-                        'Counter Bill • #$nextTokenNumber',
-                        style: GoogleFonts.poppins(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: ctx.textColor,
+                      Expanded(
+                        child: Text(
+                          'Counter Bill • #$nextTokenNumber',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.poppins(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: ctx.textColor,
+                          ),
                         ),
                       ),
-                      const Spacer(),
                       if (state.items.isNotEmpty)
                         TextButton(
                           onPressed: () => ctx.read<CartBloc>().add(const CartCleared()),

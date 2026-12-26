@@ -434,7 +434,8 @@ export const QSActiveOrders: React.FC<QSActiveOrdersProps> = ({
   useEffect(() => {
     if (!restaurantId || !isOpen) return;
 
-    // M-21: Coalesce burst realtime query invalidations within a 300ms window
+    // Coalesce burst realtime query invalidations within an 80ms window
+    // and patch matching active order rows immediately from payload.new/old
     let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
     const invalidateOrderQueries = () => {
       queryClient.invalidateQueries({ queryKey: ["qs-active-orders"] });
@@ -446,7 +447,7 @@ export const QSActiveOrders: React.FC<QSActiveOrdersProps> = ({
       coalesceTimer = setTimeout(() => {
         coalesceTimer = null;
         invalidateOrderQueries();
-      }, 300);
+      }, 80);
     };
 
     const handleLocalRefresh = () => {
@@ -466,14 +467,70 @@ export const QSActiveOrders: React.FC<QSActiveOrdersProps> = ({
           filter: `restaurant_id=eq.${restaurantId}`,
         },
         (payload: any) => {
+          const eventType = payload?.eventType;
+          const nextRow = payload?.new;
+          const oldRow = payload?.old;
+
+          if (eventType === "UPDATE" && nextRow?.id) {
+            const visibleStatuses = new Set([
+              "pending",
+              "preparing",
+              "ready",
+              "served",
+              "completed",
+            ]);
+            queryClient.setQueryData<ActiveOrder[]>(
+              ["qs-active-orders", restaurantId],
+              (prev) => {
+                if (!Array.isArray(prev)) return prev;
+                if (
+                  nextRow.status &&
+                  !visibleStatuses.has(String(nextRow.status).toLowerCase())
+                ) {
+                  return prev.filter((o) => o.id !== nextRow.id);
+                }
+                let matched = false;
+                const updated = prev.map((o) => {
+                  if (o.id !== nextRow.id) return o;
+                  matched = true;
+                  return {
+                    ...o,
+                    ...(nextRow.status !== undefined && { status: nextRow.status }),
+                    ...(nextRow.payment_status !== undefined && {
+                      payment_status: nextRow.payment_status,
+                    }),
+                    ...(nextRow.payment_method !== undefined && {
+                      payment_method: nextRow.payment_method,
+                    }),
+                    ...(nextRow.item_completion_status !== undefined && {
+                      item_completion_status: nextRow.item_completion_status,
+                    }),
+                    ...(nextRow.total !== undefined && { total: nextRow.total }),
+                    ...(Array.isArray(nextRow.items) && { items: nextRow.items }),
+                    ...(nextRow.updated_at !== undefined && {
+                      updated_at: nextRow.updated_at,
+                    }),
+                  };
+                });
+                return matched ? updated : prev;
+              },
+            );
+          } else if (eventType === "DELETE" && oldRow?.id) {
+            queryClient.setQueryData<ActiveOrder[]>(
+              ["qs-active-orders", restaurantId],
+              (prev) =>
+                Array.isArray(prev) ? prev.filter((o) => o.id !== oldRow.id) : prev,
+            );
+          }
+
           scheduleCoalescedInvalidate();
 
           if (
-            payload.eventType === "UPDATE" &&
-            payload.new &&
-            payload.old &&
-            payload.new.status === "ready" &&
-            payload.old.status !== "ready"
+            eventType === "UPDATE" &&
+            nextRow &&
+            oldRow &&
+            nextRow.status === "ready" &&
+            oldRow.status !== "ready"
           ) {
             playReadyChimeRef.current();
           }

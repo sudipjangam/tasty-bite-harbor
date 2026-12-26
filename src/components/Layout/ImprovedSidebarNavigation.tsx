@@ -35,7 +35,6 @@ import {
   Ban,
   Store,
   Tv,
-  Network,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { getAdminPortalUrl } from "@/utils/subdomain";
@@ -83,7 +82,6 @@ const hrefToComponentMap: Record<string, string> = {
   "/suppliers": "suppliers",
   "/security": "settings.security",
   "/settings": "settings",
-  "/digital-twin": "tables.digital_twin",
   "/franchise": "franchise.dashboard",
   "/aggregators": "aggregators.view",
 };
@@ -145,13 +143,6 @@ const navigationGroups: NavigationGroup[] = [
         icon: Globe,
         href: "/aggregators",
         description: "Swiggy, Zomato & magicpin",
-        requiredPermissions: ["orders.view"],
-      },
-      {
-        title: "Digital Twin",
-        icon: Network,
-        href: "/digital-twin",
-        description: "Interactive outlet blueprint",
         requiredPermissions: ["orders.view"],
       },
       {

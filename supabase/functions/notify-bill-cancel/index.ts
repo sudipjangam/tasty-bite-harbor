@@ -204,8 +204,9 @@ Deno.serve(async (req: Request) => {
       ].join("\n");
     }
 
-    // Attempt WhatsApp delivery via configured provider (non-fatal if unconfigured)
+    // Attempt WhatsApp delivery via Meta Cloud API (non-fatal if outside 24h window)
     let whatsappSent = false;
+    let whatsappError: string | null = null;
     try {
       const waResp = await fetch(
         `${supabaseUrl}/functions/v1/send-whatsapp-cloud`,
@@ -219,46 +220,24 @@ Deno.serve(async (req: Request) => {
             phone: ownerPhone,
             message,
             restaurantId,
+            restaurantName,
+            customerName: restaurant?.name ? `${restaurant.name} Owner` : "Owner",
             messageType: "text",
           }),
         },
       );
-      if (waResp.ok) {
-        const waJson = await waResp.json().catch(() => ({}));
-        whatsappSent = Boolean(waJson?.success);
+      const waJson = await waResp.json().catch(() => ({}));
+      whatsappSent = Boolean(waResp.ok && waJson?.success);
+      if (!whatsappSent) {
+        whatsappError = waJson?.error || `HTTP ${waResp.status}`;
       }
-    } catch (waErr) {
+    } catch (waErr: any) {
+      whatsappError = waErr?.message || "WhatsApp Cloud request failed";
       console.warn("[notify-bill-cancel] WhatsApp cloud send skipped:", waErr);
     }
 
-    if (!whatsappSent) {
-      try {
-        const twilioResp = await fetch(
-          `${supabaseUrl}/functions/v1/send-whatsapp`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${supabaseServiceKey}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              phone: ownerPhone,
-              message,
-              restaurantId,
-              recipientType: "owner",
-            }),
-          },
-        );
-        if (twilioResp.ok) {
-          whatsappSent = true;
-        }
-      } catch (twilioErr) {
-        console.warn("[notify-bill-cancel] Twilio WhatsApp skipped:", twilioErr);
-      }
-    }
-
     return new Response(
-      JSON.stringify({ success: true, whatsappSent }),
+      JSON.stringify({ success: true, whatsappSent, whatsappError }),
       {
         status: 200,
         headers: { ...corsHeaders, "Content-Type": "application/json" },

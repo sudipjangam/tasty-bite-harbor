@@ -3,6 +3,7 @@ import Highcharts from "highcharts";
 import Highcharts3D from "highcharts/highcharts-3d";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { useRestaurantId } from "@/hooks/useRestaurantId";
 import SwadeshiLoader from "@/styles/Loader/SwadeshiLoader";
 
 // Initialize 3D module
@@ -26,14 +27,19 @@ const SAMPLE_DATA: CategoryRevenue[] = [
 
 const RevenuePieChart = () => {
   const chartRef = useRef<HTMLDivElement>(null);
+  const { restaurantId } = useRestaurantId();
 
   const { data: revenueData, isLoading } = useQuery<CategoryRevenue[]>({
-    queryKey: ["revenue-by-order-type"],
+    queryKey: ["revenue-by-order-type", restaurantId],
+    enabled: !!restaurantId,
     queryFn: async () => {
-      // Fetch all orders and group by order_type
+      if (!restaurantId) return SAMPLE_DATA;
+
+      // Fetch restaurant orders and group by order_type
       const { data: orders, error } = await supabase
         .from("orders")
         .select("order_type, total, status")
+        .eq("restaurant_id", restaurantId)
         .in("status", ["completed", "paid", "ready", "pending", "preparing"]);
 
       if (error) throw error;
@@ -65,6 +71,9 @@ const RevenuePieChart = () => {
       return result.length > 0 ? result : SAMPLE_DATA;
     },
     staleTime: 5 * 60 * 1000, // 5 minutes
+    refetchInterval: 5 * 60 * 1000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
   });
 
   useEffect(() => {

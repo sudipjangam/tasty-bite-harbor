@@ -33,6 +33,7 @@ class _KDSScreenState extends State<KDSScreen> {
   late bool _tvMode;
   double _tvFontScale = 1.15;
   List<Map<String, dynamic>> _tickets = [];
+  List<Map<String, dynamic>> _rawKotRows = [];
   RealtimeChannel? _kotChannel;
 
   @override
@@ -83,12 +84,72 @@ class _KDSScreenState extends State<KDSScreen> {
               column: 'restaurant_id',
               value: restaurantId,
             ),
-            callback: (_) => _loadTickets(),
+            callback: _applyRealtimeKotEvent,
           )
           .subscribe();
     } catch (e) {
       debugPrint('[KDSScreen] Realtime setup note: $e');
     }
+  }
+
+  static bool _isActiveKotStatus(dynamic status) {
+    final st = (status ?? '').toString().toLowerCase();
+    return st == 'new' ||
+        st == 'pending' ||
+        st == 'cooking' ||
+        st == 'preparing';
+  }
+
+  void _applyRealtimeKotEvent(PostgresChangePayload payload) {
+    if (!mounted) return;
+    final eventType = payload.eventType;
+    final newRec = Map<String, dynamic>.from(payload.newRecord);
+    final oldRec = Map<String, dynamic>.from(payload.oldRecord);
+
+    if (eventType == PostgresChangeEvent.delete) {
+      final id = oldRec['id']?.toString();
+      if (id == null || id.isEmpty) {
+        _loadTickets();
+        return;
+      }
+      _rawKotRows =
+          _rawKotRows.where((r) => r['id']?.toString() != id).toList();
+      setState(() => _tickets = _mapKotRows(_rawKotRows));
+      return;
+    }
+
+    final id = newRec['id']?.toString();
+    if (id == null || id.isEmpty) {
+      _loadTickets();
+      return;
+    }
+
+    final nextRows = List<Map<String, dynamic>>.from(_rawKotRows);
+    final idx = nextRows.indexWhere((r) => r['id']?.toString() == id);
+    final active = _isActiveKotStatus(newRec['status']);
+
+    if (!active) {
+      if (idx != -1) {
+        nextRows.removeAt(idx);
+      } else {
+        return;
+      }
+    } else if (idx != -1) {
+      nextRows[idx] = {...nextRows[idx], ...newRec};
+    } else {
+      nextRows.add(newRec);
+    }
+
+    nextRows.sort((a, b) {
+      final da = DateTime.tryParse(a['created_at']?.toString() ?? '') ??
+          DateTime.fromMillisecondsSinceEpoch(0);
+      final db = DateTime.tryParse(b['created_at']?.toString() ?? '') ??
+          DateTime.fromMillisecondsSinceEpoch(0);
+      return da.compareTo(db);
+    });
+
+    _rawKotRows = nextRows;
+    setState(() => _tickets = _mapKotRows(_rawKotRows));
   }
 
   List<Map<String, dynamic>> _mapKotRows(List<Map<String, dynamic>> rows) {
@@ -191,6 +252,7 @@ class _KDSScreenState extends State<KDSScreen> {
 
       if (merged.isNotEmpty || !kDebugMode) {
         if (!mounted) return;
+        _rawKotRows = merged;
         setState(() {
           _tickets = _mapKotRows(merged);
           _isLoading = false;

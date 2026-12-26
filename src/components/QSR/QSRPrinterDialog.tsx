@@ -1,13 +1,14 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
-import { Printer, PrinterCheck, RefreshCw, Bluetooth, FileText, Receipt, Check, AlertCircle, Usb, Download } from "lucide-react";
+import { Printer, PrinterCheck, RefreshCw, Bluetooth, FileText, Receipt, Check, AlertCircle, Usb, Download, Signal, Settings } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { thermalPrinterService } from "@/services/thermalPrinterService";
 import { getPaperSize, setPaperSize, nativePrinterBridge, BluetoothDevice } from "@/services/nativePrinterBridge";
 import { Capacitor } from "@capacitor/core";
+import { App as CapacitorApp } from "@capacitor/app";
 import { downloadKioskShortcut } from "@/utils/kioskShortcut";
 
 interface QSRPrinterDialogProps {
@@ -29,50 +30,144 @@ export const QSRPrinterDialog: React.FC<QSRPrinterDialogProps> = ({
   const [isTestPrinting, setIsTestPrinting] = useState(false);
   const isNative = Capacitor.isNativePlatform() || typeof (window as any)?.bluetoothSerial !== "undefined";
   const [pairedDevices, setPairedDevices] = useState<BluetoothDevice[]>([]);
+  const [nearbyDevices, setNearbyDevices] = useState<BluetoothDevice[]>([]);
   const [selectedDeviceAddress, setSelectedDeviceAddress] = useState<string>("");
   const [isLoadingDevices, setIsLoadingDevices] = useState(false);
+  const [isScanningNearby, setIsScanningNearby] = useState(false);
+  const [deviceError, setDeviceError] = useState<string | null>(null);
 
-  const loadPairedDevices = async () => {
+  const availableDevices = useMemo(() => {
+    const seen = new Set<string>();
+    const combined: Array<BluetoothDevice & { _paired: boolean }> = [];
+    for (const d of pairedDevices) {
+      if (!d.address || seen.has(d.address)) continue;
+      seen.add(d.address);
+      combined.push({ ...d, _paired: true });
+    }
+    for (const d of nearbyDevices) {
+      if (!d.address || seen.has(d.address)) continue;
+      seen.add(d.address);
+      combined.push({ ...d, _paired: false });
+    }
+    return combined;
+  }, [pairedDevices, nearbyDevices]);
+
+  const pickPreferredAddress = useCallback((devices: BluetoothDevice[]) => {
+    if (devices.length === 0) return;
+    const savedAddr = localStorage.getItem("native_printer_bt_address");
+    setSelectedDeviceAddress((prev) => {
+      if (prev && devices.some((d) => d.address === prev)) return prev;
+      if (savedAddr && devices.some((d) => d.address === savedAddr)) return savedAddr;
+      const preferred =
+        devices.find((d) => {
+          const n = (d.name || "").toLowerCase();
+          return (
+            n.startsWith("kpc") ||
+            n.startsWith("cn8") ||
+            n.startsWith("pos") ||
+            n.startsWith("mpt") ||
+            n.startsWith("rpp") ||
+            n.includes("print") ||
+            n.includes("thermal")
+          );
+        }) || devices[0];
+      return preferred.address;
+    });
+  }, []);
+
+  const loadPairedDevices = useCallback(async (showErrorToast = false) => {
     if (!Capacitor.isNativePlatform() && typeof (window as any)?.bluetoothSerial === "undefined") return;
     setIsLoadingDevices(true);
+    setDeviceError(null);
     try {
       const devices = await nativePrinterBridge.discoverBluetooth();
       setPairedDevices(devices);
-      const savedAddr = localStorage.getItem("native_printer_bt_address");
-      if (savedAddr && devices.some(d => d.address === savedAddr)) {
-        setSelectedDeviceAddress(savedAddr);
-      } else if (devices.length > 0) {
-        const preferred = devices.find(d => {
-          const n = d.name.toLowerCase();
-          return n.startsWith("kpc") || n.startsWith("cn8") || n.startsWith("pos") || n.startsWith("mpt") || n.includes("print");
-        }) || devices[0];
-        setSelectedDeviceAddress(preferred.address);
-      }
-    } catch (e) {
+      pickPreferredAddress(devices);
+    } catch (e: any) {
+      const msg = e?.message || "Could not load paired Bluetooth devices";
       console.warn("Failed to discover Bluetooth devices:", e);
+      setDeviceError(msg);
+      if (showErrorToast) {
+        toast({
+          variant: "destructive",
+          title: "Bluetooth Devices Unavailable",
+          description: msg,
+        });
+      }
     } finally {
       setIsLoadingDevices(false);
+    }
+  }, [pickPreferredAddress, toast]);
+
+  const scanNearbyDevices = async () => {
+    if (!Capacitor.isNativePlatform() && typeof (window as any)?.bluetoothSerial === "undefined") return;
+    setIsScanningNearby(true);
+    setDeviceError(null);
+    setNearbyDevices([]);
+    try {
+      const discovered = await nativePrinterBridge.discoverUnpairedBluetooth((device) => {
+        setNearbyDevices((prev) => {
+          if (!device.address || prev.some((d) => d.address === device.address)) return prev;
+          return [...prev, device];
+        });
+        pickPreferredAddress([device]);
+      });
+      if (discovered.length > 0) {
+        setNearbyDevices(discovered);
+        pickPreferredAddress(discovered);
+      }
+    } catch (e: any) {
+      const msg = e?.message || "Failed to scan nearby Bluetooth devices";
+      setDeviceError(msg);
+      toast({
+        variant: "destructive",
+        title: "Bluetooth Scan Failed",
+        description: msg,
+      });
+    } finally {
+      setIsScanningNearby(false);
     }
   };
 
   useEffect(() => {
-    if (isOpen) {
-      setPaperSizeState(getPaperSize());
-      setIsConnected(thermalPrinterService.isConnected());
-      setDeviceName(thermalPrinterService.getDeviceName());
-      if (Capacitor.isNativePlatform() || typeof (window as any)?.bluetoothSerial !== "undefined") {
-        loadPairedDevices();
-        if (!thermalPrinterService.isConnected() && localStorage.getItem("native_printer_bt_address")) {
-          thermalPrinterService.tryAutoReconnect().then((ok) => {
-            if (ok) {
-              setIsConnected(true);
-              setDeviceName(thermalPrinterService.getDeviceName());
-            }
-          });
-        }
-      }
+    if (!isOpen) return;
+    setPaperSizeState(getPaperSize());
+    setIsConnected(thermalPrinterService.isConnected());
+    setDeviceName(thermalPrinterService.getDeviceName());
+
+    if (!Capacitor.isNativePlatform() && typeof (window as any)?.bluetoothSerial === "undefined") {
+      return;
     }
-  }, [isOpen]);
+
+    void loadPairedDevices(false);
+    if (!thermalPrinterService.isConnected() && localStorage.getItem("native_printer_bt_address")) {
+      thermalPrinterService.tryAutoReconnect().then((ok) => {
+        if (ok) {
+          setIsConnected(true);
+          setDeviceName(thermalPrinterService.getDeviceName());
+        }
+      });
+    }
+
+    let appStateHandle: { remove?: () => void } | null = null;
+    if (Capacitor.isNativePlatform()) {
+      CapacitorApp.addListener("appStateChange", ({ isActive }) => {
+        if (isActive) {
+          void loadPairedDevices(false);
+        }
+      })
+        .then((handle) => {
+          appStateHandle = handle;
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      if (appStateHandle && typeof appStateHandle.remove === "function") {
+        appStateHandle.remove();
+      }
+    };
+  }, [isOpen, loadPairedDevices]);
 
   const handleSizeChange = (newSize: "58" | "80") => {
     setPaperSize(newSize);
@@ -93,7 +188,7 @@ export const QSRPrinterDialog: React.FC<QSRPrinterDialogProps> = ({
         setDeviceName(null);
         toast({ title: "Printer Disconnected" });
       } else {
-        const chosenDev = pairedDevices.find(d => d.address === selectedDeviceAddress);
+        const chosenDev = availableDevices.find(d => d.address === selectedDeviceAddress);
         await thermalPrinterService.connect(chosenDev?.address, chosenDev?.name);
         setIsConnected(thermalPrinterService.isConnected());
         setDeviceName(thermalPrinterService.getDeviceName());
@@ -231,38 +326,65 @@ export const QSRPrinterDialog: React.FC<QSRPrinterDialogProps> = ({
 
           {/* Native Paired Device Picker */}
           {isNative && !isConnected && (
-            <div className="space-y-1.5 p-3 rounded-2xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-100 dark:border-indigo-900/40">
-              <div className="flex items-center justify-between">
+            <div className="space-y-2 p-3 rounded-2xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-100 dark:border-indigo-900/40">
+              <div className="flex items-center justify-between gap-2">
                 <Label className="text-[11px] font-semibold text-indigo-950 dark:text-indigo-200 flex items-center gap-1.5">
                   <Bluetooth className="w-3.5 h-3.5 text-indigo-600" />
-                  Select Paired Bluetooth Printer
+                  Select Bluetooth Printer
                 </Label>
-                <button
-                  type="button"
-                  onClick={loadPairedDevices}
-                  disabled={isLoadingDevices}
-                  className="text-[10px] text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1"
-                >
-                  <RefreshCw className={`w-3 h-3 ${isLoadingDevices ? "animate-spin" : ""}`} />
-                  Refresh
-                </button>
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => void loadPairedDevices(true)}
+                    disabled={isLoadingDevices || isScanningNearby}
+                    className="text-[10px] text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isLoadingDevices ? "animate-spin" : ""}`} />
+                    Refresh
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void scanNearbyDevices()}
+                    disabled={isScanningNearby || isLoadingDevices}
+                    className="text-[10px] text-purple-600 dark:text-purple-400 hover:underline flex items-center gap-1 disabled:opacity-50"
+                  >
+                    <Signal className={`w-3 h-3 ${isScanningNearby ? "animate-pulse" : ""}`} />
+                    {isScanningNearby ? "Scanning..." : "Scan Nearby"}
+                  </button>
+                </div>
               </div>
-              {pairedDevices.length > 0 ? (
+              {deviceError && (
+                <div className="flex items-start gap-1.5 rounded-xl bg-red-500/10 border border-red-500/25 px-2.5 py-2 text-[11px] text-red-600 dark:text-red-400">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>{deviceError}</span>
+                </div>
+              )}
+              {availableDevices.length > 0 ? (
                 <select
                   value={selectedDeviceAddress}
                   onChange={(e) => setSelectedDeviceAddress(e.target.value)}
                   className="w-full text-xs rounded-xl bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 py-2 px-2.5 text-gray-800 dark:text-gray-200 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-medium"
                 >
-                  {pairedDevices.map((d) => (
+                  {availableDevices.map((d) => (
                     <option key={d.address} value={d.address}>
-                      {d.name || "Unknown"} ({d.address})
+                      {d.name || "Unknown"} ({d.address}){d._paired ? "" : " [Nearby]"}
                     </option>
                   ))}
                 </select>
-              ) : (
-                <p className="text-[11px] text-amber-600 dark:text-amber-400">
-                  No paired devices found. Pair your printer in Android Settings first.
-                </p>
+              ) : !deviceError && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                    No paired printers found. Pair in Android Bluetooth Settings or tap Scan Nearby.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void nativePrinterBridge.openBluetoothSettings()}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+                  >
+                    <Settings className="w-3 h-3" />
+                    Open Bluetooth Settings
+                  </button>
+                </div>
               )}
             </div>
           )}

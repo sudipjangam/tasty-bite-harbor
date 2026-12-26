@@ -204,7 +204,7 @@ export const useQSRTables = () => {
               customer_name: lo.customerName || existing?.customer_name || null,
               item_completion_status:
                 lo.itemCompletionStatus ?? existing?.item_completion_status ?? [],
-              table_number: lo.tableName || existing?.table_number || null,
+              table_number: lo.tableName ? lo.tableName.trim().replace(/\s+/g, " ") : null,
               table_id: lo.tableId || existing?.table_id || null,
             });
           }
@@ -220,23 +220,29 @@ export const useQSRTables = () => {
             return order.table_id === table.id;
           }
 
-          const source = order.source?.toLowerCase() || "";
-          const customerName = order.customer_name?.toLowerCase() || "";
-          const tableName = table.name?.toLowerCase() || "";
+          const normalize = (val?: string | null) =>
+            (val || "").trim().replace(/\s+/g, " ").toLowerCase();
+          const source = normalize(order.source);
+          const customerName = normalize(order.customer_name);
+          const tableName = normalize(table.name);
+          if (!tableName) return false;
 
-          // Check table_number explicitly (supporting both "Table 1" and normalized "1");
+          const bareName = tableName.replace(/^table\s+/, "");
+
+          // Check table_number explicitly (supporting "Table 1", normalized "1", and whitespace variants);
           // return immediately when table_number is set so "1" cannot substring-match "Table 10" via source.
-          if (order.table_number && order.table_number.trim()) {
-            const tn = order.table_number.trim().toLowerCase();
+          const tn = normalize(order.table_number);
+          if (tn) {
+            const bareTn = tn.replace(/^table\s+/, "");
             return (
               tn === tableName ||
               `table ${tn}` === tableName ||
-              tn === tableName.replace(/^table\s+/, "")
+              tn === bareName ||
+              (bareTn.length > 0 && bareTn === bareName)
             );
           }
 
           // Check source field (exact prefix variants to prevent "Table 1" matching "Table 10")
-          const bareName = tableName.replace(/^table\s+/, "");
           const sourceMatch =
             source === `table ${bareName}` ||
             source === `table-${bareName}` ||
@@ -247,7 +253,9 @@ export const useQSRTables = () => {
 
           // Check customer_name field (used for dine-in orders)
           const customerNameMatch =
-            customerName === `table ${tableName}` || customerName === tableName;
+            customerName === `table ${tableName}` ||
+            customerName === `table ${bareName}` ||
+            customerName === tableName;
 
           return sourceMatch || customerNameMatch;
         });
@@ -329,11 +337,21 @@ export const useQSRTables = () => {
   useEffect(() => {
     if (!restaurantId) return;
 
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleTablesRefresh = () => {
+      if (refreshTimer) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        queryClient.invalidateQueries({
+          queryKey: ["qsr-tables", restaurantId],
+        });
+      }, 80);
+    };
+
     const handleLocalChange = () => {
       queryClient.invalidateQueries({
         queryKey: ["qsr-tables", restaurantId],
       });
-      refetch();
     };
     window.addEventListener(LOCAL_ORDERS_EVENT, handleLocalChange);
 
@@ -347,10 +365,21 @@ export const useQSRTables = () => {
           table: "restaurant_tables",
           filter: `restaurant_id=eq.${restaurantId}`,
         },
-        () => {
-          queryClient.invalidateQueries({
-            queryKey: ["qsr-tables", restaurantId],
-          });
+        (payload: any) => {
+          if (payload?.eventType === "UPDATE" && payload?.new?.id) {
+            queryClient.setQueryData<any[]>(
+              ["qsr-tables", restaurantId],
+              (prev) =>
+                Array.isArray(prev)
+                  ? prev.map((t) =>
+                      t.id === payload.new.id
+                        ? { ...t, status: payload.new.status ?? t.status }
+                        : t,
+                    )
+                  : prev,
+            );
+          }
+          scheduleTablesRefresh();
         },
       )
       .on(
@@ -362,10 +391,7 @@ export const useQSRTables = () => {
           filter: `restaurant_id=eq.${restaurantId}`,
         },
         () => {
-          queryClient.invalidateQueries({
-            queryKey: ["qsr-tables", restaurantId],
-          });
-          refetch();
+          scheduleTablesRefresh();
         },
       )
       .on(
@@ -377,19 +403,17 @@ export const useQSRTables = () => {
           filter: `restaurant_id=eq.${restaurantId}`,
         },
         () => {
-          queryClient.invalidateQueries({
-            queryKey: ["qsr-tables", restaurantId],
-          });
-          refetch();
+          scheduleTablesRefresh();
         },
       )
       .subscribe();
 
     return () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
       window.removeEventListener(LOCAL_ORDERS_EVENT, handleLocalChange);
       supabase.removeChannel(channel);
     };
-  }, [restaurantId, queryClient, refetch]);
+  }, [restaurantId, queryClient]);
 
   // Update table status (supports offline queue fallback)
   const updateTableStatus = async (

@@ -16,7 +16,7 @@ export const AboutSection: React.FC = () => {
           setIsVisible(true);
         }
       },
-      { threshold: 0.1 },
+      { threshold: 0.05, rootMargin: "80px 0px" },
     );
 
     if (sectionRef.current) {

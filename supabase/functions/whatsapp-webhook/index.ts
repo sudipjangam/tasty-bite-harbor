@@ -113,25 +113,49 @@ serve(async (req: Request) => {
 
       // Process the webhook event
       if (body.object === 'whatsapp_business_account') {
+        const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
+        const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
+        const adminClient =
+          supabaseUrl && supabaseServiceKey
+            ? createClient(supabaseUrl, supabaseServiceKey)
+            : null;
+
         const entries = body.entry || [];
-        
+
         for (const entry of entries) {
           const changes = entry.changes || [];
-          
+
           for (const change of changes) {
             if (change.field === 'messages') {
               const value = change.value;
-              const messages = value.messages || [];
               const statuses = value.statuses || [];
-              
-              // Handle incoming messages
-              for (const _message of messages) {
-                // Intentionally omit verbose payload logging to conserve log ingestion quota
-              }
-              
-              // Handle message status updates (sent, delivered, read)
-              for (const _status of statuses) {
-                // Intentionally omit verbose status logging to conserve log ingestion quota
+
+              // Update message status receipts (sent, delivered, read, failed)
+              if (adminClient && statuses.length > 0) {
+                for (const st of statuses) {
+                  const msgId = st?.id;
+                  const deliveryStatus = st?.status;
+                  if (!msgId || !deliveryStatus) continue;
+
+                  if (deliveryStatus === 'failed') {
+                    const errObj = Array.isArray(st.errors) ? st.errors[0] : null;
+                    const errCode = errObj?.code ? `(#${errObj.code}) ` : '';
+                    const errText = `${errCode}${errObj?.title || errObj?.message || 'Meta delivery failed'}`;
+                    console.error('[whatsapp-webhook] Delivery failed:', msgId, errText);
+                    await adminClient
+                      .from('whatsapp_campaign_sends')
+                      .update({
+                        status: 'failed',
+                        failure_reason: errText,
+                      })
+                      .eq('message_id', msgId);
+                  } else if (deliveryStatus === 'delivered' || deliveryStatus === 'read') {
+                    await adminClient
+                      .from('whatsapp_campaign_sends')
+                      .update({ status: deliveryStatus })
+                      .eq('message_id', msgId);
+                  }
+                }
               }
             }
           }

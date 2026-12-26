@@ -184,16 +184,22 @@ class TableShiftService {
       orElse: () => {'id': toTableId, 'name': toTableName, 'status': 'available'},
     );
 
-    final allOrders = List<Map<String, dynamic>>.from(
+    final rawOrders = List<Map<String, dynamic>>.from(
       await client
           .from('orders')
           .select(
-            'id, table_id, entity_name, customer_name, delivery_notes, items, kitchen_items, total, status, reservation_id, created_at',
+            'id, table_id, entity_name, customer_name, delivery_notes, items, kitchen_items, total, status, payment_status, reservation_id, created_at',
           )
           .eq('restaurant_id', restaurantId)
           .inFilter('status', _activeOrderStatuses),
     );
-    final allKitchen = List<Map<String, dynamic>>.from(
+    final allOrders = rawOrders.where((o) {
+      final st = (o['status'] ?? '').toString().toLowerCase();
+      final pst = (o['payment_status'] ?? '').toString().toLowerCase();
+      return !(st == 'pending' && (pst == 'paid' || pst == 'completed' || pst == 'refunded'));
+    }).toList();
+
+    final rawKitchen = List<Map<String, dynamic>>.from(
       await client
           .from('kitchen_orders')
           .select(
@@ -202,6 +208,35 @@ class TableShiftService {
           .eq('restaurant_id', restaurantId)
           .inFilter('status', _activeKitchenStatuses),
     );
+    final activeOrderIds = allOrders.map((o) => o['id']?.toString() ?? '').toSet();
+    final missingOrderIds = rawKitchen
+        .map((ko) => ko['order_id']?.toString() ?? '')
+        .where((id) => id.isNotEmpty && !activeOrderIds.contains(id))
+        .toSet()
+        .toList();
+    final closedLinkedOrderIds = <String>{};
+    if (missingOrderIds.isNotEmpty) {
+      final linkedRows = List<Map<String, dynamic>>.from(
+        await client
+            .from('orders')
+            .select('id, status, payment_status')
+            .inFilter('id', missingOrderIds),
+      );
+      for (final lr in linkedRows) {
+        final st = (lr['status'] ?? '').toString().toLowerCase();
+        final pst = (lr['payment_status'] ?? '').toString().toLowerCase();
+        if (st == 'completed' ||
+            st == 'cancelled' ||
+            st == 'nc' ||
+            (st == 'pending' && (pst == 'paid' || pst == 'completed' || pst == 'refunded'))) {
+          closedLinkedOrderIds.add(lr['id'].toString());
+        }
+      }
+    }
+    final allKitchen = rawKitchen.where((ko) {
+      final oid = ko['order_id']?.toString() ?? '';
+      return oid.isEmpty || !closedLinkedOrderIds.contains(oid);
+    }).toList();
 
     final fromName = fromRow['name']?.toString() ?? fromTableName;
     final toName = toRow['name']?.toString() ?? toTableName;
@@ -257,8 +292,7 @@ class TableShiftService {
     final toOrders = allOrders.where((o) => matchOrder(o, toTableId, toName, toOrderIds)).toList();
 
     final toStatus = (toRow['status'] ?? 'available').toString().toLowerCase();
-    final destBusy =
-        toKitchen.isNotEmpty || toOrders.isNotEmpty || _occupiedStatuses.contains(toStatus);
+    final destBusy = toKitchen.isNotEmpty || toOrders.isNotEmpty;
 
     if (mode == 'shift' && destBusy) {
       throw Exception('${formatTableLabel(toName)} is already occupied.');

@@ -12,6 +12,7 @@ import '../../../core/offline/offline_status_banner.dart';
 import '../../../core/offline/offline_sync_manager.dart';
 import '../../../core/responsive/responsive_layout.dart';
 import '../../../core/theme/app_theme.dart';
+import 'widgets/cash_drawer_reconciliation_card.dart';
 import '../../quickserve/presentation/daily_summary_sheet.dart';
 
 class FinancialScreen extends StatefulWidget {
@@ -399,6 +400,11 @@ class _FinancialScreenState extends State<FinancialScreen> {
                             ),
                           ],
                         ),
+                      ),
+                      const SizedBox(height: 16),
+                      CashDrawerReconciliationCard(
+                        orders: _orders,
+                        expenses: _expenses,
                       ),
                     ],
                   ),

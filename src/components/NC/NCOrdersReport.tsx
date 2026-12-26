@@ -58,6 +58,7 @@ export const NCOrdersReport = () => {
   const [ncOrders, setNcOrders] = useState<NCOrder[]>([]);
   const [totalRevenue, setTotalRevenue] = useState(0);
   const [selectedOrder, setSelectedOrder] = useState<NCOrder | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
     if (!restaurantId) return;
@@ -144,7 +145,32 @@ export const NCOrdersReport = () => {
     };
 
     fetchData();
-  }, [restaurantId, dateRange]);
+  }, [restaurantId, dateRange, refreshTick]);
+
+  useEffect(() => {
+    if (!restaurantId || typeof supabase.channel !== "function") return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const channel = supabase
+      .channel(`nc-orders-report-nc-${restaurantId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "orders",
+          filter: `restaurant_id=eq.${restaurantId}`,
+        },
+        () => {
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(() => setRefreshTick((t) => t + 1), 800);
+        },
+      )
+      .subscribe();
+    return () => {
+      if (timer) clearTimeout(timer);
+      supabase.removeChannel?.(channel);
+    };
+  }, [restaurantId]);
 
   const getOrderValue = (order: NCOrder) =>
     getNCOrderValue(order, order._kitchenFallback);

@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { startOfWeek, addDays, format, endOfDay } from "date-fns";
-import { useRealtimeSubscription } from "@/hooks/useRealtimeSubscription";
 import { useTheme } from "@/hooks/useTheme";
 import { Skeleton } from "@/components/ui/skeleton";
 import { HighchartComponent } from "@/components/ui/highcharts";
@@ -32,32 +31,13 @@ const WeeklySalesChart = () => {
     },
   });
 
-  // Setup real-time subscriptions for live chart updates (scoped to restaurant)
-  useRealtimeSubscription({
-    table: "orders",
-    queryKey: ["weekly-sales", profile?.restaurant_id],
-    schema: "public",
-    filter: profile?.restaurant_id
-      ? { column: "restaurant_id", value: profile.restaurant_id }
-      : null,
-    enabled: !!profile?.restaurant_id,
-    debounceMs: 2000,
-  });
-
-  useRealtimeSubscription({
-    table: "room_billings",
-    queryKey: ["weekly-sales", profile?.restaurant_id],
-    schema: "public",
-    filter: profile?.restaurant_id
-      ? { column: "restaurant_id", value: profile.restaurant_id }
-      : null,
-    enabled: !!profile?.restaurant_id,
-    debounceMs: 2000,
-  });
-
   const { data: weeklyData, isLoading } = useQuery({
     queryKey: ["weekly-sales", profile?.restaurant_id],
     enabled: !!profile?.restaurant_id,
+    staleTime: 5 * 60 * 1000,
+    refetchInterval: 5 * 60 * 1000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
     queryFn: async () => {
       const startDate = startOfWeek(new Date());
       const endDate = addDays(startDate, 6);

@@ -27,7 +27,6 @@ const Orders = lazy(() => import("@/pages/Orders"));
 const QSRPos = lazy(() => import("@/pages/QSRPos"));
 const QuickServePOS = lazy(() => import("@/pages/QuickServePOS"));
 const Kitchen = lazy(() => import("@/pages/Kitchen"));
-const DigitalTwin = lazy(() => import("@/pages/DigitalTwin"));
 
 // Menu & Recipes
 const Menu = lazy(() => import("@/pages/Menu"));
@@ -212,18 +211,6 @@ export const AppRoutes = () => {
                 <LazyRoute>
                   <QuickServePOS />
                 </LazyRoute>
-              </PermissionGuard>
-            }
-          />
-          <Route
-            path="/digital-twin"
-            element={
-              <PermissionGuard permission="orders.view">
-                <FranchiseProvider>
-                  <LazyRoute>
-                    <DigitalTwin />
-                  </LazyRoute>
-                </FranchiseProvider>
               </PermissionGuard>
             }
           />

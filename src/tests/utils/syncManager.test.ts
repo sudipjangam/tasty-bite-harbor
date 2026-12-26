@@ -527,4 +527,30 @@ describe("syncManager QSR offline queue & sync", () => {
     expect(removed).toBe(2);
     expect(stores.writeQueue.size).toBe(0);
   });
+
+  it("evicts permanent 4xx / CHECK constraint errors immediately instead of sticking in writeQueue", async () => {
+    mockInsertErrorForTable.bill_cancellation_logs = {
+      code: "23514",
+      status: 400,
+      message: "new row for relation owner_notifications violates check constraint",
+    };
+
+    await enqueueWrite(
+      "bill_cancellation_log",
+      {
+        restaurant_id: "rest-1",
+        order_id: "ord-1",
+        attempt_status: "approved",
+        bill_amount: 250,
+      },
+      "insert",
+    );
+
+    await flushQueue();
+
+    expect(await getPendingCount()).toBe(0);
+    expect(stores.conflictLog.size).toBe(1);
+    const entry = Array.from(stores.conflictLog.values())[0];
+    expect(entry.type).toBe("bill_cancellation_log");
+  });
 });

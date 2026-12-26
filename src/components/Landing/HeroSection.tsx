@@ -57,7 +57,7 @@ export const HeroSection: React.FC = () => {
 
   // Stats with animated counting
   const stats = [
-    { number: "100+", label: "Happy Restaurants", delay: 0 },
+    { number: "500+", label: "Happy Restaurants", delay: 0 },
     { number: "100k+", label: "Orders Processed", delay: 100 },
     { number: "99.9%", label: "Uptime Guarantee", delay: 200 },
     { number: "4.9★", label: "Customer Rating", delay: 300 },
@@ -67,7 +67,7 @@ export const HeroSection: React.FC = () => {
     <section
       id="hero"
       ref={sectionRef}
-      className="relative min-h-screen flex items-center justify-center overflow-hidden pt-20"
+      className="relative min-h-screen flex items-center justify-center overflow-hidden pt-20 pb-8"
     >
       {/* Animated Background */}
       <div className="absolute inset-0 landing-hero-bg">
@@ -76,38 +76,38 @@ export const HeroSection: React.FC = () => {
         <div className="absolute bottom-20 left-10 w-96 h-96 landing-blob-2 rounded-full blur-3xl opacity-50" />
         <div className="absolute top-1/2 left-1/3 w-64 h-64 landing-blob-3 rounded-full blur-3xl opacity-40" />
 
-        {/* Floating decorative elements */}
-        <div className="absolute top-32 left-20 animate-float-slow animation-delay-500">
-          <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-[#FF6B6B] to-[#FF8E8E] flex items-center justify-center shadow-lg">
-            <Utensils className="w-8 h-8 text-white" />
+        {/* Floating decorative elements — desktop outer safe margins only */}
+        <div className="hidden 2xl:flex absolute top-24 left-3 animate-float-slow animation-delay-500 pointer-events-none">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#FF6B6B] to-[#FF8E8E] flex items-center justify-center shadow-lg opacity-90">
+            <Utensils className="w-5 h-5 text-white" />
           </div>
         </div>
-        <div className="absolute top-40 right-32 animate-float animation-delay-1000">
-          <div className="w-14 h-14 rounded-xl bg-gradient-to-br from-[#6BCB77] to-[#4CAF50] flex items-center justify-center shadow-lg">
-            <ChefHat className="w-7 h-7 text-white" />
+        <div className="hidden xl:flex absolute top-24 right-6 animate-float animation-delay-1000 pointer-events-none">
+          <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#6BCB77] to-[#4CAF50] flex items-center justify-center shadow-lg opacity-90">
+            <ChefHat className="w-5 h-5 text-white" />
           </div>
         </div>
-        <div className="absolute bottom-40 right-20 animate-float-slow animation-delay-1500">
-          <div className="w-12 h-12 rounded-lg bg-gradient-to-br from-[#FFD93D] to-[#FFC107] flex items-center justify-center shadow-lg">
-            <Receipt className="w-6 h-6 text-[#2D3A5F]" />
+        <div className="hidden xl:flex absolute bottom-20 right-10 animate-float-slow animation-delay-1500 pointer-events-none">
+          <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-[#FFD93D] to-[#FFC107] flex items-center justify-center shadow-lg opacity-90">
+            <Receipt className="w-5 h-5 text-[#2D3A5F]" />
           </div>
         </div>
-        <div className="absolute bottom-60 left-32 animate-float animation-delay-2000">
-          <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#2D3A5F] to-[#3d4d7a] flex items-center justify-center shadow-lg">
+        <div className="hidden xl:flex absolute bottom-20 left-10 animate-float animation-delay-2000 pointer-events-none">
+          <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#2D3A5F] to-[#3d4d7a] flex items-center justify-center shadow-lg opacity-90">
             <Star className="w-5 h-5 text-white" />
           </div>
         </div>
       </div>
 
-      <div className="relative z-10 container mx-auto px-4 sm:px-6 lg:px-8 py-12">
-        <div className="grid lg:grid-cols-2 gap-12 lg:gap-16 items-center">
+      <div className="relative z-10 container mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
+        <div className="grid lg:grid-cols-2 gap-10 lg:gap-12 items-center">
           {/* Left Content */}
           <div
-            className={`space-y-8 ${isVisible ? "animate-fade-in-left" : "opacity-0"}`}
+            className={`space-y-5 sm:space-y-6 ${isVisible ? "animate-fade-in-left" : "opacity-0"}`}
           >
             {/* Badge */}
-            <div className="inline-flex items-center gap-3 px-4 py-2 bg-white/80 dark:bg-[#2D3A5F]/80 backdrop-blur-sm rounded-full shadow-md border border-[#FF6B6B]/20">
-              <span className="flex h-3 w-3">
+            <div className="inline-flex items-center gap-3 px-4 py-1.5 bg-white/80 dark:bg-[#2D3A5F]/80 backdrop-blur-sm rounded-full shadow-md border border-[#FF6B6B]/20">
+              <span className="flex h-3 w-3 relative">
                 <span className="animate-ping absolute inline-flex h-3 w-3 rounded-full bg-[#6BCB77] opacity-75"></span>
                 <span className="relative inline-flex rounded-full h-3 w-3 bg-[#6BCB77]"></span>
               </span>
@@ -117,8 +117,8 @@ export const HeroSection: React.FC = () => {
             </div>
 
             {/* Headline */}
-            <div className="space-y-4">
-              <h1 className="text-4xl sm:text-6xl lg:text-7xl font-bold leading-tight tracking-tight">
+            <div className="space-y-3">
+              <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold leading-[1.1] tracking-tight">
                 <span className="text-[#2D3A5F] dark:text-white">Run Your</span>
                 <br />
                 <span className="landing-gradient-text">Restaurant</span>
@@ -127,7 +127,7 @@ export const HeroSection: React.FC = () => {
                   Like a Pro
                 </span>
               </h1>
-              <p className="text-base sm:text-xl text-gray-600 dark:text-gray-300 max-w-lg leading-relaxed">
+              <p className="text-base sm:text-lg text-gray-600 dark:text-gray-300 max-w-lg leading-relaxed">
                 All-in-one platform to manage orders, inventory, staff, and
                 analytics. Trusted by{" "}
                 <span className="font-semibold text-[#FF6B6B]">
@@ -137,7 +137,7 @@ export const HeroSection: React.FC = () => {
               </p>
 
               {/* Anchoring Bias — Value Proposition */}
-              <div className="inline-flex flex-wrap items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 bg-gradient-to-r from-[#6BCB77]/10 to-[#FFD93D]/10 rounded-xl border border-[#6BCB77]/20">
+              <div className="inline-flex flex-wrap items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 bg-gradient-to-r from-[#6BCB77]/10 to-[#FFD93D]/10 rounded-xl border border-[#6BCB77]/20">
                 <span className="text-xs sm:text-sm font-bold text-[#2D3A5F] dark:text-white">
                   Worth ₹50,000+ in features.
                 </span>
@@ -151,7 +151,7 @@ export const HeroSection: React.FC = () => {
             <div className="flex flex-col sm:flex-row gap-3 sm:gap-4">
               <Button
                 size="lg"
-                className="landing-btn-primary w-full sm:w-auto text-base sm:text-lg px-6 sm:px-8 py-5 sm:py-6 rounded-2xl font-semibold group justify-center"
+                className="landing-btn-primary w-full sm:w-auto text-base sm:text-lg px-6 sm:px-8 py-4 sm:py-5 rounded-2xl font-semibold group justify-center"
                 onClick={() => navigate("/auth")}
               >
                 Start Your Free 30-Day Trial
@@ -160,7 +160,7 @@ export const HeroSection: React.FC = () => {
               <Button
                 size="lg"
                 variant="outline"
-                className="w-full sm:w-auto text-base sm:text-lg px-6 sm:px-8 py-5 sm:py-6 rounded-2xl font-semibold border-2 border-[#2D3A5F] text-[#2D3A5F] hover:bg-[#2D3A5F] hover:text-white dark:border-gray-300 dark:text-gray-200 dark:hover:bg-gray-200 dark:hover:text-[#2D3A5F] group justify-center"
+                className="w-full sm:w-auto text-base sm:text-lg px-6 sm:px-8 py-4 sm:py-5 rounded-2xl font-semibold border-2 border-[#2D3A5F] text-[#2D3A5F] hover:bg-[#2D3A5F] hover:text-white dark:border-gray-300 dark:text-gray-200 dark:hover:bg-gray-200 dark:hover:text-[#2D3A5F] group justify-center"
                 onClick={() => navigate("/live-experience")}
               >
                 <Sparkles className="mr-2 w-5 h-5 text-[#F26722] group-hover:scale-110 transition-transform" />
@@ -172,7 +172,7 @@ export const HeroSection: React.FC = () => {
             <p className="text-xs text-gray-500 dark:text-gray-400 -mt-1 sm:-mt-2">
               No credit card. No commitment. Just results.
             </p>
-            <div className="flex flex-wrap gap-4 sm:gap-6 pt-1 sm:pt-2 text-xs sm:text-sm">
+            <div className="flex flex-wrap gap-4 sm:gap-6 text-xs sm:text-sm">
               {[
                 "No credit card required",
                 "30-day free trial",
@@ -221,12 +221,12 @@ export const HeroSection: React.FC = () => {
               className="relative transition-shadow duration-300 will-change-transform cursor-pointer"
             >
               {/* Main Dashboard Card */}
-              <div className="landing-glass-card rounded-3xl p-6 shadow-2xl backdrop-blur-xl border border-white/50 dark:border-white/10 relative overflow-hidden">
+              <div className="landing-glass-card rounded-3xl p-5 sm:p-6 shadow-2xl backdrop-blur-xl border border-white/50 dark:border-white/10 relative overflow-hidden">
                 {/* Subtle sheen highlight */}
                 <div className="absolute -top-24 -left-24 w-48 h-48 bg-white/20 dark:bg-white/5 rounded-full blur-2xl pointer-events-none" />
 
                 {/* Dashboard Header */}
-                <div className="flex items-center justify-between mb-6">
+                <div className="flex items-center justify-between mb-4 sm:mb-5">
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-xl landing-coral-gradient flex items-center justify-center shadow-md">
                       <Utensils className="w-5 h-5 text-white" />
@@ -248,7 +248,7 @@ export const HeroSection: React.FC = () => {
                 </div>
 
                 {/* Stats Grid */}
-                <div className="grid grid-cols-2 gap-4 mb-6">
+                <div className="grid grid-cols-2 gap-3 sm:gap-4 mb-4 sm:mb-5">
                   {[
                     {
                       label: "Today's Sales",
@@ -277,12 +277,12 @@ export const HeroSection: React.FC = () => {
                   ].map((stat, index) => (
                     <div
                       key={index}
-                      className="bg-white/60 dark:bg-[#2D3A5F]/40 rounded-xl p-4 border border-gray-100 dark:border-gray-700"
+                      className="bg-white/60 dark:bg-[#2D3A5F]/40 rounded-xl p-3 sm:p-3.5 border border-gray-100 dark:border-gray-700"
                     >
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mb-0.5">
                         {stat.label}
                       </p>
-                      <p className="text-2xl font-bold text-[#2D3A5F] dark:text-white">
+                      <p className="text-xl sm:text-2xl font-bold text-[#2D3A5F] dark:text-white">
                         {stat.value}
                       </p>
                       <span
@@ -299,8 +299,8 @@ export const HeroSection: React.FC = () => {
                 </div>
 
                 {/* Mini Chart Placeholder */}
-                <div className="bg-gradient-to-r from-[#FF6B6B]/10 to-[#6BCB77]/10 rounded-xl p-4 border border-gray-100 dark:border-gray-700">
-                  <div className="flex items-center justify-between mb-3">
+                <div className="bg-gradient-to-r from-[#FF6B6B]/10 to-[#6BCB77]/10 rounded-xl p-3.5 sm:p-4 border border-gray-100 dark:border-gray-700">
+                  <div className="flex items-center justify-between mb-2.5">
                     <span className="text-sm font-medium text-[#2D3A5F] dark:text-gray-200">
                       Revenue Trend
                     </span>
@@ -308,7 +308,7 @@ export const HeroSection: React.FC = () => {
                       ↑ 23% this week
                     </span>
                   </div>
-                  <div className="flex items-end gap-2 h-16">
+                  <div className="flex items-end gap-2 h-14">
                     {[40, 65, 45, 80, 55, 90, 75].map((height, i) => (
                       <div
                         key={i}
@@ -320,10 +320,10 @@ export const HeroSection: React.FC = () => {
                 </div>
               </div>
 
-              {/* Floating Notification Cards with Parallax Offsets */}
+              {/* Floating Notification Cards anchored outside card edges with safe margins */}
               <motion.div
                 style={{ y: floatY1 }}
-                className="absolute -right-4 sm:-right-6 top-16 sm:top-20 animate-float-slow animation-delay-700 pointer-events-none"
+                className="hidden sm:block absolute -right-4 lg:-right-6 -top-10 animate-float-slow animation-delay-700 pointer-events-none"
               >
                 <div className="bg-white/95 dark:bg-[#2D3A5F]/95 backdrop-blur-md rounded-xl p-3 shadow-xl border border-gray-100 dark:border-gray-700">
                   <div className="flex items-center gap-2">
@@ -344,7 +344,7 @@ export const HeroSection: React.FC = () => {
 
               <motion.div
                 style={{ y: floatY2 }}
-                className="absolute -left-4 sm:-left-6 bottom-20 sm:bottom-24 animate-float animation-delay-1000 pointer-events-none"
+                className="hidden sm:block absolute -left-4 lg:-left-6 -bottom-9 animate-float animation-delay-1000 pointer-events-none"
               >
                 <div className="bg-white/95 dark:bg-[#2D3A5F]/95 backdrop-blur-md rounded-xl p-3 shadow-xl border border-gray-100 dark:border-gray-700">
                   <div className="flex items-center gap-2">
@@ -368,19 +368,19 @@ export const HeroSection: React.FC = () => {
 
         {/* Stats Section */}
         <div
-          className={`mt-20 ${isVisible ? "animate-fade-in-up animation-delay-500" : "opacity-0"}`}
+          className={`mt-8 lg:mt-10 ${isVisible ? "animate-fade-in-up animation-delay-500" : "opacity-0"}`}
         >
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-8 max-w-4xl mx-auto">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 sm:gap-6 max-w-4xl mx-auto">
             {stats.map((stat, index) => (
               <div
                 key={index}
-                className="text-center p-6 landing-glass-card rounded-2xl landing-card-hover"
+                className="text-center p-4 landing-glass-card rounded-2xl landing-card-hover"
                 style={{ animationDelay: `${stat.delay}ms` }}
               >
-                <div className="text-4xl font-bold landing-stat-number mb-2">
+                <div className="text-3xl sm:text-4xl font-bold landing-stat-number mb-1">
                   {stat.number}
                 </div>
-                <div className="text-sm text-gray-600 dark:text-gray-400">
+                <div className="text-xs sm:text-sm text-gray-600 dark:text-gray-400">
                   {stat.label}
                 </div>
               </div>

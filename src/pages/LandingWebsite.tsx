@@ -4,13 +4,11 @@ import { NavigationHeader } from "@/components/Landing/NavigationHeader";
 import { HeroSection } from "@/components/Landing/HeroSection";
 import { IntegrationsTicker } from "@/components/Landing/IntegrationsTicker";
 import { PainPointsComparisonSection } from "@/components/Landing/PainPointsComparisonSection";
-import { InteractiveExperienceSection } from "@/components/Landing/InteractiveExperienceSection";
 import { HowItWorksSection } from "@/components/Landing/HowItWorksSection";
 import { FeaturesSection } from "@/components/Landing/FeaturesSection";
 import { CompetitorComparisonMatrix } from "@/components/Landing/CompetitorComparisonMatrix";
 import { InteractiveRoiCalculator } from "@/components/Landing/InteractiveRoiCalculator";
 import { TrustBadgesStrip } from "@/components/Landing/TrustBadgesStrip";
-import { WhyChooseUsSection } from "@/components/Landing/WhyChooseUsSection";
 import { AboutSection } from "@/components/Landing/AboutSection";
 import { PricingSection } from "@/components/Landing/PricingSection";
 import { TestimonialsSection } from "@/components/Landing/TestimonialsSection";
@@ -30,7 +28,7 @@ const LandingWebsite = () => {
   });
 
   return (
-    <div className="landing-page-wrapper bg-white dark:bg-[#1A1A2E] overflow-x-hidden w-full max-w-full relative">
+    <div className="landing-page-wrapper bg-white dark:bg-[#1A1A2E] overflow-x-clip w-full max-w-full relative">
       {/* Top Global Scroll Progress Bar */}
       <motion.div
         className="fixed top-0 left-0 right-0 h-1 bg-gradient-to-r from-[#FF6B6B] via-[#FFD93D] to-[#6BCB77] origin-left z-50 shadow-[0_0_12px_rgba(255,107,107,0.7)]"
@@ -41,7 +39,7 @@ const LandingWebsite = () => {
       <NavigationHeader />
       
       {/* Main Content */}
-      <main className="overflow-x-hidden w-full max-w-full">
+      <main className="overflow-x-clip w-full max-w-full">
         {/* Hero Section */}
         <HeroSection />
 
@@ -50,9 +48,6 @@ const LandingWebsite = () => {
 
         {/* Pain Points: Leaky Bucket vs Own The Engine */}
         <PainPointsComparisonSection />
-
-        {/* Live Interactive Sandbox / Demo Experience */}
-        <InteractiveExperienceSection />
         
         {/* How It Works / Implementation Timeline */}
         <HowItWorksSection />
@@ -68,9 +63,6 @@ const LandingWebsite = () => {
 
         {/* Trust Badges Strip */}
         <TrustBadgesStrip />
-
-        {/* Why Choose Us - Competitive Advantages */}
-        <WhyChooseUsSection />
 
         {/* About Swadeshi Solutions */}
         <AboutSection />

@@ -1,7 +1,7 @@
 {
   "name": "vite_react_shadcn_ts",
   "private": true,
-  "version": "1.0.137",
+  "version": "1.0.142",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -91,7 +91,6 @@
     "leaflet": "^1.9.4",
     "lucide-react": "^0.462.0",
     "next-themes": "^0.3.0",
-    "pixi.js": "^8.6.6",
     "pptxgenjs": "^4.0.0",
     "qrcode": "^1.5.4",
     "react": "^18.3.1",

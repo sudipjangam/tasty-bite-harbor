@@ -1238,6 +1238,10 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
     queryClient.invalidateQueries({ queryKey: ["quickserve-order-history"] });
     queryClient.invalidateQueries({ queryKey: ["quickserve-todays-count"] });
     queryClient.invalidateQueries({ queryKey: ["quickserve-todays-revenue"] });
+    queryClient.invalidateQueries({ queryKey: ["dashboard-orders"] });
+    queryClient.invalidateQueries({ queryKey: ["all-orders"] });
+    queryClient.invalidateQueries({ queryKey: ["orders"] });
+    queryClient.invalidateQueries({ queryKey: ["analytics-data"] });
 
     // Auto-print only when a physical Bluetooth/LAN thermal printer is paired
     if (
@@ -1617,30 +1621,15 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
         // Initialize item completion status (all false)
         const initialCompletionStatus = items.map(() => false);
 
-        // 1. Create kitchen order (with total_amount + payment_method for dashboard)
-        const { data: createdKitchenOrder, error: kitchenError } = await supabase
-          .from("kitchen_orders")
-          .insert({
-            restaurant_id: restaurantId,
-            source: `QuickServe`,
-            status: "preparing",
-            items: kitchenItems,
-            order_type: isNC ? "nc" : "takeaway",
-            customer_name: finalCustomerName,
-            server_name: attendantName,
-            priority: "normal",
-            ...(ncReason && { nc_reason: ncReason }),
-          })
-          .select()
-          .single();
+        // Pre-generate UUIDs to avoid the extra kitchen_orders.update({ order_id }) round-trip.
+        // 1. Insert parent order first (FK-safe for kitchen_orders.order_id and pos_transactions.order_id)
+        const newOrderId = crypto.randomUUID();
+        const newKitchenOrderId = crypto.randomUUID();
 
-        if (kitchenError) throw kitchenError;
-        kitchenOrder = createdKitchenOrder;
-
-        // 2. Create order record with token and completion tracking
-        const { data: createdOrder, error: orderError } = await supabase
+        const { error: orderError } = await supabase
           .from("orders")
           .insert({
+            id: newOrderId,
             restaurant_id: restaurantId,
             customer_name: finalCustomerName,
             items: formattedItems,
@@ -1661,55 +1650,53 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
             ...(discountNotes && { discount_notes: discountNotes }),
             ...(ncReason && { nc_reason: ncReason }),
             ...(customerPhone && { customer_phone: customerPhone }),
-          })
-          .select()
-          .single();
+          });
 
         if (orderError) throw orderError;
-        order = createdOrder;
 
-        if (order?.id && kitchenOrder?.id) {
-          pendingOnlineLinkRef.current = {
-            fingerprint: onlineFingerprint,
-            orderId: order.id,
-            kitchenOrderId: kitchenOrder.id,
-            orderNumber: nextOrderNumber,
-            method,
-          };
-        }
+        order = { id: newOrderId };
+        kitchenOrder = { id: newKitchenOrderId };
 
-        // ✅ Log POS transaction SYNCHRONOUSLY to prevent race condition with "Mark as Paid" button (skip NC)
-        if (!isNC) {
-          const { error: txnError } = await supabase.from("pos_transactions").insert({
-            restaurant_id: restaurantId,
-            order_id: order?.id || null,
-            kitchen_order_id: kitchenOrder?.id || null,
-            amount: subtotal,
-            payment_method: method,
-            status: "pending",
-            customer_name: finalCustomerName || null,
-            customer_phone: customerPhone || null,
-            staff_id: user?.id || null,
-            discount_amount: 0,
-          });
-          if (txnError) throw txnError;
-        }
+        // 2. Insert linked kitchen_order (order_id already populated) and pos_transaction in parallel
+        const koInsertPromise = supabase.from("kitchen_orders").insert({
+          id: newKitchenOrderId,
+          order_id: newOrderId,
+          restaurant_id: restaurantId,
+          source: `QuickServe`,
+          status: "preparing",
+          items: kitchenItems,
+          order_type: isNC ? "nc" : "takeaway",
+          customer_name: finalCustomerName,
+          server_name: attendantName,
+          priority: "normal",
+          ...(ncReason && { nc_reason: ncReason }),
+        });
+
+        const txnInsertPromise = !isNC
+          ? supabase.from("pos_transactions").insert({
+              restaurant_id: restaurantId,
+              order_id: newOrderId,
+              kitchen_order_id: newKitchenOrderId,
+              amount: subtotal,
+              payment_method: method,
+              status: "pending",
+              customer_name: finalCustomerName || null,
+              customer_phone: customerPhone || null,
+              staff_id: user?.id || null,
+              discount_amount: 0,
+            })
+          : null;
+
+        const [koRes, txnRes] = await Promise.all([
+          koInsertPromise,
+          txnInsertPromise,
+        ]);
+
+        if (koRes.error) throw koRes.error;
+        if (txnRes?.error) throw txnRes.error;
       }
 
-      // ✅ CRITICAL: Link kitchen order → order SYNCHRONOUSLY before success
-      // This MUST complete before showing success, otherwise order_id stays null
-      // and PaymentDialog creates a duplicate order when "Mark as Paid" is clicked
-      if (order?.id && kitchenOrder?.id) {
-        const { error: linkError } = await supabase
-          .from("kitchen_orders")
-          .update({ order_id: order.id })
-          .eq("id", kitchenOrder.id);
-        if (linkError) {
-          console.error("❌ Critical: kitchen→order link failed:", linkError);
-          throw linkError;
-        }
-        pendingOnlineLinkRef.current = null;
-      }
+      pendingOnlineLinkRef.current = null;
 
       setOrderNumber(nextOrderNumber);
       setCreatedOrderId(order?.id || null);
@@ -2365,6 +2352,10 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
                       queryClient.invalidateQueries({ queryKey: ["quickserve-order-history"] });
                       queryClient.invalidateQueries({ queryKey: ["quickserve-todays-count"] });
                       queryClient.invalidateQueries({ queryKey: ["quickserve-todays-revenue"] });
+                      queryClient.invalidateQueries({ queryKey: ["dashboard-orders"] });
+                      queryClient.invalidateQueries({ queryKey: ["all-orders"] });
+                      queryClient.invalidateQueries({ queryKey: ["orders"] });
+                      queryClient.invalidateQueries({ queryKey: ["analytics-data"] });
                     } else {
                       const { error } = await supabase
                         .from("orders")

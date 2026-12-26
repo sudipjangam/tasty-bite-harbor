@@ -10,7 +10,9 @@ import '../../../core/network/supabase_config.dart';
 import '../../../core/offline/connectivity_service.dart';
 import '../../../core/offline/offline_sync_manager.dart';
 import '../../../core/responsive/responsive_layout.dart';
+import '../../../core/services/app_update_service.dart';
 import '../../../core/theme/app_theme.dart';
+import 'widgets/venue_microsite_card.dart';
 import '../../../core/theme/theme_controller.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -885,6 +887,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 16),
 
+              // ─── 5b. NFC / QR Venue Microsite ────────────────────────────
+              const VenueMicrositeCard(),
+              const SizedBox(height: 16),
+
               // ─── 6. Security & App Info ──────────────────────────────────
               _SettingsCard(
                 child: Column(
@@ -934,7 +940,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         const SizedBox(width: 8),
                         Flexible(
                           child: Text(
-                            'v1.0.0 (Native)',
+                            'v${AppUpdateService.currentAppVersion} (Native)',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             textAlign: TextAlign.end,
@@ -945,6 +951,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ),
                       ],
+                    ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          final status =
+                              await AppUpdateService.checkForUpdates();
+                          if (!context.mounted) return;
+                          if (status != null &&
+                              (status.isMandatory ||
+                                  status.isUpdateAvailable)) {
+                            await AppUpdateService.showUpdateDialog(
+                                context, status);
+                          } else {
+                            _showMessage(
+                              status == null
+                                  ? 'Could not reach update server'
+                                  : 'You are on the latest version ✓',
+                              color: status == null
+                                  ? AppColors.warning
+                                  : AppColors.available,
+                            );
+                          }
+                        },
+                        icon: const Icon(LucideIcons.downloadCloud, size: 15),
+                        label: const Text('Check for App Update'),
+                      ),
                     ),
                   ],
                 ),
