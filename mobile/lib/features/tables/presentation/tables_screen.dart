@@ -1,18 +1,23 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:lucide_icons/lucide_icons.dart';
-import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import '../../../core/theme/app_theme.dart';
-import '../../../core/network/supabase_config.dart';
 import '../../../core/access/access_controller.dart';
+import '../../../core/network/supabase_config.dart';
 import '../../../core/offline/connectivity_service.dart';
-import '../../../core/offline/offline_sync_manager.dart';
 import '../../../core/services/table_shift_service.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../pos/presentation/quickserve_pos_screen.dart';
+import '../data/table_management_service.dart';
 import '../models/table_model.dart';
-import 'table_status_dialog.dart';
+import 'widgets/qr_codes_tab_view.dart';
+import 'widgets/reservations_tab_view.dart';
+import 'widgets/table_action_modal.dart';
+import 'widgets/table_booking_dialog.dart';
+import 'widgets/table_card_tile.dart';
+import 'widgets/table_dialog.dart';
+import 'widgets/table_split_bill_dialog.dart';
 
 class TablesScreen extends StatefulWidget {
   const TablesScreen({super.key});
@@ -22,14 +27,17 @@ class TablesScreen extends StatefulWidget {
 }
 
 class _TablesScreenState extends State<TablesScreen> {
+  String _viewMode = 'grid'; // grid | reservations | qr
   List<RestaurantTable> _tables = [];
-  bool _isLoading = true;
-  String _selectedFilter = 'all'; // all, available, occupied, billed, reserved
-  String _selectedSection = 'All';
-  String _searchQuery = '';
+  List<TableReservationModel> _reservations = [];
+  List<TableQrCodeModel> _qrCodes = [];
+  String? _restaurantSlug;
 
-  final currencyFormatter = NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
-  RealtimeChannel? _tablesChannel;
+  bool _isLoadingTables = true;
+  bool _isLoadingReservations = false;
+  bool _isLoadingQr = false;
+
+  RealtimeChannel? _channel;
   Timer? _realtimeDebounce;
   Timer? _resubscribeTimer;
   bool _isChannelHealthy = false;
@@ -39,7 +47,7 @@ class _TablesScreenState extends State<TablesScreen> {
   void initState() {
     super.initState();
     ConnectivityService().wakeRevision.addListener(_onWake);
-    _loadTables();
+    _loadAll();
     _setupRealtime();
   }
 
@@ -52,9 +60,16 @@ class _TablesScreenState extends State<TablesScreen> {
     super.dispose();
   }
 
+  String? get _restaurantId => AccessController().restaurantId;
+
+  String get _restaurantName {
+    final name = AccessController().restaurantName?.trim() ?? '';
+    return name.isNotEmpty ? name : 'SwadeshiPOS';
+  }
+
   void _disposeChannel() {
-    final ch = _tablesChannel;
-    _tablesChannel = null;
+    final ch = _channel;
+    _channel = null;
     _isChannelHealthy = false;
     if (ch != null) {
       try {
@@ -68,14 +83,13 @@ class _TablesScreenState extends State<TablesScreen> {
   }
 
   void _onWake() {
-    if (!mounted) return;
-    if (!ConnectivityService().isOnline.value) return;
-    if (!_isChannelHealthy || _tablesChannel == null) {
+    if (!mounted || !ConnectivityService().isOnline.value) return;
+    if (!_isChannelHealthy || _channel == null) {
       _resubscribeTimer?.cancel();
       _resubscribeAttempt = 0;
       _setupRealtime();
     }
-    _loadTables(silent: true);
+    _loadAll(silent: true);
   }
 
   void _scheduleResubscribe() {
@@ -91,25 +105,26 @@ class _TablesScreenState extends State<TablesScreen> {
   }
 
   void _setupRealtime() {
-    final restaurantId = AccessController().restaurantId;
-    if (restaurantId == null || restaurantId.isEmpty) return;
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty) return;
     _resubscribeTimer?.cancel();
     _disposeChannel();
     try {
-      late final RealtimeChannel channel;
-      channel = SupabaseConfig.client
-          .channel('tables:live:$restaurantId')
+      late final RealtimeChannel ch;
+      final filter = PostgresChangeFilter(
+        type: PostgresChangeFilterType.eq,
+        column: 'restaurant_id',
+        value: rid,
+      );
+      ch = SupabaseConfig.client
+          .channel('tables:mgmt:$rid')
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'restaurant_tables',
-            filter: PostgresChangeFilter(
-              type: PostgresChangeFilterType.eq,
-              column: 'restaurant_id',
-              value: restaurantId,
-            ),
+            filter: filter,
             callback: (_) {
-              if (!mounted || !identical(_tablesChannel, channel)) return;
+              if (!mounted || !identical(_channel, ch)) return;
               _scheduleReload();
             },
           )
@@ -117,13 +132,9 @@ class _TablesScreenState extends State<TablesScreen> {
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'orders',
-            filter: PostgresChangeFilter(
-              type: PostgresChangeFilterType.eq,
-              column: 'restaurant_id',
-              value: restaurantId,
-            ),
+            filter: filter,
             callback: (_) {
-              if (!mounted || !identical(_tablesChannel, channel)) return;
+              if (!mounted || !identical(_channel, ch)) return;
               _scheduleReload();
             },
           )
@@ -131,19 +142,35 @@ class _TablesScreenState extends State<TablesScreen> {
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'kitchen_orders',
-            filter: PostgresChangeFilter(
-              type: PostgresChangeFilterType.eq,
-              column: 'restaurant_id',
-              value: restaurantId,
-            ),
+            filter: filter,
             callback: (_) {
-              if (!mounted || !identical(_tablesChannel, channel)) return;
+              if (!mounted || !identical(_channel, ch)) return;
               _scheduleReload();
             },
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'table_reservations',
+            filter: filter,
+            callback: (_) {
+              if (!mounted || !identical(_channel, ch)) return;
+              _scheduleReload(includeReservations: true);
+            },
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'qr_codes',
+            filter: filter,
+            callback: (_) {
+              if (!mounted || !identical(_channel, ch)) return;
+              _scheduleReload(includeQr: true);
+            },
           );
-      _tablesChannel = channel;
-      channel.subscribe((status, error) {
-        if (!mounted || !identical(_tablesChannel, channel)) return;
+      _channel = ch;
+      ch.subscribe((status, error) {
+        if (!mounted || !identical(_channel, ch)) return;
         if (status == RealtimeSubscribeStatus.subscribed) {
           _isChannelHealthy = true;
           _resubscribeAttempt = 0;
@@ -156,1088 +183,403 @@ class _TablesScreenState extends State<TablesScreen> {
         }
       });
     } catch (e) {
-      debugPrint('[TablesScreen] Realtime setup note: $e');
+      debugPrint('[TablesScreen] Realtime setup error: $e');
       _isChannelHealthy = false;
       _scheduleResubscribe();
     }
   }
 
-  void _scheduleReload() {
+  void _scheduleReload({
+    bool includeReservations = false,
+    bool includeQr = false,
+  }) {
     _realtimeDebounce?.cancel();
     _realtimeDebounce = Timer(const Duration(milliseconds: 250), () {
-      if (mounted) _loadTables(silent: true);
+      if (!mounted) return;
+      _loadTables(silent: true);
+      if (includeReservations || _viewMode == 'reservations') {
+        _loadReservations(silent: true);
+      }
+      if (includeQr || _viewMode == 'qr') {
+        _loadQr(silent: true);
+      }
     });
   }
 
-  List<RestaurantTable> _getDefaultTables() {
-    final now = DateTime.now();
-    return [
-      RestaurantTable(
-        id: 't-1',
-        restaurantId: 'rest-1',
-        name: 'T-01',
-        capacity: 2,
-        status: 'occupied',
-        section: 'Ground Floor',
-        customerName: 'Aarav Patel',
-        customerPhone: '+91 98201 11223',
-        guestCount: 2,
-        currentOrderId: 'ORD-9821',
-        activeTotal: 840,
-        occupiedSince: now.subtract(const Duration(minutes: 32)),
-      ),
-      RestaurantTable(
-        id: 't-2',
-        restaurantId: 'rest-1',
-        name: 'T-02',
-        capacity: 4,
-        status: 'available',
-        section: 'Ground Floor',
-      ),
-      RestaurantTable(
-        id: 't-3',
-        restaurantId: 'rest-1',
-        name: 'T-03',
-        capacity: 4,
-        status: 'billed',
-        section: 'Ground Floor',
-        customerName: 'Pooja Sharma',
-        guestCount: 4,
-        currentOrderId: 'ORD-9818',
-        activeTotal: 1850,
-        occupiedSince: now.subtract(const Duration(minutes: 68)),
-      ),
-      RestaurantTable(
-        id: 't-4',
-        restaurantId: 'rest-1',
-        name: 'T-04',
-        capacity: 6,
-        status: 'occupied',
-        section: 'Ground Floor',
-        customerName: 'Vikram Mehta',
-        guestCount: 5,
-        currentOrderId: 'ORD-9824',
-        activeTotal: 3420,
-        occupiedSince: now.subtract(const Duration(minutes: 45)),
-      ),
-      RestaurantTable(
-        id: 't-5',
-        restaurantId: 'rest-1',
-        name: 'T-05',
-        capacity: 2,
-        status: 'reserved',
-        section: 'Terrace Garden',
-        customerName: 'Dr. Sen',
-        customerPhone: '+91 99342 55667',
-        guestCount: 2,
-      ),
-      RestaurantTable(
-        id: 't-6',
-        restaurantId: 'rest-1',
-        name: 'T-06',
-        capacity: 4,
-        status: 'available',
-        section: 'Terrace Garden',
-      ),
-      RestaurantTable(
-        id: 't-7',
-        restaurantId: 'rest-1',
-        name: 'T-07',
-        capacity: 8,
-        status: 'occupied',
-        section: 'Terrace Garden',
-        customerName: 'Corporate Group',
-        guestCount: 7,
-        currentOrderId: 'ORD-9815',
-        activeTotal: 5690,
-        occupiedSince: now.subtract(const Duration(minutes: 85)),
-      ),
-      RestaurantTable(
-        id: 't-8',
-        restaurantId: 'rest-1',
-        name: 'T-08',
-        capacity: 4,
-        status: 'available',
-        section: 'AC Lounge',
-      ),
-      RestaurantTable(
-        id: 't-9',
-        restaurantId: 'rest-1',
-        name: 'T-09',
-        capacity: 6,
-        status: 'billed',
-        section: 'AC Lounge',
-        customerName: 'Ananya Roy',
-        guestCount: 6,
-        currentOrderId: 'ORD-9819',
-        activeTotal: 2890,
-        occupiedSince: now.subtract(const Duration(minutes: 55)),
-      ),
-      RestaurantTable(
-        id: 't-10',
-        restaurantId: 'rest-1',
-        name: 'T-10',
-        capacity: 10,
-        status: 'available',
-        section: 'VIP Cabin',
-      ),
-    ];
+  Future<void> _loadAll({bool silent = false}) async {
+    await Future.wait([
+      _loadTables(silent: silent),
+      _loadReservations(silent: silent),
+      _loadQr(silent: silent),
+    ]);
   }
 
   Future<void> _loadTables({bool silent = false}) async {
-    if (!silent) {
-      setState(() => _isLoading = true);
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty) {
+      if (mounted) setState(() => _isLoadingTables = false);
+      return;
     }
-
-    final restaurantId = AccessController().restaurantId;
-    if (restaurantId != null && restaurantId.isNotEmpty) {
-      List<Map<String, dynamic>> rows = [];
-      Object? loadError;
-      if (ConnectivityService().isOnline.value) {
-        try {
-          final response = await SupabaseConfig.runRead(
-            () => SupabaseConfig.client
-                .from('restaurant_tables')
-                .select()
-                .eq('restaurant_id', restaurantId)
-                .order('name'),
-          );
-          rows = List<Map<String, dynamic>>.from(response);
-          await OfflineSyncManager().saveSnapshot(
-            'restaurant_tables',
-            restaurantId,
-            rows,
-          );
-          ConnectivityService().reportNetworkSuccess();
-        } catch (e) {
-          loadError = e;
-          debugPrint('[TablesScreen] Supabase fetch fallback: $e');
-          if (SupabaseConfig.isTransientNetworkError(e)) {
-            ConnectivityService().reportNetworkFailure();
-          }
-        }
-      }
-
-      if (rows.isEmpty) {
-        rows = await OfflineSyncManager().loadSnapshot(
-          'restaurant_tables',
-          restaurantId,
-        );
-      }
-
-      if (!mounted) return;
-      if (loadError != null && !silent) {
-        ScaffoldMessenger.of(context).hideCurrentSnackBar();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              rows.isNotEmpty
-                  ? 'Showing cached tables (sync failed)'
-                  : 'Could not load tables. Check connection.',
-            ),
-            behavior: SnackBarBehavior.floating,
-            backgroundColor: AppColors.destructive,
-            action: SnackBarAction(
-              label: 'Retry',
-              textColor: Colors.white,
-              onPressed: () => _loadTables(),
-            ),
-          ),
-        );
-      }
-      if (rows.isNotEmpty || !kDebugMode) {
-        setState(() {
-          _tables = rows.map((row) => RestaurantTable.fromJson(row)).toList();
-          _isLoading = false;
-        });
-        return;
-      }
-    }
-
+    if (!silent) setState(() => _isLoadingTables = true);
+    final res = await TableManagementService.fetchTablesAndActiveOrders(rid);
     if (!mounted) return;
     setState(() {
-      _tables = kDebugMode ? _getDefaultTables() : [];
-      _isLoading = false;
+      _tables = res.tables;
+      _isLoadingTables = false;
     });
   }
 
-  Future<bool> _updateTableInRemote(RestaurantTable table, {bool isNew = false}) async {
-    final restaurantId = AccessController().restaurantId;
-    if (restaurantId == null || restaurantId.isEmpty) return false;
-    final data = table.toRemoteJson();
-    if (isNew) {
-      data.remove('id');
-    }
-
-    if (ConnectivityService().isOnline.value) {
-      try {
-        await SupabaseConfig.client.from('restaurant_tables').upsert(data);
-        ConnectivityService().reportNetworkSuccess();
-        return true;
-      } catch (e) {
-        debugPrint('[TablesScreen] Remote update fallback to offline queue: $e');
-        ConnectivityService().reportNetworkFailure();
-      }
-    }
-
-    await OfflineSyncManager().enqueueWrite(
-      type: 'restaurant_table',
-      operation: isNew ? 'insert' : 'update',
-      payload: data,
-    );
-    return true;
+  Future<void> _loadReservations({bool silent = false}) async {
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty) return;
+    if (!silent) setState(() => _isLoadingReservations = true);
+    final res = await TableManagementService.fetchReservations(rid);
+    if (!mounted) return;
+    setState(() {
+      _reservations = res.reservations;
+      _isLoadingReservations = false;
+    });
   }
 
-  List<String> get _sections {
-    final set = {'All'};
-    for (final t in _tables) {
-      if (t.section != null && t.section!.isNotEmpty) {
-        set.add(t.section!);
-      }
-    }
-    return set.toList();
+  Future<void> _loadQr({bool silent = false}) async {
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty) return;
+    if (!silent) setState(() => _isLoadingQr = true);
+    final results = await Future.wait([
+      TableManagementService.fetchQrCodes(rid),
+      _restaurantSlug == null
+          ? TableManagementService.fetchRestaurantSlug(rid)
+          : Future<String?>.value(_restaurantSlug),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _qrCodes = results[0] as List<TableQrCodeModel>;
+      _restaurantSlug = results[1] as String?;
+      _isLoadingQr = false;
+    });
   }
 
-  List<RestaurantTable> get _filteredTables {
-    return _tables.where((t) {
-      final matchesStatus = _selectedFilter == 'all' ||
-          t.parsedStatus.value.toLowerCase() == _selectedFilter.toLowerCase();
-      final matchesSection =
-          _selectedSection == 'All' || t.section == _selectedSection;
-      final matchesSearch = _searchQuery.isEmpty ||
-          t.name.toLowerCase().contains(_searchQuery.toLowerCase()) ||
-          (t.customerName?.toLowerCase().contains(_searchQuery.toLowerCase()) ?? false);
-
-      return matchesStatus && matchesSection && matchesSearch;
-    }).toList();
-  }
-
-  int _countForStatus(String status) {
-    if (status == 'all') return _tables.length;
-    return _tables.where((t) => t.parsedStatus.value.toLowerCase() == status.toLowerCase()).length;
-  }
-
-  void _onTableTapped(RestaurantTable table) {
-    if (table.isAvailable) {
-      // Direct action to seat guests or open management dialog
-      TableStatusDialog.show(
-        context,
-        table: table,
-        onTableUpdated: (updated) {
-          setState(() {
-            final idx = _tables.indexWhere((t) => t.id == updated.id);
-            if (idx != -1) _tables[idx] = updated;
-          });
-          _updateTableInRemote(updated);
-        },
-      );
-    } else {
-      // Occupied, billed, or reserved: show active table details / bill modal
-      _showTableBillDetails(table);
-    }
-  }
-
-  void _showTableBillDetails(RestaurantTable table) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bg = isDark ? AppColors.cardDark : AppColors.cardLight;
-    final text = isDark ? AppColors.textDark : AppColors.textLight;
-    final textMuted = isDark ? AppColors.textMutedDark : AppColors.textMutedLight;
-    final border = isDark ? AppColors.borderDark : AppColors.borderLight;
-
-    final hasActiveBill = table.activeTotal != null && table.activeTotal! > 0;
-    final subtotal = table.activeTotal ?? 0.0;
-    final gst = subtotal * 0.05;
-    final grandTotal = subtotal + gst;
-
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-          border: Border(top: BorderSide(color: border, width: 1.5)),
-        ),
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Container(
-                width: 44,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: textMuted.withOpacity(0.3),
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 18),
-            // Header Row
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: table.statusColor.withOpacity(0.15),
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Icon(
-                        table.isBilled
-                            ? LucideIcons.receipt
-                            : table.isOccupied
-                                ? LucideIcons.utensils
-                                : LucideIcons.calendar,
-                        color: table.statusColor,
-                        size: 24,
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Table ${table.name}',
-                          style: GoogleFonts.poppins(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w700,
-                            color: text,
-                          ),
-                        ),
-                        Text(
-                          '${table.guestCount ?? table.capacity} Guests • ${table.customerName ?? "Walk-in Guest"}',
-                          style: GoogleFonts.inter(
-                            fontSize: 13,
-                            color: textMuted,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: table.statusColor.withOpacity(0.12),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: table.statusColor.withOpacity(0.3)),
-                  ),
-                  child: Text(
-                    table.statusLabel.toUpperCase(),
-                    style: GoogleFonts.inter(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: table.statusColor,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-
-            // Bill Breakdown Card
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF131D2E) : const Color(0xFFF8FAFC),
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: border),
-              ),
-              child: Column(
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Ticket Reference',
-                        style: GoogleFonts.inter(fontSize: 13, color: textMuted),
-                      ),
-                      Text(
-                        table.currentOrderId ?? 'No linked order',
-                        style: GoogleFonts.poppins(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: text,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const Divider(height: 20),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text('Subtotal', style: GoogleFonts.inter(fontSize: 13, color: textMuted)),
-                      Text(hasActiveBill ? currencyFormatter.format(subtotal) : '—',
-                          style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: text)),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text('GST (5%)', style: GoogleFonts.inter(fontSize: 13, color: textMuted)),
-                      Text(hasActiveBill ? currencyFormatter.format(gst) : '—',
-                          style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: text)),
-                    ],
-                  ),
-                  const Divider(height: 20),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Grand Total',
-                        style: GoogleFonts.poppins(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                          color: text,
-                        ),
-                      ),
-                      Text(
-                        hasActiveBill ? currencyFormatter.format(grandTotal) : 'No Active Bill',
-                        style: GoogleFonts.poppins(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                          color: hasActiveBill ? AppColors.primary : textMuted,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 20),
-
-            // Action Buttons
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: () async {
-                  Navigator.pop(ctx);
-                  final rid = AccessController().restaurantId;
-                  if (rid == null || rid.isEmpty) return;
-                  final result = await TableShiftService.showShiftDialog(
-                    context,
-                    restaurantId: rid,
-                    sourceTable: ShiftableTableInfo(
-                      id: table.id,
-                      name: table.name,
-                      capacity: table.capacity,
-                      status: table.status,
-                      activeTotal: table.activeTotal,
-                      orderId: table.currentOrderId,
-                    ),
-                    allTables: _tables
-                        .map(
-                          (t) => ShiftableTableInfo(
-                            id: t.id,
-                            name: t.name,
-                            capacity: t.capacity,
-                            status: t.status,
-                            activeTotal: t.activeTotal,
-                            orderId: t.currentOrderId,
-                          ),
-                        )
-                        .toList(),
-                  );
-                  if (result != null && mounted) {
-                    _loadTables();
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          result.offlineQueued
-                              ? '${result.fromTableName} → ${result.toTableName} queued offline ✓'
-                              : '${result.fromTableName} → ${result.toTableName} updated ✓',
-                        ),
-                        backgroundColor: AppColors.available,
-                      ),
-                    );
-                  }
-                },
-                icon: const Icon(LucideIcons.arrowRightLeft, size: 16),
-                label: const Text('Shift / Merge / Swap Table'),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 13),
-                  side: const BorderSide(color: AppColors.primary),
-                  foregroundColor: AppColors.primary,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      TableStatusDialog.show(
-                        context,
-                        table: table,
-                        onTableUpdated: (updated) {
-                          setState(() {
-                            final idx = _tables.indexWhere((t) => t.id == updated.id);
-                            if (idx != -1) _tables[idx] = updated;
-                          });
-                          _updateTableInRemote(updated);
-                        },
-                      );
-                    },
-                    icon: const Icon(LucideIcons.edit3, size: 16),
-                    label: const Text('Edit Status'),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      side: BorderSide(color: border),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: ElevatedButton.icon(
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      final updated = table.copyWith(
-                        status: 'available',
-                        clearGuestContext: true,
-                      );
-                      _updateTableInRemote(updated).then((success) {
-                        if (!mounted) return;
-                        if (success) {
-                          setState(() {
-                            final idx = _tables.indexWhere((t) => t.id == updated.id);
-                            if (idx != -1) _tables[idx] = updated;
-                          });
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text('Table ${table.name} cleared and now Available!'),
-                              backgroundColor: AppColors.available,
-                            ),
-                          );
-                        } else {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Failed to clear table'),
-                              backgroundColor: AppColors.destructive,
-                            ),
-                          );
-                        }
-                      });
-                    },
-                    icon: const Icon(LucideIcons.checkCheck, size: 16),
-                    label: const Text('Clear & Free'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.available,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
+  void _showToast(String message, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+        backgroundColor:
+            isError ? AppColors.destructive : const Color(0xFF0F172A),
       ),
     );
+  }
+
+  Future<void> _openAddOrEditTable([RestaurantTable? editing]) async {
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty) return;
+    final saved = await TableDialog.show(
+      context,
+      editingTable: editing,
+      onSubmit: ({
+        required name,
+        required capacity,
+        required status,
+      }) async {
+        final synced = await TableManagementService.upsertTable(
+          restaurantId: rid,
+          id: editing?.id,
+          name: name,
+          capacity: capacity,
+          status: status,
+        );
+        _showToast(
+          synced
+              ? (editing != null ? 'Table updated.' : 'Table created.')
+              : 'Saved offline — will sync when online.',
+        );
+      },
+    );
+    if (saved == true) {
+      await _loadTables(silent: true);
+    }
+  }
+
+  Future<void> _confirmDeleteTable(RestaurantTable table) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Table'),
+        content: Text(
+          'Delete "${table.name}"? Active orders will stay in Orders Management.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.destructive,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await TableManagementService.deleteTable(table.id);
+      _showToast('Table "${table.name}" deleted.');
+      await _loadTables(silent: true);
+    } catch (e) {
+      _showToast('Could not delete table: $e', isError: true);
+    }
+  }
+
+  Future<void> _openBookingDialog([RestaurantTable? defaultTable]) async {
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty) return;
+    if (_tables.isEmpty) {
+      _showToast('Add a table first before creating a booking.', isError: true);
+      return;
+    }
+    final saved = await TableBookingDialog.show(
+      context,
+      tables: _tables,
+      defaultTableId: defaultTable?.id,
+      onSubmit: ({
+        required tableId,
+        required customerName,
+        customerPhone,
+        required partySize,
+        required reservationDate,
+        required reservationTime,
+        specialRequests,
+      }) async {
+        await TableManagementService.createReservation(
+          restaurantId: rid,
+          tableId: tableId,
+          customerName: customerName,
+          customerPhone: customerPhone,
+          partySize: partySize,
+          reservationDate: reservationDate,
+          reservationTime: reservationTime,
+          specialRequests: specialRequests,
+        );
+        _showToast('Reservation created successfully.');
+      },
+    );
+    if (saved == true) {
+      await Future.wait([
+        _loadReservations(silent: true),
+        _loadTables(silent: true),
+      ]);
+    }
+  }
+
+  void _openTableActionModal(RestaurantTable table) {
+    final rid = _restaurantId;
+    TableActionModal.show(
+      context,
+      table: table,
+      onPunchPosOrder: () {
+        Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const QuickServePosScreen()),
+        );
+      },
+      onOpenSplitBill: () {
+        final order = table.activeOrder;
+        if (order == null) return;
+        TableSplitBillDialog.show(
+          context,
+          table: table,
+          onSettle: (checks) async {
+            await TableManagementService.settleSplitBill(
+              orderId: order.orderId,
+              tableId: table.id,
+              checks: checks,
+            );
+            _showToast('Split bill settled & table is now available.');
+            await _loadTables(silent: true);
+          },
+        );
+      },
+      onOpenMergeTransfer: () async {
+        if (rid == null || rid.isEmpty) return;
+        final result = await TableShiftService.showShiftDialog(
+          context,
+          restaurantId: rid,
+          sourceTable: ShiftableTableInfo(
+            id: table.id,
+            name: table.name,
+            capacity: table.capacity,
+            status: table.status,
+            activeTotal: table.activeOrder?.total ?? table.activeTotal,
+            kitchenOrderId: table.activeOrder?.kitchenOrderId,
+            orderId: table.activeOrder?.orderId,
+          ),
+          allTables: _tables
+              .map(
+                (t) => ShiftableTableInfo(
+                  id: t.id,
+                  name: t.name,
+                  capacity: t.capacity,
+                  status: t.status,
+                  activeTotal: t.activeOrder?.total ?? t.activeTotal,
+                  kitchenOrderId: t.activeOrder?.kitchenOrderId,
+                  orderId: t.activeOrder?.orderId,
+                ),
+              )
+              .toList(),
+        );
+        if (result != null && result.success) {
+          _showToast(
+            '${result.fromTableName} -> ${result.toTableName} updated.',
+          );
+          await _loadTables(silent: true);
+        }
+      },
+      onFireCourse: (course) async {
+        if (rid == null || rid.isEmpty || table.activeOrder == null) return;
+        try {
+          await TableManagementService.fireCourse(
+            restaurantId: rid,
+            orderId: table.activeOrder!.orderId,
+            courseName: course,
+            tableName: table.name,
+          );
+          _showToast('Course fired: $course for ${table.name}');
+        } catch (e) {
+          _showToast('Failed to fire course: $e', isError: true);
+        }
+      },
+      onSetStatus: (status) async {
+        try {
+          await TableManagementService.setTableStatus(table.id, status);
+          _showToast('Marked as ${status.toUpperCase()}');
+          await _loadTables(silent: true);
+        } catch (e) {
+          _showToast('Failed to update status: $e', isError: true);
+        }
+      },
+    );
+  }
+
+  Future<void> _generateOneQr(String tableId) async {
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty) return;
+    try {
+      await TableManagementService.generateTableQrCode(
+        restaurantId: rid,
+        entityId: tableId,
+      );
+      _showToast('QR code generated successfully.');
+      await _loadQr(silent: true);
+    } catch (e) {
+      _showToast('QR generation failed: $e', isError: true);
+    }
+  }
+
+  Future<void> _generateAllQr() async {
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty || _tables.isEmpty) return;
+    var ok = 0;
+    var fail = 0;
+    for (final t in _tables) {
+      try {
+        await TableManagementService.generateTableQrCode(
+          restaurantId: rid,
+          entityId: t.id,
+        );
+        ok++;
+      } catch (_) {
+        fail++;
+      }
+    }
+    _showToast(
+      fail == 0
+          ? '$ok QR codes generated successfully.'
+          : '$ok generated, $fail failed.',
+      isError: ok == 0 && fail > 0,
+    );
+    await _loadQr(silent: true);
   }
 
   @override
   Widget build(BuildContext context) {
+    final stats = TableManagementService.computeFloorStats(_tables);
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bg = isDark ? AppColors.bgDark : AppColors.bgLight;
-    final cardBg = isDark ? AppColors.cardDark : AppColors.cardLight;
-    final text = isDark ? AppColors.textDark : AppColors.textLight;
-    final textMuted = isDark ? AppColors.textMutedDark : AppColors.textMutedLight;
-    final border = isDark ? AppColors.borderDark : AppColors.borderLight;
+    final bg = isDark
+        ? AppColors.bgDark
+        : const Color(0xFFF6F5FC); // subtle slate-purple web tint
 
     return Scaffold(
       backgroundColor: bg,
-      appBar: AppBar(
-        backgroundColor: cardBg,
-        elevation: 0,
-        scrolledUnderElevation: 1,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Tables & Seating',
-              style: GoogleFonts.poppins(
-                fontWeight: FontWeight.w700,
-                fontSize: 18,
-                color: text,
-              ),
-            ),
-            Text(
-              'Tables & Seating • Dine-In Operations',
-              style: GoogleFonts.inter(
-                fontSize: 12,
-                color: textMuted,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            onPressed: _loadTables,
-            icon: Icon(LucideIcons.refreshCw, color: textMuted, size: 20),
-            tooltip: 'Refresh Tables',
-          ),
-          IconButton(
-            onPressed: () {
-              // Quick add table dialog
-              _showAddTableSheet();
-            },
-            icon: const Icon(LucideIcons.plus, color: AppColors.primary, size: 22),
-            tooltip: 'Add Table',
-          ),
-          const SizedBox(width: 8),
-        ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(1),
-          child: Container(color: border, height: 1),
-        ),
-      ),
-      body: RefreshIndicator(
-        onRefresh: _loadTables,
-        color: AppColors.primary,
-        child: CustomScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          slivers: [
-            // Status Summary Metrics Bar
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      _buildStatusFilterChip(
-                        status: 'all',
-                        label: 'All Tables',
-                        count: _countForStatus('all'),
-                        color: AppColors.primary,
-                      ),
-                      const SizedBox(width: 8),
-                      _buildStatusFilterChip(
-                        status: 'available',
-                        label: 'Available',
-                        count: _countForStatus('available'),
-                        color: AppColors.available,
-                      ),
-                      const SizedBox(width: 8),
-                      _buildStatusFilterChip(
-                        status: 'occupied',
-                        label: 'Occupied',
-                        count: _countForStatus('occupied'),
-                        color: AppColors.occupied,
-                      ),
-                      const SizedBox(width: 8),
-                      _buildStatusFilterChip(
-                        status: 'billed',
-                        label: 'Billed',
-                        count: _countForStatus('billed'),
-                        color: AppColors.billed,
-                      ),
-                      const SizedBox(width: 8),
-                      _buildStatusFilterChip(
-                        status: 'reserved',
-                        label: 'Reserved',
-                        count: _countForStatus('reserved'),
-                        color: AppColors.reserved,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-
-            // Search Bar & Section Filter
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                child: Column(
+      body: SafeArea(
+        child: RefreshIndicator(
+          onRefresh: () => _loadAll(silent: true),
+          child: CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(14, 14, 14, 28),
+                sliver: SliverList.list(
                   children: [
-                    TextField(
-                      onChanged: (v) => setState(() => _searchQuery = v),
-                      style: GoogleFonts.inter(fontSize: 14, color: text),
-                      decoration: InputDecoration(
-                        hintText: 'Search table or customer...',
-                        hintStyle: GoogleFonts.inter(color: textMuted, fontSize: 13),
-                        prefixIcon: Icon(LucideIcons.search, size: 18, color: textMuted),
-                        filled: true,
-                        fillColor: cardBg,
-                        contentPadding: const EdgeInsets.symmetric(vertical: 10, horizontal: 16),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(14),
-                          borderSide: BorderSide(color: border),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(14),
-                          borderSide: BorderSide(color: border),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(14),
-                          borderSide: const BorderSide(color: AppColors.primary, width: 1.5),
-                        ),
-                      ),
+                    _HeaderCard(
+                      stats: stats,
+                      onNewBooking: () => _openBookingDialog(),
                     ),
-                    const SizedBox(height: 10),
-                    // Section Selector Pills
-                    SizedBox(
-                      height: 36,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        itemCount: _sections.length,
-                        separatorBuilder: (_, _) => const SizedBox(width: 8),
-                        itemBuilder: (context, index) {
-                          final section = _sections[index];
-                          final isSelected = _selectedSection == section;
-                          return ChoiceChip(
-                            label: Text(section),
-                            selected: isSelected,
-                            onSelected: (val) {
-                              if (val) setState(() => _selectedSection = section);
-                            },
-                            labelStyle: GoogleFonts.inter(
-                              fontSize: 12,
-                              fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-                              color: isSelected ? Colors.white : textMuted,
-                            ),
-                            selectedColor: AppColors.primary,
-                            backgroundColor: cardBg,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                              side: BorderSide(
-                                color: isSelected ? AppColors.primary : border,
-                              ),
-                            ),
-                            showCheckmark: false,
-                          );
+                    const SizedBox(height: 14),
+                    _ViewModeTabs(
+                      selected: _viewMode,
+                      reservationsCount: _reservations.length,
+                      onSelect: (mode) => setState(() => _viewMode = mode),
+                    ),
+                    const SizedBox(height: 16),
+                    if (_viewMode == 'grid')
+                      _buildGridTab()
+                    else if (_viewMode == 'reservations')
+                      ReservationsTabView(
+                        reservations: _reservations,
+                        isLoading: _isLoadingReservations,
+                        onUpdateStatus: (id, status) async {
+                          try {
+                            await TableManagementService
+                                .updateReservationStatus(
+                              id: id,
+                              status: status,
+                            );
+                            _showToast('Reservation updated.');
+                            await Future.wait([
+                              _loadReservations(silent: true),
+                              _loadTables(silent: true),
+                            ]);
+                          } catch (e) {
+                            _showToast('Update failed: $e', isError: true);
+                          }
                         },
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-
-            // Floor Grid
-            _isLoading
-                ? const SliverFillRemaining(
-                    child: Center(
-                      child: CircularProgressIndicator(color: AppColors.primary),
-                    ),
-                  )
-                : _filteredTables.isEmpty
-                    ? SliverFillRemaining(
-                        child: Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(LucideIcons.grid, size: 48, color: textMuted.withOpacity(0.5)),
-                              const SizedBox(height: 12),
-                              Text(
-                                'No tables found',
-                                style: GoogleFonts.poppins(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w600,
-                                  color: textMuted,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                        onDelete: (id) async {
+                          try {
+                            await TableManagementService.deleteReservation(id);
+                            _showToast('Reservation deleted.');
+                            await _loadReservations(silent: true);
+                          } catch (e) {
+                            _showToast('Delete failed: $e', isError: true);
+                          }
+                        },
                       )
-                    : SliverPadding(
-                        padding: const EdgeInsets.all(16),
-                        sliver: SliverGrid(
-                          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                            maxCrossAxisExtent: 205,
-                            mainAxisSpacing: 14,
-                            crossAxisSpacing: 14,
-                            childAspectRatio: 0.95,
-                          ),
-                          delegate: SliverChildBuilderDelegate(
-                            (context, index) {
-                              final table = _filteredTables[index];
-                              return _buildTableCard(table);
-                            },
-                            childCount: _filteredTables.length,
-                          ),
-                        ),
+                    else
+                      QrCodesTabView(
+                        tables: _tables,
+                        qrCodes: _qrCodes,
+                        restaurantId: _restaurantId ?? '',
+                        restaurantSlug: _restaurantSlug,
+                        restaurantName: _restaurantName,
+                        isLoading: _isLoadingQr,
+                        onGenerateOne: _generateOneQr,
+                        onGenerateAll: _generateAllQr,
                       ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildStatusFilterChip({
-    required String status,
-    required String label,
-    required int count,
-    required Color color,
-  }) {
-    final isSelected = _selectedFilter == status;
-    return GestureDetector(
-      onTap: () => setState(() => _selectedFilter = status),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: isSelected ? color : color.withOpacity(0.08),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: isSelected ? color : color.withOpacity(0.25),
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 8,
-              height: 8,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: isSelected ? Colors.white : color,
-              ),
-            ),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: GoogleFonts.inter(
-                fontSize: 12,
-                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-                color: isSelected ? Colors.white : color,
-              ),
-            ),
-            const SizedBox(width: 6),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: isSelected ? Colors.white.withOpacity(0.25) : color.withOpacity(0.15),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(
-                '$count',
-                style: GoogleFonts.poppins(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: isSelected ? Colors.white : color,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTableCard(RestaurantTable table) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? AppColors.cardDark : AppColors.cardLight;
-    final text = isDark ? AppColors.textDark : AppColors.textLight;
-    final textMuted = isDark ? AppColors.textMutedDark : AppColors.textMutedLight;
-    final border = isDark ? AppColors.borderDark : AppColors.borderLight;
-
-    final statusColor = table.statusColor;
-
-    return GestureDetector(
-      onTap: () => _onTableTapped(table),
-      child: Container(
-        decoration: BoxDecoration(
-          color: cardBg,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: table.isAvailable ? border : statusColor.withOpacity(0.4),
-            width: table.isAvailable ? 1 : 1.5,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: table.isAvailable
-                  ? Colors.black.withOpacity(0.03)
-                  : statusColor.withOpacity(0.1),
-              blurRadius: 10,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // Top Strip: Status Pill & Capacity
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                color: statusColor.withOpacity(0.1),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    // Status Badge with dot
-                    Row(
-                      children: [
-                        Container(
-                          width: 7,
-                          height: 7,
-                          decoration: BoxDecoration(
-                            color: statusColor,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          table.statusLabel,
-                          style: GoogleFonts.inter(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: statusColor,
-                          ),
-                        ),
-                      ],
-                    ),
-                    // Capacity Badge
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: cardBg,
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: border),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(LucideIcons.users, size: 11, color: textMuted),
-                          const SizedBox(width: 3),
-                          Text(
-                            '${table.capacity}',
-                            style: GoogleFonts.inter(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: text,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
                   ],
-                ),
-              ),
-
-              // Center: Table Number and Icon
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        table.name,
-                        style: GoogleFonts.poppins(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w700,
-                          color: text,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      if (table.isAvailable) ...[
-                        Text(
-                          'Ready to Seat',
-                          style: GoogleFonts.inter(
-                            fontSize: 11.5,
-                            color: AppColors.available,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ] else if (table.customerName != null) ...[
-                        Text(
-                          table.customerName!,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.inter(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: text,
-                          ),
-                        ),
-                      ],
-
-                      if (table.activeTotal != null) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          currencyFormatter.format(table.activeTotal),
-                          style: GoogleFonts.poppins(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.primary,
-                          ),
-                        ),
-                      ] else if (table.occupiedSince != null) ...[
-                        const SizedBox(height: 4),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(LucideIcons.clock, size: 11, color: textMuted),
-                            const SizedBox(width: 3),
-                            Text(
-                              '${table.occupiedMinutes}m seated',
-                              style: GoogleFonts.inter(
-                                fontSize: 11,
-                                color: textMuted,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-
-              // Bottom Button Action
-              InkWell(
-                onTap: () => _onTableTapped(table),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  decoration: BoxDecoration(
-                    color: table.isAvailable
-                        ? AppColors.available.withOpacity(0.12)
-                        : border.withOpacity(0.3),
-                    border: Border(top: BorderSide(color: border)),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        table.isAvailable
-                            ? LucideIcons.userPlus
-                            : LucideIcons.receipt,
-                        size: 13,
-                        color: table.isAvailable ? AppColors.available : textMuted,
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        table.isAvailable ? 'Seat Guest' : 'View Bill',
-                        style: GoogleFonts.inter(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w700,
-                          color: table.isAvailable ? AppColors.available : text,
-                        ),
-                      ),
-                    ],
-                  ),
                 ),
               ),
             ],
@@ -1247,128 +589,501 @@ class _TablesScreenState extends State<TablesScreen> {
     );
   }
 
-  void _showAddTableSheet() async {
-    final nameCtrl = TextEditingController(text: 'T-${_tables.length + 1}');
-    int cap = 4;
-    final availableSections = _sections.where((s) => s != 'All').toList();
-    if (availableSections.isEmpty) {
-      availableSections.addAll(['Main Dining', 'Ground Floor', 'Balcony', 'Outdoor']);
+  Widget _buildGridTab() {
+    if (_isLoadingTables) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 48),
+        child: Center(child: CircularProgressIndicator()),
+      );
     }
-    String sec = availableSections.first;
 
-    await showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) {
-          final isDark = Theme.of(ctx).brightness == Brightness.dark;
-          final bg = isDark ? AppColors.cardDark : AppColors.cardLight;
-          final text = isDark ? AppColors.textDark : AppColors.textLight;
-
-          return Container(
-            decoration: BoxDecoration(
-              color: bg,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Section header: All Tables (N) + Add Table
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'All Tables (${_tables.length})',
+                style: GoogleFonts.poppins(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: context.textColor,
+                ),
+              ),
             ),
-            padding: EdgeInsets.only(
-              left: 20,
-              right: 20,
-              top: 20,
-              bottom: MediaQuery.of(ctx).viewInsets.bottom + 24,
+            ElevatedButton.icon(
+              onPressed: () => _openAddOrEditTable(),
+              icon: const Icon(LucideIcons.plus, size: 15),
+              label: const Text('Add Table'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF141B41),
+                foregroundColor: Colors.white,
+                elevation: 0,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                textStyle: GoogleFonts.inter(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+
+        if (_tables.isEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 20),
+            decoration: BoxDecoration(
+              color: context.cardColor,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: context.borderColor),
             ),
             child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Icon(
+                  LucideIcons.layoutGrid,
+                  size: 36,
+                  color: context.mutedTextColor,
+                ),
+                const SizedBox(height: 10),
                 Text(
-                  'Add New Floor Table',
-                  style: GoogleFonts.poppins(fontSize: 18, fontWeight: FontWeight.w700, color: text),
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: nameCtrl,
-                  decoration: InputDecoration(
-                    labelText: 'Table Identifier',
-                    filled: true,
-                    fillColor: isDark ? const Color(0xFF131D2E) : const Color(0xFFF1F5F9),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  'No tables configured yet',
+                  style: GoogleFonts.poppins(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: context.textColor,
                   ),
                 ),
-                const SizedBox(height: 14),
-                DropdownButtonFormField<String>(
-                  value: sec,
-                  decoration: InputDecoration(
-                    labelText: 'Section',
-                    filled: true,
-                    fillColor: isDark ? const Color(0xFF131D2E) : const Color(0xFFF1F5F9),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  items: availableSections
-                      .map((s) => DropdownMenuItem(value: s, child: Text(s)))
-                      .toList(),
-                  onChanged: (val) {
-                    if (val != null) setSheetState(() => sec = val);
-                  },
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text('Capacity (Seats)', style: GoogleFonts.inter(fontWeight: FontWeight.w600, color: text)),
-                    Row(
-                      children: [
-                        IconButton(
-                          onPressed: () {
-                            if (cap > 1) setSheetState(() => cap--);
-                          },
-                          icon: const Icon(LucideIcons.minus),
-                        ),
-                        Text('$cap Pax', style: GoogleFonts.poppins(fontWeight: FontWeight.w700)),
-                        IconButton(
-                          onPressed: () {
-                            if (cap < 24) setSheetState(() => cap++);
-                          },
-                          icon: const Icon(LucideIcons.plus),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 18),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    onPressed: () async {
-                      final newTable = RestaurantTable(
-                        id: '',
-                        restaurantId: AccessController().restaurantId ?? 'rest-1',
-                        name: nameCtrl.text.trim().isEmpty ? 'T-New' : nameCtrl.text.trim(),
-                        capacity: cap,
-                        status: 'available',
-                        section: sec,
-                      );
-                      final success = await _updateTableInRemote(newTable, isNew: true);
-                      if (success) {
-                        setState(() => _tables.add(newTable));
-                      }
-                      if (ctx.mounted) Navigator.pop(ctx);
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primary,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                    child: const Text('Add Table', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 4),
+                Text(
+                  'Tap "+ Add Table" to create your first dining table.',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.inter(
+                    fontSize: 12.5,
+                    color: context.mutedTextColor,
                   ),
                 ),
               ],
             ),
-          );
-        },
+          )
+        else
+          LayoutBuilder(
+            builder: (context, constraints) {
+              if (constraints.maxWidth >= 680) {
+                final cols = constraints.maxWidth >= 960 ? 3 : 2;
+                final rows = <Widget>[];
+                for (var i = 0; i < _tables.length; i += cols) {
+                  final slice = _tables.sublist(
+                    i,
+                    (i + cols > _tables.length) ? _tables.length : i + cols,
+                  );
+                  rows.add(
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (var j = 0; j < cols; j++) ...[
+                            if (j > 0) const SizedBox(width: 12),
+                            Expanded(
+                              child: j < slice.length
+                                  ? _buildCard(slice[j])
+                                  : const SizedBox.shrink(),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  );
+                }
+                return Column(children: rows);
+              }
+              return Column(
+                children: [
+                  for (var i = 0; i < _tables.length; i++) ...[
+                    if (i > 0) const SizedBox(height: 12),
+                    _buildCard(_tables[i]),
+                  ],
+                ],
+              );
+            },
+          ),
+      ],
+    );
+  }
+
+  Widget _buildCard(RestaurantTable table) {
+    return TableCardTile(
+      table: table,
+      onTap: () => _openTableActionModal(table),
+      onEdit: () => _openAddOrEditTable(table),
+      onDelete: () => _confirmDeleteTable(table),
+      onReserve: table.isAvailable ? () => _openBookingDialog(table) : null,
+    );
+  }
+}
+
+class _HeaderCard extends StatelessWidget {
+  final FloorStats stats;
+  final VoidCallback onNewBooking;
+
+  const _HeaderCard({
+    required this.stats,
+    required this.onNewBooking,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: isDark ? AppColors.cardDark : Colors.white,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(
+          color: isDark ? AppColors.borderDark : const Color(0xFFE2E8F0),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.06),
+            blurRadius: 18,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFF1E2A5E), Color(0xFF0F172A)],
+                  ),
+                  borderRadius: BorderRadius.circular(14),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFF1E2A5E).withValues(alpha: 0.28),
+                      blurRadius: 10,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: const Icon(
+                  LucideIcons.layoutGrid,
+                  color: Colors.white,
+                  size: 22,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Tables & Bill Splitting',
+                      style: GoogleFonts.poppins(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                        color: context.textColor,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      'Table management, live turn times, KOT course firing & check splitting',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                        fontSize: 11.5,
+                        color: context.mutedTextColor,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: _HeaderMetricPill(
+                  label: 'OCCUPANCY',
+                  value: '${stats.occupancyRate}%\n(${stats.occupiedTables}/${stats.totalTables})',
+                  bgColor: isDark
+                      ? const Color(0xFF1E293B)
+                      : const Color(0xFFEEF2F9),
+                  borderColor: isDark
+                      ? const Color(0xFF334155)
+                      : const Color(0xFFD6DEEC),
+                  valueColor: isDark
+                      ? const Color(0xFFE2E8F0)
+                      : const Color(0xFF1E2A5E),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _HeaderMetricPill(
+                  label: 'LIVE GUESTS',
+                  value: '${stats.currentGuests} / ${stats.totalCapacity}\nPax',
+                  bgColor: isDark
+                      ? const Color(0xFF064E3B).withValues(alpha: 0.4)
+                      : const Color(0xFFECFDF5),
+                  borderColor: isDark
+                      ? const Color(0xFF059669)
+                      : const Color(0xFFD1FAE5),
+                  valueColor: const Color(0xFF059669),
+                ),
+              ),
+              const SizedBox(width: 8),
+              ElevatedButton.icon(
+                onPressed: onNewBooking,
+                icon: const Icon(LucideIcons.calendar, size: 14),
+                label: const Text('New Booking'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF141B41),
+                  foregroundColor: Colors.white,
+                  elevation: 2,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 13,
+                    vertical: 12,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  textStyle: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
+  }
+}
 
-    nameCtrl.dispose();
+class _HeaderMetricPill extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color bgColor;
+  final Color borderColor;
+  final Color valueColor;
+
+  const _HeaderMetricPill({
+    required this.label,
+    required this.value,
+    required this.bgColor,
+    required this.borderColor,
+    required this.valueColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: borderColor),
+      ),
+      child: Column(
+        children: [
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.inter(
+              fontSize: 9,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.4,
+              color: context.mutedTextColor,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            textAlign: TextAlign.center,
+            style: GoogleFonts.poppins(
+              fontSize: 12.5,
+              height: 1.2,
+              fontWeight: FontWeight.w800,
+              color: valueColor,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ViewModeTabs extends StatelessWidget {
+  final String selected;
+  final int reservationsCount;
+  final ValueChanged<String> onSelect;
+
+  const _ViewModeTabs({
+    required this.selected,
+    required this.reservationsCount,
+    required this.onSelect,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      padding: const EdgeInsets.all(6),
+      decoration: BoxDecoration(
+        color: isDark ? AppColors.cardDark : Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: isDark ? AppColors.borderDark : const Color(0xFFE2E8F0),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.04),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: _TabPill(
+              label: 'Card Grid View',
+              selected: selected == 'grid',
+              onTap: () => onSelect('grid'),
+            ),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: _TabPill(
+              label: 'Reservations',
+              badgeCount: reservationsCount,
+              selected: selected == 'reservations',
+              onTap: () => onSelect('reservations'),
+            ),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: _TabPill(
+              icon: LucideIcons.qrCode,
+              label: 'QR Codes',
+              selected: selected == 'qr',
+              onTap: () => onSelect('qr'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TabPill extends StatelessWidget {
+  final String label;
+  final IconData? icon;
+  final int? badgeCount;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _TabPill({
+    required this.label,
+    this.icon,
+    this.badgeCount,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Ink(
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+          decoration: BoxDecoration(
+            gradient: selected
+                ? const LinearGradient(
+                    colors: [Color(0xFF7C3AED), Color(0xFF6366F1)],
+                  )
+                : null,
+            borderRadius: BorderRadius.circular(12),
+            boxShadow: selected
+                ? [
+                    BoxShadow(
+                      color: const Color(0xFF7C3AED).withValues(alpha: 0.28),
+                      blurRadius: 8,
+                      offset: const Offset(0, 3),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (icon != null) ...[
+                Icon(
+                  icon,
+                  size: 13.5,
+                  color: selected ? Colors.white : context.mutedTextColor,
+                ),
+                const SizedBox(width: 4),
+              ],
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: selected ? Colors.white : context.mutedTextColor,
+                  ),
+                ),
+              ),
+              if (badgeCount != null && badgeCount! > 0) ...[
+                const SizedBox(width: 4),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5,
+                    vertical: 1,
+                  ),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? Colors.white
+                        : const Color(0xFF7C3AED).withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    '$badgeCount',
+                    style: GoogleFonts.inter(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      color: const Color(0xFF7C3AED),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }

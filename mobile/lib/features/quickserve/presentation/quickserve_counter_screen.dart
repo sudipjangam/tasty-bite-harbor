@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -5,24 +7,26 @@ import 'package:intl/intl.dart';
 import 'package:lucide_icons/lucide_icons.dart';
 import 'package:uuid/uuid.dart';
 import '../../../core/access/access_controller.dart';
-import '../../../core/hardware/thermal_printer_service.dart';
 import '../../../core/network/supabase_config.dart';
 import '../../../core/offline/connectivity_service.dart';
-import '../../../core/offline/offline_sync_manager.dart';
-import '../../../core/offline/offline_status_banner.dart';
-import '../../../core/offline/order_payload_helper.dart';
-import '../../../core/responsive/responsive_layout.dart';
-import '../../../core/services/whatsapp_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../pos/bloc/cart_bloc.dart';
 import '../../pos/data/pos_catalog_repository.dart';
+import '../../pos/data/qsr_order_checkout_service.dart';
 import '../../pos/models/pos_models.dart';
 import '../../pos/presentation/payment_dialog.dart';
-import '../../pos/presentation/widgets/held_orders_sheet.dart';
 import '../../pos/presentation/widgets/modifier_dialog.dart';
+import '../../pos/presentation/widgets/qsr_custom_item_dialog.dart';
 import '../../pos/presentation/widgets/size_variant_picker_sheet.dart';
 import 'daily_summary_sheet.dart';
+import 'widgets/qs_active_history_sheets.dart';
+import 'widgets/qs_held_orders_sheet.dart';
+import 'widgets/qs_order_sheet.dart';
+import 'widgets/qs_printer_setup_dialog.dart';
 
+/// Matches web `src/pages/QuickServePOS.tsx` & all 15 mobile screenshots.
+/// Reuses `QsrOrderCheckoutService` for inventory deduction, CRM loyalty earn/redeem,
+/// promo code validation/usage logging, WhatsApp bill & dual-write to `orders` + `kitchen_orders`.
 class QuickServeCounterScreen extends StatefulWidget {
   final List<MenuItem>? initialCatalog;
 
@@ -35,52 +39,96 @@ class QuickServeCounterScreen extends StatefulWidget {
 
 class _QuickServeCounterScreenState extends State<QuickServeCounterScreen> {
   static const _uuid = Uuid();
-  final _currency = NumberFormat.currency(
-    locale: 'en_IN',
-    symbol: '₹',
-    decimalDigits: 0,
-  );
+  final _checkout = QsrOrderCheckoutService();
+  final _searchCtrl = TextEditingController();
+  final _nameCtrl = TextEditingController();
+  final _phoneCtrl = TextEditingController();
 
-  final TextEditingController _searchController = TextEditingController();
-  final TextEditingController _customerNameController = TextEditingController();
-  final TextEditingController _customerPhoneController =
-      TextEditingController();
-
-  String _selectedCategory = 'All';
-  String _searchQuery = '';
-  bool _vegOnly = false;
-  String _orderType = 'counter'; // counter, takeaway, delivery, non-chargeable
-  bool _loadingCatalog = false;
-  int _nextTokenNumber = 1;
-  bool _autoPrintKot = false;
   List<MenuItem> _catalog = [];
+  bool _loadingCatalog = false;
+  String _selectedCategory = 'All';
+  bool _showSoldOutOnly = false;
+
+  // Header stats
+  int _todayCount = 0;
+  double _todayRevenue = 0;
+
+  // Active/History lists
+  List<Map<String, dynamic>> _activeOrders = [];
+  List<Map<String, dynamic>> _todayHistory = [];
+
+  // Discounts, Loyalty & Coupon
+  CustomerLoyaltyProfile? _loyaltyCustomer;
+  LoyaltyProgramConfig? _loyaltyProgram;
+  int _loyaltyPointsUsed = 0;
+  double _loyaltyDiscountAmount = 0;
+  double _discountFlat = 0;
+  double _discountPct = 0;
+  PromoValidationResult? _appliedCoupon;
+  bool _couponLoading = false;
+  String? _couponError;
+  bool _sendingToKitchen = false;
+  CartBloc? _localCartBloc;
+
+  CartBloc _resolveCartBloc(BuildContext context) {
+    try {
+      return BlocProvider.of<CartBloc>(context, listen: false);
+    } on FlutterError {
+      return _localCartBloc ??= CartBloc();
+    } on ProviderNotFoundException {
+      return _localCartBloc ??= CartBloc();
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    ConnectivityService().wakeRevision.addListener(_onWake);
     if (widget.initialCatalog != null) {
       _catalog = widget.initialCatalog!;
     } else {
       _loadCatalog();
     }
-    _refreshNextTokenNumber();
+    _refreshStatsAndOrders();
   }
 
   @override
   void dispose() {
-    _searchController.dispose();
-    _customerNameController.dispose();
-    _customerPhoneController.dispose();
+    ConnectivityService().wakeRevision.removeListener(_onWake);
+    _localCartBloc?.close();
+    _searchCtrl.dispose();
+    _nameCtrl.dispose();
+    _phoneCtrl.dispose();
     super.dispose();
   }
 
+  String? get _restaurantId => AccessController().restaurantId;
+
+  String get _restaurantName {
+    final n = AccessController().restaurantName?.trim() ?? '';
+    return n.isNotEmpty ? n : 'SwadeshiPOS';
+  }
+
+  final _currency = NumberFormat.currency(
+    locale: 'en_IN',
+    symbol: '₹',
+    decimalDigits: 0,
+  );
+  bool get _canViewRevenue {
+    final a = AccessController();
+    return a.isAdmin || a.isSuperAdmin || a.hasPermission('revenue.view');
+  }
+
+  void _onWake() {
+    if (!mounted || !ConnectivityService().isOnline.value) return;
+    _refreshStatsAndOrders();
+  }
+
   Future<void> _loadCatalog() async {
-    final rid = AccessController().restaurantId;
+    final rid = _restaurantId;
     if (rid == null || rid.isEmpty) return;
     setState(() => _loadingCatalog = true);
-
     final items = await PosCatalogRepository.loadCatalog(rid);
-
     if (!mounted) return;
     setState(() {
       _catalog = items;
@@ -88,94 +136,95 @@ class _QuickServeCounterScreenState extends State<QuickServeCounterScreen> {
     });
   }
 
-  Future<void> _refreshNextTokenNumber() async {
-    final rid = AccessController().restaurantId;
+  Future<void> _refreshStatsAndOrders() async {
+    final rid = _restaurantId;
     if (rid == null || rid.isEmpty) return;
+    try {
+      final results = await Future.wait([
+        _checkout.fetchTodayRevenue(rid),
+        _checkout.fetchActiveOrders(rid),
+        _checkout.fetchPastOrders(rid, dateFilter: 'today'),
+      ]);
+      if (!mounted) return;
+      final rev = results[0] as double;
+      final active = results[1] as List<Map<String, dynamic>>;
+      final past = results[2] as List<Map<String, dynamic>>;
+      setState(() {
+        _todayRevenue = rev;
+        _activeOrders = active;
+        _todayHistory = past;
+        _todayCount = past.length;
+      });
+    } catch (_) {}
+  }
 
-    final now = DateTime.now();
-    final dayStart = DateTime(now.year, now.month, now.day);
-    final dayEnd = dayStart.add(const Duration(days: 1));
-    int maxToken = 0;
-
-    if (ConnectivityService().isOnline.value) {
-      try {
-        final res = await SupabaseConfig.client
-            .from('orders')
-            .select('order_number')
-            .eq('restaurant_id', rid)
-            .gte('created_at', dayStart.toUtc().toIso8601String())
-            .lt('created_at', dayEnd.toUtc().toIso8601String())
-            .order('order_number', ascending: false)
-            .limit(1);
-        final list = List<Map<String, dynamic>>.from(res);
-        if (list.isNotEmpty) {
-          maxToken = (list.first['order_number'] as num?)?.toInt() ?? 0;
-        }
-      } catch (e) {
-        debugPrint('[QuickServeCounter] token lookup note: $e');
-      }
-    }
-
-    final mirrors = await OfflineSyncManager().loadLocalMirrors('orders', rid);
-    for (final m in mirrors) {
-      final dt = DateTime.tryParse(m['created_at']?.toString() ?? '')?.toLocal();
-      if (dt != null && !dt.isBefore(dayStart) && dt.isBefore(dayEnd)) {
-        final n = (m['order_number'] as num?)?.toInt() ?? 0;
-        if (n > maxToken) maxToken = n;
-      }
-    }
-
-    if (mounted) {
-      setState(() => _nextTokenNumber = maxToken + 1);
+  Future<void> _toggleAvailability(MenuItem item, bool available) async {
+    setState(() {
+      _catalog = _catalog
+          .map((m) => m.id == item.id ? m.copyWith(isAvailable: available) : m)
+          .toList();
+    });
+    try {
+      await SupabaseConfig.client
+          .from('menu_items')
+          .update({'is_available': available}).eq('id', item.id);
+    } catch (e) {
+      _toast('Could not update availability: $e', isError: true);
     }
   }
 
-  List<String> get _categories {
-    final set = <String>{'All'};
-    for (final item in _catalog) {
-      if (item.category.trim().isNotEmpty) {
-        set.add(item.category.trim());
-      }
+  Future<void> _restoreAllSoldOut() async {
+    final soldOut = _catalog.where((m) => !m.isAvailable).toList();
+    if (soldOut.isEmpty) return;
+    setState(() {
+      _catalog = _catalog.map((m) => m.copyWith(isAvailable: true)).toList();
+      _showSoldOutOnly = false;
+    });
+    try {
+      final ids = soldOut.map((m) => m.id).toList();
+      await SupabaseConfig.client
+          .from('menu_items')
+          .update({'is_available': true}).inFilter('id', ids);
+      _toast('All ${ids.length} items restored to menu.');
+    } catch (e) {
+      _toast('Restore failed: $e', isError: true);
     }
-    return set.toList();
   }
 
-  List<MenuItem> get _filteredCatalog {
-    return _catalog.where((item) {
-      if (!item.isAvailable) return false;
-      if (_vegOnly && !item.isVeg) return false;
-      if (_selectedCategory != 'All' && item.category != _selectedCategory) {
-        return false;
-      }
-      if (_searchQuery.trim().isNotEmpty) {
-        final q = _searchQuery.trim().toLowerCase();
-        return item.name.toLowerCase().contains(q) ||
-            item.category.toLowerCase().contains(q);
-      }
-      return true;
-    }).toList();
+  void _toast(String msg, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        behavior: SnackBarBehavior.floating,
+        backgroundColor:
+            isError ? AppColors.destructive : const Color(0xFF0F172A),
+      ),
+    );
   }
 
-  void _quickAddItem(BuildContext ctx, MenuItem item) {
+  void _addItemTap(BuildContext ctx, MenuItem item) {
+    if (!item.isAvailable) return;
     if (item.hasVariants) {
       SizeVariantPickerSheet.show(
         ctx,
         item: item,
         currencyFormatter: _currency,
-        onSelected: (resolved) => _addResolvedCounterItem(ctx, resolved),
+        onSelected: (resolved) => _addResolved(ctx, resolved),
       );
       return;
     }
-    _addResolvedCounterItem(ctx, item);
+    _addResolved(ctx, item);
   }
 
-  void _addResolvedCounterItem(BuildContext ctx, MenuItem item) {
-    final bloc = ctx.read<CartBloc>();
+  void _addResolved(BuildContext ctx, MenuItem item) {
+    final bloc = _resolveCartBloc(ctx);
     if (item.modifiers.isNotEmpty) {
       ModifierDialog.show(
         ctx,
         item: item,
-        onAddToCart: (cartItem) => bloc.add(CartItemAdded(cartItem)),
+        onAddToCart: (c) => bloc.add(CartItemAdded(c)),
       );
       return;
     }
@@ -192,570 +241,714 @@ class _QuickServeCounterScreenState extends State<QuickServeCounterScreen> {
     );
   }
 
-  Future<void> _submitQuickServeOrder(
-    BuildContext ctx, {
-    required CartState cartState,
-    required PaymentMethod method,
-    required Map<String, dynamic> paymentDetails,
-    String? ncReason,
-  }) async {
-    final access = AccessController();
-    final rid = access.restaurantId;
-    if (rid == null || rid.isEmpty) {
-      throw Exception('Restaurant session not loaded');
-    }
-
-    final isNc = _orderType == 'non-chargeable';
-    final custName = _customerNameController.text.trim().isNotEmpty
-        ? _customerNameController.text.trim()
-        : (isNc ? 'NC Counter' : 'Walk-in');
-    final custPhone = _customerPhoneController.text.trim().isNotEmpty
-        ? _customerPhoneController.text.trim()
-        : paymentDetails['customerMobile']?.toString();
-
-    final orderId = _uuid.v4();
-    final kitchenId = _uuid.v4();
-    final txId = _uuid.v4();
-    final nowIso = DateTime.now().toUtc().toIso8601String();
-
-    int tokenNumber = _nextTokenNumber;
-    if (!ConnectivityService().isOnline.value) {
-      tokenNumber = await OfflineSyncManager().nextOfflineOrderNumber(rid);
-    } else {
-      await _refreshNextTokenNumber();
-      tokenNumber = _nextTokenNumber;
-    }
-
-    final itemStrings = OrderPayloadHelper.formatOrderItemStrings(cartState.items);
-    final kitchenItems = OrderPayloadHelper.buildKitchenItemsJson(cartState.items);
-
-    final orderRow = <String, dynamic>{
-      'id': orderId,
-      'restaurant_id': rid,
-      'order_number': tokenNumber,
-      'customer_name': custName,
-      if (custPhone != null && custPhone.isNotEmpty) 'customer_phone': custPhone,
-      'items': itemStrings,
-      'kitchen_items': kitchenItems,
-      'total': isNc ? 0.0 : cartState.grandTotal,
-      'discount_amount': cartState.discountAmount,
-      'order_type': _orderType,
-      'source': 'quickserve',
-      'status': 'completed',
-      'payment_status': isNc ? 'nc' : 'paid',
-      'payment_method': isNc ? 'nc' : method.name,
-      if (method == PaymentMethod.split && paymentDetails['splitDetails'] != null)
-        'split_payments': paymentDetails['splitDetails'],
-      if (isNc && ncReason != null && ncReason.isNotEmpty) 'nc_reason': ncReason,
-      if (access.serverName != null) 'server_name': access.serverName,
-      'created_at': nowIso,
-      'updated_at': nowIso,
-      'completed_at': nowIso,
-    };
-
-    final kitchenRow = <String, dynamic>{
-      'id': kitchenId,
-      'restaurant_id': rid,
-      'order_id': orderId,
-      'source': 'QuickServe',
-      'order_type': isNc
-          ? 'nc'
-          : (_orderType == 'delivery' ? 'delivery' : 'takeaway'),
-      'status': 'preparing',
-      'customer_name': '$custName (#$tokenNumber)',
-      'items': kitchenItems,
-      'round_number': 1,
-      if (access.serverName != null) 'server_name': access.serverName,
-      'created_at': nowIso,
-    };
-
-    final txRow = <String, dynamic>{
-      'id': txId,
-      'restaurant_id': rid,
-      'order_id': orderId,
-      'kitchen_order_id': kitchenId,
-      'amount': cartState.grandTotal,
-      'payment_method': method.name,
-      if (method == PaymentMethod.split && paymentDetails['splitDetails'] != null)
-        'split_payments': paymentDetails['splitDetails'],
-      'discount_amount': cartState.discountAmount,
-      'customer_name': custName,
-      if (custPhone != null && custPhone.isNotEmpty) 'customer_phone': custPhone,
-      'status': 'completed',
-      'created_at': nowIso,
-    };
-
-    var savedOffline = false;
-    if (ConnectivityService().isOnline.value) {
-      try {
-        await SupabaseConfig.client.from('orders').insert(orderRow);
-        await SupabaseConfig.client.from('kitchen_orders').insert(kitchenRow);
-        if (!isNc) {
-          await SupabaseConfig.client.from('pos_transactions').insert(txRow);
-        }
-        ConnectivityService().reportNetworkSuccess();
-      } catch (e) {
-        debugPrint('[QuickServeCounter] online insert failed -> queuing: $e');
-        ConnectivityService().reportNetworkFailure();
-        savedOffline = true;
-      }
-    } else {
-      savedOffline = true;
-    }
-
-    await OfflineSyncManager().upsertLocalMirror('orders', rid, orderRow);
-    await OfflineSyncManager().upsertLocalMirror('kitchen_orders', rid, kitchenRow);
-    if (!isNc) {
-      await OfflineSyncManager().upsertLocalMirror('pos_transactions', rid, txRow);
-    }
-
-    if (savedOffline) {
-      await OfflineSyncManager().enqueueWrite(
-        type: 'order',
-        operation: 'upsert',
-        payload: orderRow,
-      );
-      await OfflineSyncManager().enqueueWrite(
-        type: 'kitchen_order',
-        operation: 'upsert',
-        payload: kitchenRow,
-      );
-      if (!isNc) {
-        await OfflineSyncManager().enqueueWrite(
-          type: 'pos_transaction',
-          operation: 'upsert',
-          payload: txRow,
-        );
-      }
-      paymentDetails['offlineQueued'] = true;
-    }
-
-    if (_autoPrintKot) {
-      final kotBytes = ThermalPrinterService().buildKOTBytes(
-        tableName: 'Token #$tokenNumber',
-        serverName: access.serverName ?? 'Counter',
-        orderType: _orderType,
-        roundNumber: 1,
-        items: kitchenItems,
-      );
-      await ThermalPrinterService().printBuffer(bytes: kotBytes);
-    }
-
-    if (!isNc && custPhone != null && custPhone.trim().isNotEmpty) {
-      WhatsAppBillService.sendOrderBill(
-        phone: custPhone.trim(),
-        total: cartState.grandTotal,
-        customerName: custName,
-        orderId: orderId,
-      );
-    }
-
-    if (!ctx.mounted) return;
-    ctx.read<CartBloc>().add(const CartCleared());
-    _customerNameController.clear();
-    _customerPhoneController.clear();
-    setState(() => _nextTokenNumber = tokenNumber + 1);
+  void _clearDiscountsAndCustomer(CartBloc bloc) {
+    bloc.add(const CartCleared());
+    _nameCtrl.clear();
+    _phoneCtrl.clear();
+    setState(() {
+      _loyaltyCustomer = null;
+      _loyaltyProgram = null;
+      _loyaltyPointsUsed = 0;
+      _loyaltyDiscountAmount = 0;
+      _discountFlat = 0;
+      _discountPct = 0;
+      _appliedCoupon = null;
+      _couponError = null;
+    });
   }
 
-  Future<void> _openCheckout(BuildContext ctx, CartState state) async {
-    if (state.items.isEmpty) return;
+  double _computeSubtotal(List<CartItem> items) =>
+      items.fold<double>(0, (s, i) => s + (i.effectiveUnitPrice * i.quantity));
 
-    if (_orderType == 'non-chargeable') {
-      final reasonCtrl = TextEditingController();
-      final confirmed = await showDialog<bool>(
-        context: ctx,
-        builder: (dCtx) => AlertDialog(
-          title: const Text('Complimentary / NC Order'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Order Token #$_nextTokenNumber (${state.items.length} items) will be marked Non-Chargeable.',
-                style: GoogleFonts.inter(fontSize: 13),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: reasonCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'NC Reason',
-                  hintText: 'e.g. Owner meal, Guest recovery',
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dCtx, false),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(dCtx, true),
-              child: const Text('Confirm NC'),
-            ),
-          ],
-        ),
-      );
-      final reason = reasonCtrl.text.trim();
-      reasonCtrl.dispose();
-      if (confirmed != true || !ctx.mounted) return;
-      await _submitQuickServeOrder(
-        ctx,
-        cartState: state,
-        method: PaymentMethod.cash,
-        paymentDetails: {'nc': true},
-        ncReason: reason.isEmpty ? 'Counter NC' : reason,
-      );
-      if (ctx.mounted) {
-        ScaffoldMessenger.of(ctx).showSnackBar(
-          const SnackBar(
-            content: Text('NC order placed and sent to Kitchen'),
-            backgroundColor: AppColors.success,
-          ),
-        );
+  double _computeManualDiscount(double subtotal) =>
+      _discountPct > 0 ? (subtotal * _discountPct) / 100 : _discountFlat;
+
+  double _computeFinalTotal(List<CartItem> items) {
+    final sub = _computeSubtotal(items);
+    final manual = _computeManualDiscount(sub);
+    final promo = _appliedCoupon?.calculatedDiscount ?? 0;
+    final after = math.max(0.0, sub - manual - promo);
+    return math.max(0.0, after - _loyaltyDiscountAmount);
+  }
+
+  Future<void> _applyCoupon(String code, double subtotal) async {
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty) return;
+    if (code.trim().isEmpty) return;
+    setState(() {
+      _couponLoading = true;
+      _couponError = null;
+    });
+    final res = await _checkout.validatePromoCode(
+      restaurantId: rid,
+      code: code.trim(),
+      subtotal: subtotal,
+    );
+    if (!mounted) return;
+    setState(() {
+      _couponLoading = false;
+      if (res.valid) {
+        _appliedCoupon = res;
+        _couponError = null;
+      } else {
+        _appliedCoupon = null;
+        _couponError = res.error ?? 'Invalid promo code';
       }
-      return;
-    }
+    });
+  }
 
-    await PaymentDialog.show(
-      ctx,
-      total: state.grandTotal,
-      subtotal: state.subtotal,
-      tax: state.gstAmount,
-      discount: state.discountAmount,
-      items: state.items,
-      customerOrTable: 'Token #$_nextTokenNumber (${_orderType.toUpperCase()})',
-      onPaymentSuccess: (method, details) async {
-        await _submitQuickServeOrder(
-          ctx,
-          cartState: state,
-          method: method,
-          paymentDetails: details,
+  Future<void> _sendToKitchen(BuildContext ctx, CartBloc bloc,
+      {bool closeSheet = true}) async {
+    final rid = _restaurantId;
+    final items = bloc.state.items;
+    if (rid == null || rid.isEmpty || items.isEmpty || _sendingToKitchen) return;
+    setState(() => _sendingToKitchen = true);
+    final navigator = Navigator.of(ctx);
+    try {
+      final sub = _computeSubtotal(items);
+      final total = _computeFinalTotal(items);
+      final manual = _computeManualDiscount(sub);
+      final promo = _appliedCoupon?.calculatedDiscount ?? 0;
+      final res = await _checkout.sendToKitchen(
+        restaurantId: rid,
+        items: items,
+        orderMode: 'takeaway',
+        customerName: _nameCtrl.text.trim(),
+        customerPhone: _phoneCtrl.text.trim(),
+        subtotal: sub,
+        discountAmount: manual + promo + _loyaltyDiscountAmount,
+        total: total,
+      );
+      if (!mounted) return;
+      if (res.success) {
+        if (closeSheet) navigator.maybePop();
+        _clearDiscountsAndCustomer(bloc);
+        _toast(
+          'Token #${res.orderNumber} sent to kitchen!',
         );
+        unawaited(_refreshStatsAndOrders());
+      } else {
+        _toast(res.error ?? 'Failed to send to kitchen', isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => _sendingToKitchen = false);
+    }
+  }
+
+  void _openPayment(BuildContext sheetCtx, CartBloc bloc) {
+    final rid = _restaurantId;
+    final items = bloc.state.items;
+    if (rid == null || rid.isEmpty || items.isEmpty) return;
+
+    final sub = _computeSubtotal(items);
+    final manual = _computeManualDiscount(sub);
+    final promo = _appliedCoupon?.calculatedDiscount ?? 0;
+    final total = _computeFinalTotal(items);
+
+    Navigator.of(sheetCtx).pop();
+    PaymentDialog.show(
+      context,
+      total: total,
+      subtotal: sub,
+      tax: 0,
+      discount: manual + promo + _loyaltyDiscountAmount,
+      items: items,
+      customerOrTable:
+          _nameCtrl.text.trim().isNotEmpty ? _nameCtrl.text.trim() : 'Walk-in',
+      restaurantId: rid,
+      orderMode: 'takeaway',
+      initialCustomerName:
+          _nameCtrl.text.trim().isNotEmpty ? _nameCtrl.text.trim() : null,
+      initialCustomerMobile:
+          _phoneCtrl.text.trim().isNotEmpty ? _phoneCtrl.text.trim() : null,
+      initialPromoDiscount: promo,
+      initialPromoId: _appliedCoupon?.campaignId,
+      initialPromoCode: _appliedCoupon?.code,
+      initialManualDiscountFlat: _discountPct > 0 ? 0 : _discountFlat,
+      initialManualDiscountPct: _discountPct,
+      initialLoyaltyPointsRedeemed: _loyaltyPointsUsed,
+      initialLoyaltyDiscount: _loyaltyDiscountAmount,
+      useCheckoutService: true,
+      onPaymentSuccess: (method, details) async {
+        _clearDiscountsAndCustomer(bloc);
+        _toast('Order settled via ${method.name.toUpperCase()}!');
+        unawaited(_refreshStatsAndOrders());
       },
     );
   }
 
-  Future<void> _showDiscountDialog(BuildContext ctx, CartState state) async {
-    final ctrl = TextEditingController(
-      text: state.discountValue > 0 ? state.discountValue.toStringAsFixed(0) : '',
-    );
-    var type = state.discountType;
-    await showDialog<void>(
-      context: ctx,
-      builder: (dCtx) => StatefulBuilder(
-        builder: (dCtx, setModalState) => AlertDialog(
-          title: const Text('Apply Discount'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SegmentedButton<DiscountType>(
-                segments: const [
-                  ButtonSegment(value: DiscountType.percentage, label: Text('% Percent')),
-                  ButtonSegment(value: DiscountType.fixed, label: Text('₹ Fixed')),
-                ],
-                selected: {type},
-                onSelectionChanged: (sel) => setModalState(() => type = sel.first),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: ctrl,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: InputDecoration(
-                  labelText: type == DiscountType.percentage ? 'Discount %' : 'Amount (₹)',
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                ctx.read<CartBloc>().add(const CartDiscountRemoved());
-                Navigator.pop(dCtx);
-              },
-              child: const Text('Clear'),
-            ),
-            ElevatedButton(
-              onPressed: () {
-                final val = double.tryParse(ctrl.text.trim()) ?? 0.0;
-                ctx.read<CartBloc>().add(CartDiscountApplied(type: type, value: val));
-                Navigator.pop(dCtx);
-              },
-              child: const Text('Apply'),
-            ),
-          ],
-        ),
-      ),
-    );
-    ctrl.dispose();
+  void _onCustomerResolved(CustomerLoyaltyLookupResult? res) {
+    setState(() {
+      _loyaltyCustomer = res?.customer;
+      _loyaltyProgram = res?.program;
+      _loyaltyPointsUsed = 0;
+      _loyaltyDiscountAmount = 0;
+    });
   }
 
-  void _openMobileOrderSheet(BuildContext parentCtx) {
-    final bloc = parentCtx.read<CartBloc>();
-    showModalBottomSheet(
-      context: parentCtx,
+  void _onRepeatLastOrder(
+    CartBloc bloc,
+    List<({int quantity, String name, double price})> prevItems,
+  ) {
+    for (final p in prevItems) {
+      bloc.add(
+        CartItemAdded(
+          CartItem(
+            id: _uuid.v4(),
+            menuItemId: p.name.toLowerCase(),
+            name: p.name,
+            price: p.price,
+            quantity: p.quantity,
+          ),
+        ),
+      );
+    }
+    _toast('Repeated ${prevItems.length} item(s) from last order.');
+  }
+
+  void _openOrderSheet(BuildContext ctx) {
+    final rid = _restaurantId ?? '';
+    final bloc = _resolveCartBloc(ctx);
+    showModalBottomSheet<void>(
+      context: ctx,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => BlocProvider.value(
-        value: bloc,
-        child: FractionallySizedBox(
-          heightFactor: 0.85,
-          child: Container(
-            decoration: BoxDecoration(
-              color: parentCtx.cardColor,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            ),
-            child: _CounterCartPanel(
-              currency: _currency,
-              nextTokenNumber: _nextTokenNumber,
-              orderType: _orderType,
-              customerNameController: _customerNameController,
-              customerPhoneController: _customerPhoneController,
-              autoPrintKot: _autoPrintKot,
-              onAutoPrintChanged: (v) => setState(() => _autoPrintKot = v),
-              onOrderTypeChanged: (v) => setState(() => _orderType = v),
-              onDiscountPressed: (s) => _showDiscountDialog(parentCtx, s),
-              onCheckoutPressed: (s) {
-                Navigator.pop(parentCtx);
-                _openCheckout(parentCtx, s);
-              },
-            ),
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (sheetCtx, _) => BlocBuilder<CartBloc, CartState>(
+          bloc: bloc,
+          builder: (sheetCtx, cartState) => QsOrderSheet(
+            restaurantId: rid,
+            items: cartState.items,
+            nameController: _nameCtrl,
+            phoneController: _phoneCtrl,
+            checkoutService: _checkout,
+            loyaltyCustomer: _loyaltyCustomer,
+            loyaltyProgram: _loyaltyProgram,
+            loyaltyPointsUsed: _loyaltyPointsUsed,
+            loyaltyDiscountAmount: _loyaltyDiscountAmount,
+            discountAmount: _discountFlat,
+            discountPercentage: _discountPct,
+            appliedCoupon: _appliedCoupon,
+            couponLoading: _couponLoading,
+            couponError: _couponError,
+            sendingToKitchen: _sendingToKitchen,
+            onCustomerResolved: _onCustomerResolved,
+            onRepeatLastOrder: (prevItems) =>
+                _onRepeatLastOrder(bloc, prevItems),
+            onIncrement: (id) {
+              final cur = cartState.items.firstWhere((e) => e.id == id);
+              bloc.add(CartItemQuantityUpdated(id, cur.quantity + 1));
+            },
+            onDecrement: (id) {
+              final cur = cartState.items.firstWhere((e) => e.id == id);
+              bloc.add(CartItemQuantityUpdated(id, cur.quantity - 1));
+            },
+            onRemove: (id) => bloc.add(CartItemRemoved(id)),
+            onSaveNote: (id, note) => bloc.add(CartItemNotesUpdated(id, note)),
+            onCyclePriority: (id, prio) => bloc.add(CartItemPriorityCycled(id)),
+            onAddCustom: () {
+              QsrCustomItemDialog.show(
+                sheetCtx,
+                onAddItem: (custom) {
+                  bloc.add(
+                    CartItemAdded(
+                      CartItem(
+                        id: _uuid.v4(),
+                        menuItemId: 'custom_${_uuid.v4()}',
+                        name: custom.name,
+                        price: custom.price,
+                        quantity: custom.quantity,
+                        notes: custom.note,
+                        isCustom: true,
+                      ),
+                    ),
+                  );
+                },
+              );
+            },
+            onClear: () {
+              _clearDiscountsAndCustomer(bloc);
+              Navigator.of(sheetCtx).pop();
+            },
+            onDiscountChange: (flat, pct) => setState(() {
+              _discountFlat = flat;
+              _discountPct = pct;
+            }),
+            onLoyaltyChange: (pts, disc) => setState(() {
+              _loyaltyPointsUsed = pts;
+              _loyaltyDiscountAmount = disc;
+            }),
+            onApplyCoupon: (code) =>
+                _applyCoupon(code, _computeSubtotal(cartState.items)),
+            onRemoveCoupon: () => setState(() {
+              _appliedCoupon = null;
+              _couponError = null;
+            }),
+            onHold: () {
+              bloc.add(
+                CartOrderHeld(
+                  customerOrTable: _nameCtrl.text.trim().isNotEmpty
+                      ? _nameCtrl.text.trim()
+                      : 'Walk-in Customer',
+                ),
+              );
+              _clearDiscountsAndCustomer(bloc);
+              Navigator.of(sheetCtx).pop();
+              _toast('Order Held — tap Held to resume.');
+            },
+            onSendToKitchen: () => _sendToKitchen(sheetCtx, bloc),
+            onPay: () => _openPayment(sheetCtx, bloc),
           ),
         ),
       ),
     );
+  }
+
+  List<String> get _categories {
+    final set = <String>{'All'};
+    for (final it in _catalog) {
+      if (it.category.trim().isNotEmpty) set.add(it.category.trim());
+    }
+    return set.toList();
+  }
+
+  String _catEmoji(String cat) {
+    final c = cat.toLowerCase();
+    if (c == 'all') return '🍽️';
+    if (c.contains('appet') || c.contains('starter')) return '🥗';
+    if (c.contains('bever') || c.contains('drink')) return '🥤';
+    if (c.contains('dessert') || c.contains('cake') || c.contains('sweet')) {
+      return '🍰';
+    }
+    if (c.contains('pizza') || c.contains('fast')) return '🍕';
+    if (c.contains('rice') || c.contains('biryani') || c.contains('chinese')) {
+      return '🍜';
+    }
+    return '🍴';
   }
 
   @override
   Widget build(BuildContext context) {
-    return BlocProvider<CartBloc>(
-      create: (_) => CartBloc()..add(const CartCustomerOrTableUpdated('Counter')),
-      child: LayoutBuilder(
-        builder: (ctx, constraints) {
-          final isWide = ResponsiveBreakpoints.isWidePos(constraints.maxWidth);
+    final bloc = _resolveCartBloc(context);
+    final isWide = MediaQuery.sizeOf(context).width >= 768;
+    final content = BlocBuilder<CartBloc, CartState>(
+      bloc: bloc,
+      builder: (context, cartState) {
+        final soldOutCount = _catalog.where((m) => !m.isAvailable).length;
+        final q = _searchCtrl.text.trim().toLowerCase();
+        final filtered = _catalog.where((m) {
+          if (_showSoldOutOnly && m.isAvailable) return false;
+          if (_selectedCategory != 'All' && m.category != _selectedCategory) {
+            return false;
+          }
+          if (q.isNotEmpty) {
+            return m.name.toLowerCase().contains(q) ||
+                m.category.toLowerCase().contains(q);
+          }
+          return true;
+        }).toList();
 
-          return Scaffold(
-            backgroundColor: ctx.bgColor,
-            appBar: AppBar(
-              title: Row(
-                children: [
-                  Flexible(
-                    child: Text(
-                      'QuickServe',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.poppins(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                        color: ctx.textColor,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF10B981).withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      '#$_nextTokenNumber',
-                      style: GoogleFonts.inter(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: const Color(0xFF059669),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              actions: [
-                BlocBuilder<CartBloc, CartState>(
-                  builder: (bCtx, state) => Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      IconButton(
-                        tooltip: 'Held Orders',
-                        icon: const Icon(LucideIcons.pauseCircle, size: 20),
-                        onPressed: () {
-                          HeldOrdersSheet.show(
-                            bCtx,
-                            heldOrders: state.heldOrders,
-                            onRestoreOrder: (id) =>
-                                bCtx.read<CartBloc>().add(CartHeldOrderRestored(id)),
-                            onDeleteOrder: (id) =>
-                                bCtx.read<CartBloc>().add(CartHeldOrderDeleted(id)),
-                          );
-                        },
-                      ),
-                      if (state.heldOrders.isNotEmpty)
-                        Positioned(
-                          right: 6,
-                          top: 8,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                            decoration: BoxDecoration(
-                              color: AppColors.warning,
-                              borderRadius: BorderRadius.circular(9),
-                            ),
-                            child: Text(
-                              '${state.heldOrders.length}',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
+        final countsByMenuId = <String, int>{};
+        for (final ci in cartState.items) {
+          countsByMenuId[ci.menuItemId] =
+              (countsByMenuId[ci.menuItemId] ?? 0) + ci.quantity;
+        }
+        final itemCount =
+            cartState.items.fold<int>(0, (s, i) => s + i.quantity);
+        final finalTotal = _computeFinalTotal(cartState.items);
+
+        final menuColumn = Column(
+          children: [
+            // Vibrant orange -> pink top bar (Images 1, 7, 9)
+            _buildTopHeader(context, cartState.heldOrders),
+
+            Expanded(
+              child: RefreshIndicator(
+                onRefresh: () async {
+                  await Future.wait([
+                    _loadCatalog(),
+                    _refreshStatsAndOrders(),
+                  ]);
+                },
+                child: CustomScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  slivers: [
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                      sliver: SliverList.list(
+                        children: [
+                          // Search + Sold Out + Restore All (Images 1 & 7)
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: _searchCtrl,
+                                  onChanged: (_) => setState(() {}),
+                                  decoration: InputDecoration(
+                                    prefixIcon: const Icon(
+                                      LucideIcons.search,
+                                      size: 16,
+                                    ),
+                                    hintText: 'Search menu...',
+                                    isDense: true,
+                                    filled: true,
+                                    fillColor: context.cardColor,
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(18),
+                                      borderSide: BorderSide(
+                                        color: context.borderColor,
+                                      ),
+                                    ),
+                                    enabledBorder: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(18),
+                                      borderSide: BorderSide(
+                                        color: context.borderColor,
+                                      ),
+                                    ),
+                                  ),
+                                ),
                               ),
+                              if (soldOutCount > 0) ...[
+                                const SizedBox(width: 6),
+                                InkWell(
+                                  onTap: () => setState(() =>
+                                      _showSoldOutOnly = !_showSoldOutOnly),
+                                  borderRadius: BorderRadius.circular(14),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 10,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFEF4444),
+                                      borderRadius: BorderRadius.circular(14),
+                                    ),
+                                    child: Text(
+                                      'Sold ($soldOutCount)',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                InkWell(
+                                  onTap: _restoreAllSoldOut,
+                                  borderRadius: BorderRadius.circular(14),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 10,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF10B981),
+                                      borderRadius: BorderRadius.circular(14),
+                                    ),
+                                    child: const Text(
+                                      'Restore',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+
+                          // Category pills
+                          SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: _categories.map((cat) {
+                                final active = _selectedCategory == cat;
+                                return Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: InkWell(
+                                    onTap: () => setState(
+                                      () => _selectedCategory = cat,
+                                    ),
+                                    borderRadius: BorderRadius.circular(999),
+                                    child: Ink(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 8,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        gradient: active
+                                            ? const LinearGradient(
+                                                colors: [
+                                                  Color(0xFFF97316),
+                                                  Color(0xFFEC4899),
+                                                ],
+                                              )
+                                            : null,
+                                        color: active ? null : context.cardColor,
+                                        borderRadius: BorderRadius.circular(999),
+                                        border: active
+                                            ? null
+                                            : Border.all(
+                                                color: context.borderColor,
+                                              ),
+                                      ),
+                                      child: Text(
+                                        '${_catEmoji(cat)} $cat',
+                                        style: GoogleFonts.inter(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: active
+                                              ? Colors.white
+                                              : context.textColor,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }).toList(),
                             ),
                           ),
+                          const SizedBox(height: 12),
+                        ],
+                      ),
+                    ),
+                    if (_loadingCatalog)
+                      const SliverFillRemaining(
+                        child: Center(child: CircularProgressIndicator()),
+                      )
+                    else
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(
+                          12,
+                          0,
+                          12,
+                          !isWide && itemCount > 0 ? 88 : 24,
                         ),
-                    ],
-                  ),
+                        sliver: SliverGrid.builder(
+                          gridDelegate:
+                              SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: isWide ? 3 : 2,
+                            crossAxisSpacing: 10,
+                            mainAxisSpacing: 10,
+                            mainAxisExtent: 124,
+                          ),
+                          itemCount: filtered.length,
+                          itemBuilder: (_, idx) {
+                            final m = filtered[idx];
+                            final qty = countsByMenuId[m.id] ?? 0;
+                            return _MenuCardTile(
+                              item: m,
+                              cartQty: qty,
+                              onTap: () => _addItemTap(context, m),
+                              onMarkAvailable: () =>
+                                  _toggleAvailability(m, true),
+                            );
+                          },
+                        ),
+                      ),
+                  ],
                 ),
-                IconButton(
-                  tooltip: 'Daily Summary',
-                  icon: const Icon(LucideIcons.barChart2, size: 20),
-                  onPressed: () => DailySummarySheet.show(ctx),
-                ),
-                IconButton(
-                  tooltip: 'Refresh Catalog',
-                  icon: const Icon(LucideIcons.refreshCw, size: 18),
-                  onPressed: _loadCatalog,
-                ),
-              ],
+              ),
             ),
-            body: Column(
-              children: [
-                const OfflineStatusBanner(),
-                Expanded(
-                  child: Row(
-                    children: [
-                      Expanded(
-                        flex: 3,
-                        child: Column(
+          ],
+        );
+
+        return Scaffold(
+          backgroundColor: context.bgColor,
+          body: isWide
+              ? Row(
+                  children: [
+                    Expanded(child: menuColumn),
+                    VerticalDivider(width: 1, color: context.borderColor),
+                    SizedBox(
+                      width: 340,
+                      child: _buildSideCounterBill(context, bloc, cartState),
+                    ),
+                  ],
+                )
+              : menuColumn,
+          // Sticky floating View Order bar on phones (Image 7)
+          bottomSheet: !isWide && itemCount > 0
+              ? SafeArea(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+                    child: InkWell(
+                      onTap: () => _openOrderSheet(context),
+                      borderRadius: BorderRadius.circular(18),
+                      child: Ink(
+                        height: 52,
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            colors: [Color(0xFFF97316), Color(0xFFEC4899)],
+                          ),
+                          borderRadius: BorderRadius.circular(18),
+                          boxShadow: [
+                            BoxShadow(
+                              color:
+                                  const Color(0xFFEC4899).withValues(alpha: 0.35),
+                              blurRadius: 14,
+                              offset: const Offset(0, 6),
+                            ),
+                          ],
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            _buildFiltersBar(ctx),
-                            Expanded(child: _buildCatalogGrid(ctx)),
+                            const Icon(
+                              LucideIcons.shoppingBag,
+                              color: Colors.white,
+                              size: 18,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              'View Order • $itemCount items • ₹${finalTotal.toStringAsFixed(2)}',
+                              style: GoogleFonts.poppins(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white,
+                              ),
+                            ),
                           ],
                         ),
                       ),
-                      if (isWide)
-                        SizedBox(
-                          width: 370,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: ctx.cardColor,
-                              border: Border(
-                                left: BorderSide(color: ctx.borderColor),
-                              ),
-                            ),
-                            child: _CounterCartPanel(
-                              currency: _currency,
-                              nextTokenNumber: _nextTokenNumber,
-                              orderType: _orderType,
-                              customerNameController: _customerNameController,
-                              customerPhoneController: _customerPhoneController,
-                              autoPrintKot: _autoPrintKot,
-                              onAutoPrintChanged: (v) =>
-                                  setState(() => _autoPrintKot = v),
-                              onOrderTypeChanged: (v) =>
-                                  setState(() => _orderType = v),
-                              onDiscountPressed: (s) =>
-                                  _showDiscountDialog(ctx, s),
-                              onCheckoutPressed: (s) => _openCheckout(ctx, s),
-                            ),
-                          ),
-                        ),
-                    ],
+                    ),
                   ),
-                ),
-                if (!isWide)
-                  BlocBuilder<CartBloc, CartState>(
-                    builder: (bCtx, state) {
-                      if (state.items.isEmpty) return const SizedBox.shrink();
-                      return _buildMobileCheckoutBar(bCtx, state);
-                    },
-                  ),
-              ],
-            ),
-          );
-        },
-      ),
+                )
+              : null,
+        );
+      },
     );
+
+    if (_localCartBloc != null) {
+      return BlocProvider<CartBloc>.value(
+        value: _localCartBloc!,
+        child: content,
+      );
+    }
+    return content;
   }
 
-  Widget _buildFiltersBar(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
-      decoration: BoxDecoration(
-        color: context.cardColor,
-        border: Border(bottom: BorderSide(color: context.borderColor)),
-      ),
+  Widget _buildSideCounterBill(
+    BuildContext context,
+    CartBloc bloc,
+    CartState cartState,
+  ) {
+    final rid = _restaurantId ?? '';
+    return SafeArea(
+      left: false,
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _searchController,
-                  onChanged: (v) => setState(() => _searchQuery = v),
-                  decoration: InputDecoration(
-                    hintText: 'Search fast menu items...',
-                    prefixIcon: const Icon(LucideIcons.search, size: 17),
-                    suffixIcon: _searchQuery.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(LucideIcons.x, size: 16),
-                            onPressed: () {
-                              _searchController.clear();
-                              setState(() => _searchQuery = '');
-                            },
-                          )
-                        : null,
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: context.cardColor,
+              border: Border(bottom: BorderSide(color: context.borderColor)),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  LucideIcons.receipt,
+                  size: 16,
+                  color: Color(0xFFEC4899),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  'Counter Bill',
+                  style: GoogleFonts.poppins(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: context.textColor,
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              FilterChip(
-                selected: _vegOnly,
-                onSelected: (v) => setState(() => _vegOnly = v),
-                avatar: Icon(
-                  LucideIcons.leaf,
-                  size: 14,
-                  color: _vegOnly ? Colors.white : AppColors.vegGreen,
-                ),
-                label: const Text('Veg'),
-                selectedColor: AppColors.vegGreen,
-                labelStyle: TextStyle(
-                  color: _vegOnly ? Colors.white : context.textColor,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
-          const SizedBox(height: 8),
-          SizedBox(
-            height: 34,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: _categories.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 6),
-              itemBuilder: (_, idx) {
-                final cat = _categories[idx];
-                final selected = cat == _selectedCategory;
-                return ChoiceChip(
-                  label: Text(cat),
-                  selected: selected,
-                  onSelected: (_) => setState(() => _selectedCategory = cat),
-                  selectedColor: AppColors.primary,
-                  labelStyle: GoogleFonts.inter(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: selected ? Colors.white : context.textColor,
-                  ),
+          Expanded(
+            child: QsOrderSheet(
+              restaurantId: rid,
+              items: cartState.items,
+              nameController: _nameCtrl,
+              phoneController: _phoneCtrl,
+              checkoutService: _checkout,
+              loyaltyCustomer: _loyaltyCustomer,
+              loyaltyProgram: _loyaltyProgram,
+              loyaltyPointsUsed: _loyaltyPointsUsed,
+              loyaltyDiscountAmount: _loyaltyDiscountAmount,
+              discountAmount: _discountFlat,
+              discountPercentage: _discountPct,
+              appliedCoupon: _appliedCoupon,
+              couponLoading: _couponLoading,
+              couponError: _couponError,
+              sendingToKitchen: _sendingToKitchen,
+              onCustomerResolved: _onCustomerResolved,
+              onRepeatLastOrder: (items) => _onRepeatLastOrder(bloc, items),
+              onIncrement: (id) {
+                final cur = cartState.items.firstWhere((e) => e.id == id);
+                bloc.add(CartItemQuantityUpdated(id, cur.quantity + 1));
+              },
+              onDecrement: (id) {
+                final cur = cartState.items.firstWhere((e) => e.id == id);
+                bloc.add(CartItemQuantityUpdated(id, cur.quantity - 1));
+              },
+              onRemove: (id) => bloc.add(CartItemRemoved(id)),
+              onSaveNote: (id, note) =>
+                  bloc.add(CartItemNotesUpdated(id, note)),
+              onCyclePriority: (id, prio) =>
+                  bloc.add(CartItemPriorityCycled(id)),
+              onAddCustom: () {
+                QsrCustomItemDialog.show(
+                  context,
+                  onAddItem: (custom) {
+                    bloc.add(
+                      CartItemAdded(
+                        CartItem(
+                          id: _uuid.v4(),
+                          menuItemId: 'custom_${_uuid.v4()}',
+                          name: custom.name,
+                          price: custom.price,
+                          quantity: custom.quantity,
+                          notes: custom.note,
+                          isCustom: true,
+                        ),
+                      ),
+                    );
+                  },
                 );
               },
+              onClear: () => _clearDiscountsAndCustomer(bloc),
+              onDiscountChange: (flat, pct) => setState(() {
+                _discountFlat = flat;
+                _discountPct = pct;
+              }),
+              onLoyaltyChange: (pts, disc) => setState(() {
+                _loyaltyPointsUsed = pts;
+                _loyaltyDiscountAmount = disc;
+              }),
+              onApplyCoupon: (code) =>
+                  _applyCoupon(code, _computeSubtotal(cartState.items)),
+              onRemoveCoupon: () => setState(() {
+                _appliedCoupon = null;
+                _couponError = null;
+              }),
+              onHold: () {
+                bloc.add(
+                  CartOrderHeld(
+                    customerOrTable: _nameCtrl.text.trim().isNotEmpty
+                        ? _nameCtrl.text.trim()
+                        : 'Walk-in Customer',
+                  ),
+                );
+                _clearDiscountsAndCustomer(bloc);
+                _toast('Order Held — tap Held to resume.');
+              },
+              onSendToKitchen: () =>
+                  _sendToKitchen(context, bloc, closeSheet: false),
+              onPay: () => _openPayment(context, bloc),
             ),
           ),
         ],
@@ -763,245 +956,133 @@ class _QuickServeCounterScreenState extends State<QuickServeCounterScreen> {
     );
   }
 
-  Widget _buildCatalogGrid(BuildContext context) {
-    final items = _filteredCatalog;
-    if (_loadingCatalog) {
-      return const Center(child: CircularProgressIndicator());
-    }
-    if (items.isEmpty) {
-      return Center(
-        child: Text(
-          'No matching menu items.',
-          style: GoogleFonts.inter(
-            fontSize: 14,
-            color: context.mutedTextColor,
-          ),
-        ),
-      );
-    }
-
-    return GridView.builder(
-      padding: const EdgeInsets.all(12),
-      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 190,
-        mainAxisSpacing: 10,
-        crossAxisSpacing: 10,
-        childAspectRatio: 0.96,
-      ),
-      itemCount: items.length,
-      itemBuilder: (_, idx) {
-        final item = items[idx];
-        return _MenuQuickTile(
-          item: item,
-          currency: _currency,
-          onTap: () => _quickAddItem(context, item),
-          onLongPress: () {
-            if (item.hasVariants) {
-              _quickAddItem(context, item);
-            } else {
-              ModifierDialog.show(
-                context,
-                item: item,
-                onAddToCart: (cartItem) =>
-                    context.read<CartBloc>().add(CartItemAdded(cartItem)),
-              );
-            }
-          },
-        );
-      },
-    );
-  }
-
-  Widget _buildMobileCheckoutBar(BuildContext context, CartState state) {
-    final qtyCount = state.items.fold<int>(0, (s, i) => s + i.quantity);
-    return SafeArea(
-      top: false,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: context.cardColor,
-          border: Border(top: BorderSide(color: context.borderColor)),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: InkWell(
-                onTap: () => _openMobileOrderSheet(context),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '$qtyCount item${qtyCount == 1 ? '' : 's'} • ${_orderType.toUpperCase()}',
-                      style: GoogleFonts.inter(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: context.mutedTextColor,
-                      ),
-                    ),
-                    Text(
-                      _currency.format(state.grandTotal),
-                      style: GoogleFonts.poppins(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                        color: context.textColor,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            OutlinedButton(
-              onPressed: () {
-                context.read<CartBloc>().add(
-                      CartOrderHeld(
-                        customerOrTable: _customerNameController.text.trim().isNotEmpty
-                            ? _customerNameController.text.trim()
-                            : 'Token #$_nextTokenNumber',
-                      ),
-                    );
-              },
-              child: const Text('Hold'),
-            ),
-            const SizedBox(width: 8),
-            ElevatedButton.icon(
-              onPressed: () => _openCheckout(context, state),
-              icon: const Icon(LucideIcons.zap, size: 16),
-              label: Text(
-                _orderType == 'non-chargeable' ? 'Place NC' : 'Charge',
-              ),
-            ),
-          ],
+  Widget _buildTopHeader(BuildContext context, List<HeldOrder> heldOrders) {
+    final bloc = _resolveCartBloc(context);
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFFF97316), Color(0xFFEC4899), Color(0xFFE11D48)],
         ),
       ),
-    );
-  }
-}
-
-class _MenuQuickTile extends StatelessWidget {
-  final MenuItem item;
-  final NumberFormat currency;
-  final VoidCallback onTap;
-  final VoidCallback onLongPress;
-
-  const _MenuQuickTile({
-    required this.item,
-    required this.currency,
-    required this.onTap,
-    required this.onLongPress,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: context.cardColor,
-      borderRadius: BorderRadius.circular(14),
-      child: InkWell(
-        onTap: onTap,
-        onLongPress: onLongPress,
-        borderRadius: BorderRadius.circular(14),
-        child: Container(
-          padding: const EdgeInsets.all(11),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: context.borderColor),
-          ),
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Container(
-                    width: 14,
-                    height: 14,
+                    width: 38,
+                    height: 38,
                     decoration: BoxDecoration(
-                      border: Border.all(
-                        color: item.isVeg ? AppColors.vegGreen : AppColors.nonVegRed,
-                        width: 1.5,
-                      ),
-                      borderRadius: BorderRadius.circular(3),
+                      color: Colors.white.withValues(alpha: 0.22),
+                      shape: BoxShape.circle,
                     ),
-                    child: Center(
-                      child: Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: item.isVeg ? AppColors.vegGreen : AppColors.nonVegRed,
-                          shape: BoxShape.circle,
+                    child: const Icon(
+                      LucideIcons.zap,
+                      color: Colors.white,
+                      size: 19,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _restaurantName.toUpperCase(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.inter(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.8,
+                            color: Colors.white.withValues(alpha: 0.85),
+                          ),
                         ),
-                      ),
+                        Text(
+                          'QuickServe',
+                          style: GoogleFonts.poppins(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                            height: 1.1,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  Text(
-                    currency.format(item.price),
-                    style: GoogleFonts.poppins(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.primary,
-                    ),
-                  ),
+                  _headerChip('# $_todayCount'),
+                  if (_canViewRevenue) ...[
+                    const SizedBox(width: 6),
+                    _headerChip('₹${_todayRevenue.toStringAsFixed(0)}'),
+                  ],
                 ],
               ),
-              const SizedBox(height: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              const SizedBox(height: 10),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
                   children: [
-                    Text(
-                      item.name,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.poppins(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: context.textColor,
-                        height: 1.25,
+                    _headerBtn(
+                      icon: LucideIcons.chefHat,
+                      label: 'Active',
+                      onTap: () => QsActiveOrdersSheet.show(
+                        context,
+                        orders: _activeOrders,
+                        onRefresh: _refreshStatsAndOrders,
                       ),
                     ),
-                    if (item.hasVariants) ...[
-                      const SizedBox(height: 4),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2,
+                    if (heldOrders.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      _headerBtn(
+                        icon: LucideIcons.pauseCircle,
+                        label: 'Held (${heldOrders.length})',
+                        onTap: () => QsHeldOrdersSheet.show(
+                          context,
+                          orders: heldOrders,
+                          onResume: (id) {
+                            bloc.add(CartHeldOrderRestored(id));
+                            _toast('Held order resumed.');
+                          },
+                          onDelete: (id) => bloc.add(CartHeldOrderDeleted(id)),
                         ),
-                        decoration: BoxDecoration(
-                          color: AppColors.primary.withValues(alpha: 0.1),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          '${item.variants.length} Sizes',
-                          style: GoogleFonts.inter(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.primary,
-                          ),
+                      ),
+                    ],
+                    const SizedBox(width: 6),
+                    _headerBtn(
+                      icon: LucideIcons.history,
+                      label: 'History',
+                      onTap: () => QsHistorySheet.show(
+                        context,
+                        orders: _todayHistory,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    _headerBtn(
+                      icon: LucideIcons.printer,
+                      label: 'Printer',
+                      onTap: () => QsPrinterSetupDialog.show(
+                        context,
+                        restaurantName: _restaurantName,
+                      ),
+                    ),
+                    if (_canViewRevenue) ...[
+                      const SizedBox(width: 6),
+                      _headerBtn(
+                        icon: LucideIcons.fileText,
+                        label: 'End Day',
+                        onTap: () => DailySummarySheet.show(
+                          context,
+                          initialDate: DateTime.now(),
                         ),
                       ),
                     ],
                   ],
                 ),
-              ),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      item.category,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.inter(
-                        fontSize: 11,
-                        color: context.mutedTextColor,
-                      ),
-                    ),
-                  ),
-                  Icon(
-                    LucideIcons.plusCircle,
-                    size: 18,
-                    color: AppColors.primary.withValues(alpha: 0.85),
-                  ),
-                ],
               ),
             ],
           ),
@@ -1009,297 +1090,268 @@ class _MenuQuickTile extends StatelessWidget {
       ),
     );
   }
+
+  Widget _headerChip(String text) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.22),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        text,
+        style: GoogleFonts.inter(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w800,
+          color: Colors.white,
+        ),
+      ),
+    );
+  }
+
+  Widget _headerBtn({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.22),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.28)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13.5, color: Colors.white),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: GoogleFonts.inter(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: Colors.white,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
-class _CounterCartPanel extends StatelessWidget {
-  final NumberFormat currency;
-  final int nextTokenNumber;
-  final String orderType;
-  final TextEditingController customerNameController;
-  final TextEditingController customerPhoneController;
-  final bool autoPrintKot;
-  final ValueChanged<bool> onAutoPrintChanged;
-  final ValueChanged<String> onOrderTypeChanged;
-  final ValueChanged<CartState> onDiscountPressed;
-  final ValueChanged<CartState> onCheckoutPressed;
+class _MenuCardTile extends StatelessWidget {
+  final MenuItem item;
+  final int cartQty;
+  final VoidCallback onTap;
+  final VoidCallback onMarkAvailable;
 
-  const _CounterCartPanel({
-    required this.currency,
-    required this.nextTokenNumber,
-    required this.orderType,
-    required this.customerNameController,
-    required this.customerPhoneController,
-    required this.autoPrintKot,
-    required this.onAutoPrintChanged,
-    required this.onOrderTypeChanged,
-    required this.onDiscountPressed,
-    required this.onCheckoutPressed,
+  const _MenuCardTile({
+    required this.item,
+    required this.cartQty,
+    required this.onTap,
+    required this.onMarkAvailable,
   });
 
   @override
   Widget build(BuildContext context) {
-    return BlocBuilder<CartBloc, CartState>(
-      builder: (ctx, state) {
-        return Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+    final soldOut = !item.isAvailable;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: soldOut ? null : onTap,
+            borderRadius: BorderRadius.circular(16),
+            child: Ink(
+              padding: const EdgeInsets.all(11),
+              decoration: BoxDecoration(
+                color: soldOut
+                    ? context.surfaceMutedColor
+                    : context.cardColor,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: cartQty > 0
+                      ? const Color(0xFFF97316)
+                      : context.borderColor,
+                  width: cartQty > 0 ? 1.5 : 1,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.04),
+                    blurRadius: 8,
+                    offset: const Offset(0, 3),
+                  ),
+                ],
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Expanded(
-                        child: Text(
-                          'Counter Bill • #$nextTokenNumber',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.poppins(
-                            fontSize: 15,
+                        child: Opacity(
+                          opacity: soldOut ? 0.45 : 1,
+                          child: Text(
+                            item.name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.poppins(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: context.textColor,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        width: 15,
+                        height: 15,
+                        decoration: BoxDecoration(
+                          border: Border.all(
+                            color: item.isVeg
+                                ? const Color(0xFF16A34A)
+                                : const Color(0xFFDC2626),
+                            width: 1.5,
+                          ),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        alignment: Alignment.center,
+                        child: Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: item.isVeg
+                                ? const Color(0xFF16A34A)
+                                : const Color(0xFFDC2626),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const Spacer(),
+                  Opacity(
+                    opacity: soldOut ? 0.45 : 1,
+                    child: Text(
+                      '₹${item.price.toStringAsFixed(0)}',
+                      style: GoogleFonts.poppins(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w800,
+                        color: const Color(0xFFEA580C),
+                      ),
+                    ),
+                  ),
+                  if (soldOut) ...[
+                    const SizedBox(height: 4),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 26,
+                      child: OutlinedButton(
+                        onPressed: onMarkAvailable,
+                        style: OutlinedButton.styleFrom(
+                          padding: EdgeInsets.zero,
+                          foregroundColor: const Color(0xFF059669),
+                          side: const BorderSide(color: Color(0xFF86EFAC)),
+                          textStyle: const TextStyle(
+                            fontSize: 10.5,
                             fontWeight: FontWeight.w700,
-                            color: ctx.textColor,
                           ),
                         ),
+                        child: const Text('Mark Available'),
                       ),
-                      if (state.items.isNotEmpty)
-                        TextButton(
-                          onPressed: () => ctx.read<CartBloc>().add(const CartCleared()),
-                          child: const Text('Clear'),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    children: [
-                      for (final entry in const [
-                        ('counter', 'Counter'),
-                        ('takeaway', 'Takeaway'),
-                        ('delivery', 'Delivery'),
-                        ('non-chargeable', 'NC'),
-                      ])
-                        ChoiceChip(
-                          label: Text(entry.$2),
-                          selected: orderType == entry.$1,
-                          onSelected: (_) => onOrderTypeChanged(entry.$1),
-                          selectedColor: AppColors.primary,
-                          labelStyle: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: orderType == entry.$1
-                                ? Colors.white
-                                : ctx.textColor,
+                    ),
+                  ] else if (item.hasVariants)
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFFEDD5),
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Text(
+                            '${item.variants.length} Sizes',
+                            style: GoogleFonts.inter(
+                              fontSize: 9.5,
+                              color: const Color(0xFFEA580C),
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: customerNameController,
-                          decoration: const InputDecoration(
-                            hintText: 'Guest name',
-                            isDense: true,
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            item.variants.map((v) => v.name).take(2).join('/'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              fontSize: 9.5,
+                              color: context.mutedTextColor,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: customerPhoneController,
-                          keyboardType: TextInputType.phone,
-                          decoration: const InputDecoration(
-                            hintText: 'Phone',
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+                      ],
+                    ),
                 ],
               ),
             ),
-            Divider(height: 1, color: ctx.borderColor),
-            Expanded(
-              child: state.items.isEmpty
-                  ? Center(
-                      child: Text(
-                        'Tap menu items to add to counter bill',
-                        style: GoogleFonts.inter(
-                          fontSize: 13,
-                          color: ctx.mutedTextColor,
-                        ),
-                      ),
-                    )
-                  : ListView.separated(
-                      padding: const EdgeInsets.all(12),
-                      itemCount: state.items.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 8),
-                      itemBuilder: (_, idx) {
-                        final item = state.items[idx];
-                        return Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    item.name,
-                                    style: GoogleFonts.inter(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                      color: ctx.textColor,
-                                    ),
-                                  ),
-                                  Text(
-                                    currency.format(item.unitPrice),
-                                    style: GoogleFonts.inter(
-                                      fontSize: 11,
-                                      color: ctx.mutedTextColor,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            IconButton(
-                              icon: const Icon(LucideIcons.minusCircle, size: 18),
-                              onPressed: () => ctx.read<CartBloc>().add(
-                                    CartItemQuantityUpdated(
-                                      item.id,
-                                      item.quantity - 1,
-                                    ),
-                                  ),
-                            ),
-                            Text(
-                              '${item.quantity}',
-                              style: GoogleFonts.inter(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: ctx.textColor,
-                              ),
-                            ),
-                            IconButton(
-                              icon: const Icon(LucideIcons.plusCircle, size: 18),
-                              onPressed: () => ctx.read<CartBloc>().add(
-                                    CartItemQuantityUpdated(
-                                      item.id,
-                                      item.quantity + 1,
-                                    ),
-                                  ),
-                            ),
-                            SizedBox(
-                              width: 58,
-                              child: Text(
-                                currency.format(item.totalPrice),
-                                textAlign: TextAlign.right,
-                                style: GoogleFonts.inter(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
-                                  color: ctx.textColor,
-                                ),
-                              ),
-                            ),
-                          ],
-                        );
-                      },
-                    ),
-            ),
-            Container(
-              padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
+          ),
+        ),
+        if (soldOut)
+          Positioned(
+            top: 8,
+            left: 8,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
               decoration: BoxDecoration(
-                color: ctx.surfaceMutedColor,
-                border: Border(top: BorderSide(color: ctx.borderColor)),
+                color: const Color(0xFFFCA5A5),
+                borderRadius: BorderRadius.circular(6),
               ),
-              child: SafeArea(
-                top: false,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text('Subtotal', style: GoogleFonts.inter(fontSize: 12, color: ctx.mutedTextColor)),
-                        Text(currency.format(state.subtotal), style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600)),
-                      ],
-                    ),
-                    if (state.discountAmount > 0)
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text('Discount', style: GoogleFonts.inter(fontSize: 12, color: AppColors.success)),
-                          Text('-${currency.format(state.discountAmount)}', style: GoogleFonts.inter(fontSize: 12, color: AppColors.success, fontWeight: FontWeight.w600)),
-                        ],
-                      ),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text('GST (${state.gstRate.toStringAsFixed(0)}%)', style: GoogleFonts.inter(fontSize: 12, color: ctx.mutedTextColor)),
-                        Text(currency.format(state.gstAmount), style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600)),
-                      ],
-                    ),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: CheckboxListTile(
-                            value: autoPrintKot,
-                            onChanged: (v) => onAutoPrintChanged(v ?? false),
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            controlAffinity: ListTileControlAffinity.leading,
-                            title: Text('Auto-print KOT', style: GoogleFonts.inter(fontSize: 11)),
-                          ),
-                        ),
-                        TextButton.icon(
-                          onPressed: state.items.isEmpty ? null : () => onDiscountPressed(state),
-                          icon: const Icon(LucideIcons.percent, size: 14),
-                          label: const Text('Discount'),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        OutlinedButton(
-                          onPressed: state.items.isEmpty
-                              ? null
-                              : () {
-                                  ctx.read<CartBloc>().add(
-                                        CartOrderHeld(
-                                          customerOrTable: customerNameController.text
-                                                  .trim()
-                                                  .isNotEmpty
-                                              ? customerNameController.text.trim()
-                                              : 'Token #$nextTokenNumber',
-                                        ),
-                                      );
-                                },
-                          child: const Text('Hold'),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: ElevatedButton.icon(
-                            onPressed: state.items.isEmpty
-                                ? null
-                                : () => onCheckoutPressed(state),
-                            icon: const Icon(LucideIcons.zap, size: 17),
-                            label: Text(
-                              orderType == 'non-chargeable'
-                                  ? 'Place NC Order'
-                                  : 'Pay ${currency.format(state.grandTotal)}',
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
+              child: const Text(
+                'SOLD OUT',
+                style: TextStyle(
+                  fontSize: 9,
+                  fontWeight: FontWeight.w800,
+                  color: Color(0xFF991B1B),
                 ),
               ),
             ),
-          ],
-        );
-      },
+          ),
+        if (cartQty > 0)
+          Positioned(
+            top: -5,
+            right: -5,
+            child: Container(
+              width: 22,
+              height: 22,
+              alignment: Alignment.center,
+              decoration: const BoxDecoration(
+                color: Color(0xFFE11D48),
+                shape: BoxShape.circle,
+              ),
+              child: Text(
+                '$cartQty',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

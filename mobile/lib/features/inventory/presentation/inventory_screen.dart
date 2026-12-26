@@ -1,16 +1,25 @@
-import 'package:flutter/foundation.dart';
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:lucide_icons/lucide_icons.dart';
-import '../../../core/theme/app_theme.dart';
-import '../../../core/access/guards.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/access/access_controller.dart';
 import '../../../core/network/supabase_config.dart';
 import '../../../core/offline/connectivity_service.dart';
-import '../../../core/offline/offline_sync_manager.dart';
-import '../../../core/responsive/responsive_layout.dart';
+import '../../../core/theme/app_theme.dart';
+import '../data/bill_matching_utils.dart';
+import '../data/inventory_service.dart';
 import '../models/inventory_item_model.dart';
 import 'barcode_scanner_dialog.dart';
+import 'widgets/bill_extracted_data_dialog.dart';
+import 'widgets/bill_upload_dialog.dart';
+import 'widgets/inventory_alerts_tab.dart';
+import 'widgets/inventory_extra_tabs.dart';
+import 'widgets/inventory_item_detail_sheet.dart';
+import 'widgets/inventory_item_form_dialog.dart';
+import 'widgets/inventory_stocktake_tab.dart';
+import 'widgets/purchase_orders_tab.dart';
 
 class InventoryScreen extends StatefulWidget {
   const InventoryScreen({super.key});
@@ -20,1133 +29,1378 @@ class InventoryScreen extends StatefulWidget {
 }
 
 class _InventoryScreenState extends State<InventoryScreen> {
-  final TextEditingController _searchController = TextEditingController();
-  String _selectedCategory = 'All';
+  final _searchCtrl = TextEditingController();
+  String _activeTab = 'overview'; // overview, alerts, stocktake, po, suggest, lots, history, wastage
+  String _categoryFilter = 'all';
   bool _showLowStockOnly = false;
-  List<InventoryItem> _items = [];
 
-  final List<String> _categories = [
-    'All',
-    'Dairy',
-    'Produce',
-    'Meat & Poultry',
-    'Grains & Staples',
-    'Beverages',
-    'Packaging',
-  ];
+  List<InventoryItem> _items = [];
+  List<InventoryAlertModel> _alerts = [];
+  List<PurchaseOrderModel> _purchaseOrders = [];
+  List<SupplierModel> _suppliers = [];
+  List<InventoryLotModel> _allLots = [];
+  List<InventoryTransactionModel> _transactions = [];
+
+  bool _loadingItems = true;
+  bool _loadingAlerts = false;
+  bool _loadingPo = false;
+  bool _loadingLots = false;
+  bool _loadingTx = false;
+
+  RealtimeChannel? _channel;
+  Timer? _debounce;
+  Timer? _resubscribeTimer;
+  bool _channelHealthy = false;
+  int _resubscribeAttempt = 0;
 
   @override
   void initState() {
     super.initState();
-    _loadInventory();
-  }
-
-  Future<void> _loadInventory() async {
-    final restaurantId = AccessController().restaurantId;
-    if (restaurantId != null && restaurantId.isNotEmpty) {
-      List<Map<String, dynamic>> rows = [];
-      if (ConnectivityService().isOnline.value) {
-        try {
-          final res = await SupabaseConfig.client
-              .from('inventory_items')
-              .select()
-              .eq('restaurant_id', restaurantId);
-          rows = List<Map<String, dynamic>>.from(res);
-          await OfflineSyncManager().saveSnapshot(
-            'inventory_items',
-            restaurantId,
-            rows,
-          );
-          ConnectivityService().reportNetworkSuccess();
-        } catch (e) {
-          debugPrint('[InventoryScreen] Supabase load error: $e');
-          ConnectivityService().reportNetworkFailure();
-        }
-      }
-      if (rows.isEmpty) {
-        rows = await OfflineSyncManager().loadSnapshot(
-          'inventory_items',
-          restaurantId,
-        );
-      }
-      if ((rows.isNotEmpty || !kDebugMode) && mounted) {
-        setState(() {
-          _items = rows.map((r) => InventoryItem.fromJson(r)).toList();
-        });
-        return;
-      }
-    }
-    if (mounted) {
-      setState(() {
-        _items = kDebugMode ? _generateSampleInventory() : [];
-      });
-    }
+    ConnectivityService().wakeRevision.addListener(_onWake);
+    _loadCore();
+    _setupRealtime();
   }
 
   @override
   void dispose() {
-    _searchController.dispose();
+    ConnectivityService().wakeRevision.removeListener(_onWake);
+    _searchCtrl.dispose();
+    _debounce?.cancel();
+    _resubscribeTimer?.cancel();
+    _disposeChannel();
     super.dispose();
   }
 
-  List<InventoryItem> _generateSampleInventory() {
-    return [
-      const InventoryItem(
-        id: 'inv-1',
-        name: 'Fresh Malai Paneer',
-        category: 'Dairy',
-        quantity: 3.5,
-        unit: 'kg',
-        reorderLevel: 5.0,
-        costPerUnit: 340.0,
-        restaurantId: 'rest-1',
-        barcode: '8901030891234',
+  String? get _restaurantId => AccessController().restaurantId;
+
+  String get _restaurantName {
+    final name = AccessController().restaurantName?.trim() ?? '';
+    return name.isNotEmpty ? name : 'SwadeshiPOS';
+  }
+
+  void _disposeChannel() {
+    final ch = _channel;
+    _channel = null;
+    _channelHealthy = false;
+    if (ch != null) {
+      try {
+        SupabaseConfig.client.removeChannel(ch);
+      } catch (_) {
+        try {
+          ch.unsubscribe();
+        } catch (_) {}
+      }
+    }
+  }
+
+  void _onWake() {
+    if (!mounted || !ConnectivityService().isOnline.value) return;
+    if (!_channelHealthy || _channel == null) {
+      _resubscribeTimer?.cancel();
+      _resubscribeAttempt = 0;
+      _setupRealtime();
+    }
+    _loadCore(silent: true);
+  }
+
+  void _scheduleResubscribe() {
+    if (!mounted || !ConnectivityService().isOnline.value) return;
+    if (_resubscribeTimer?.isActive ?? false) return;
+    const delays = [2, 5, 15];
+    final sec = delays[_resubscribeAttempt.clamp(0, delays.length - 1)];
+    _resubscribeAttempt++;
+    _resubscribeTimer = Timer(Duration(seconds: sec), () {
+      if (!mounted || !ConnectivityService().isOnline.value) return;
+      _setupRealtime();
+    });
+  }
+
+  void _setupRealtime() {
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty) return;
+    _resubscribeTimer?.cancel();
+    _disposeChannel();
+    try {
+      late final RealtimeChannel ch;
+      final filter = PostgresChangeFilter(
+        type: PostgresChangeFilterType.eq,
+        column: 'restaurant_id',
+        value: rid,
+      );
+      ch = SupabaseConfig.client
+          .channel('inventory:live:$rid')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'inventory_items',
+            filter: filter,
+            callback: (_) {
+              if (!mounted || !identical(_channel, ch)) return;
+              _scheduleReload();
+            },
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'inventory_alerts',
+            filter: filter,
+            callback: (_) {
+              if (!mounted || !identical(_channel, ch)) return;
+              _scheduleReload(alerts: true);
+            },
+          );
+      _channel = ch;
+      ch.subscribe((status, error) {
+        if (!mounted || !identical(_channel, ch)) return;
+        if (status == RealtimeSubscribeStatus.subscribed) {
+          _channelHealthy = true;
+          _resubscribeAttempt = 0;
+        } else if (status == RealtimeSubscribeStatus.channelError ||
+            status == RealtimeSubscribeStatus.timedOut ||
+            status == RealtimeSubscribeStatus.closed) {
+          _channelHealthy = false;
+          _scheduleResubscribe();
+        }
+      });
+    } catch (_) {
+      _channelHealthy = false;
+      _scheduleResubscribe();
+    }
+  }
+
+  void _scheduleReload({bool alerts = false}) {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted) return;
+      _loadItems(silent: true);
+      if (alerts || _activeTab == 'alerts') _loadAlerts(silent: true);
+    });
+  }
+
+  Future<void> _loadCore({bool silent = false}) async {
+    await Future.wait([
+      _loadItems(silent: silent),
+      _loadAlerts(silent: silent),
+      _loadSuppliers(),
+    ]);
+  }
+
+  Future<void> _loadItems({bool silent = false}) async {
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty) {
+      if (mounted) setState(() => _loadingItems = false);
+      return;
+    }
+    if (!silent) setState(() => _loadingItems = true);
+    final res = await InventoryService.fetchInventoryItems(rid);
+    if (!mounted) return;
+    setState(() {
+      _items = res.items;
+      _loadingItems = false;
+    });
+    if (_items.any((i) => i.isLowStock)) {
+      InventoryService.triggerCheckLowStock(rid);
+    }
+  }
+
+  Future<void> _loadAlerts({bool silent = false}) async {
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty) return;
+    if (!silent) setState(() => _loadingAlerts = true);
+    try {
+      final list = await InventoryService.fetchAlerts(rid);
+      if (!mounted) return;
+      setState(() {
+        _alerts = list;
+        _loadingAlerts = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingAlerts = false);
+    }
+  }
+
+  Future<void> _loadSuppliers() async {
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty) return;
+    try {
+      final list = await InventoryService.fetchSuppliers(rid);
+      if (mounted) setState(() => _suppliers = list);
+    } catch (_) {}
+  }
+
+  Future<void> _loadPurchaseOrders({bool silent = false}) async {
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty) return;
+    if (!silent) setState(() => _loadingPo = true);
+    try {
+      final list = await InventoryService.fetchPurchaseOrders(rid);
+      if (!mounted) return;
+      setState(() {
+        _purchaseOrders = list;
+        _loadingPo = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingPo = false);
+    }
+  }
+
+  Future<void> _loadAllLots({bool silent = false}) async {
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty) return;
+    if (!silent) setState(() => _loadingLots = true);
+    try {
+      final list = await InventoryService.fetchAllLots(rid);
+      if (!mounted) return;
+      setState(() {
+        _allLots = list;
+        _loadingLots = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingLots = false);
+    }
+  }
+
+  Future<void> _loadTransactions({bool silent = false, String? type}) async {
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty) return;
+    if (!silent) setState(() => _loadingTx = true);
+    try {
+      final list = await InventoryService.fetchTransactions(
+        rid,
+        typeFilter: type,
+      );
+      if (!mounted) return;
+      setState(() {
+        _transactions = list;
+        _loadingTx = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingTx = false);
+    }
+  }
+
+  void _selectTab(String tab) {
+    setState(() => _activeTab = tab);
+    if (tab == 'alerts') _loadAlerts();
+    if (tab == 'po') {
+      _loadPurchaseOrders();
+      _loadSuppliers();
+    }
+    if (tab == 'lots') _loadAllLots();
+    if (tab == 'history') _loadTransactions();
+    if (tab == 'wastage') _loadTransactions(type: 'waste');
+  }
+
+  void _toast(String message, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+        backgroundColor:
+            isError ? AppColors.destructive : const Color(0xFF0F172A),
       ),
-      const InventoryItem(
-        id: 'inv-2',
-        name: 'Mozzarella Cheese Blend',
-        category: 'Dairy',
-        quantity: 12.0,
-        unit: 'kg',
-        reorderLevel: 8.0,
-        costPerUnit: 480.0,
-        restaurantId: 'rest-1',
-        barcode: '8901030891235',
+    );
+  }
+
+  Future<void> _openBillUpload() async {
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty) return;
+    await BillUploadDialog.show(
+      context,
+      onDataExtracted: (data) {
+        BillExtractedDataDialog.show(
+          context,
+          extractedData: data,
+          restaurantId: rid,
+          existingItems: _items,
+          existingSuppliers: _suppliers,
+          onSaved: () {
+            _loadCore(silent: true);
+            if (_activeTab == 'po') _loadPurchaseOrders(silent: true);
+            if (_activeTab == 'lots') _loadAllLots(silent: true);
+            if (_activeTab == 'history') _loadTransactions(silent: true);
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _scanBarcode({InventoryItem? bindToItem}) async {
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty) return;
+    final code = await showDialog<String>(
+      context: context,
+      builder: (_) => const BarcodeScannerDialog(),
+    );
+    if (code == null || code.trim().isEmpty || !mounted) return;
+
+    if (bindToItem != null) {
+      await InventoryService.bindBarcode(
+        restaurantId: rid,
+        barcode: code.trim(),
+        itemId: bindToItem.id,
+      );
+      _toast('Barcode linked to ${bindToItem.name}');
+      await _loadItems(silent: true);
+      return;
+    }
+
+    InventoryItem? matched;
+    for (final it in _items) {
+      if (it.barcode == code.trim() ||
+          it.name.toLowerCase() == code.trim().toLowerCase() ||
+          it.id == code.trim()) {
+        matched = it;
+        break;
+      }
+    }
+    if (matched != null) {
+      _openItemDetail(matched);
+    } else {
+      setState(() {
+        _activeTab = 'overview';
+        _searchCtrl.text = code.trim();
+      });
+      _toast('No item linked to "$code". Use item menu -> Link Barcode.');
+    }
+  }
+
+  Future<void> _openItemForm({
+    required InventoryFormMode mode,
+    InventoryItem? item,
+  }) async {
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty) return;
+
+    await InventoryItemFormDialog.show(
+      context,
+      mode: mode,
+      existingItem: item,
+      allItems: _items,
+      onSubmit: ({
+        required name,
+        required category,
+        required quantity,
+        required unit,
+        reorderLevel,
+        required costPerUnit,
+        expiryDate,
+        isHomemade = false,
+        rawMaterials = const [],
+      }) async {
+        if (mode == InventoryFormMode.edit && item != null) {
+          await InventoryService.updateItem(
+            itemId: item.id,
+            name: name,
+            category: category,
+            quantity: quantity,
+            unit: unit,
+            reorderLevel: reorderLevel,
+            costPerUnit: costPerUnit,
+          );
+          _toast('Updated "$name".');
+        } else if (mode == InventoryFormMode.addStock && item != null) {
+          await InventoryService.addStockBatch(
+            restaurantId: rid,
+            item: item,
+            addQty: quantity,
+            unitCost: costPerUnit,
+            expiryDate: expiryDate,
+          );
+          _toast('New batch added to "${item.name}".');
+        } else if (isHomemade && rawMaterials.isNotEmpty) {
+          final res = await InventoryService.createHomemadeItem(
+            restaurantId: rid,
+            name: name,
+            category: category,
+            outputQty: quantity,
+            outputUnit: unit,
+            reorderLevel: reorderLevel,
+            overrideCostPerUnit: costPerUnit > 0 ? costPerUnit : null,
+            materials: rawMaterials,
+          );
+          _toast(
+            res.wastageQty > 0
+                ? 'Produced "$name" (wastage: ${BillMatchingUtils.formatQty(res.wastageQty)} $unit).'
+                : 'Produced "$name" & deducted raw materials.',
+          );
+        } else {
+          final dup = _items.where(
+            (i) => i.name.toLowerCase().trim() == name.toLowerCase().trim(),
+          );
+          if (dup.isNotEmpty) {
+            await InventoryService.addStockBatch(
+              restaurantId: rid,
+              item: dup.first,
+              addQty: quantity,
+              unitCost: costPerUnit,
+              expiryDate: expiryDate,
+            );
+            _toast('Added batch to existing "${dup.first.name}".');
+          } else {
+            await InventoryService.createItem(
+              restaurantId: rid,
+              name: name,
+              category: category,
+              quantity: quantity,
+              unit: unit,
+              reorderLevel: reorderLevel,
+              costPerUnit: costPerUnit,
+              expiryDate: expiryDate,
+            );
+            _toast('Added "$name" to inventory.');
+          }
+        }
+        await _loadItems(silent: true);
+      },
+    );
+  }
+
+  void _openItemDetail(InventoryItem item) {
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty) return;
+    InventoryItemDetailSheet.show(
+      context,
+      item: item,
+      restaurantId: rid,
+      onAddStock: () => _openItemForm(
+        mode: InventoryFormMode.addStock,
+        item: item,
       ),
-      const InventoryItem(
-        id: 'inv-3',
-        name: 'Chicken Breast Boneless',
-        category: 'Meat & Poultry',
-        quantity: 2.0,
-        unit: 'kg',
-        reorderLevel: 6.0,
-        costPerUnit: 260.0,
-        restaurantId: 'rest-1',
-        barcode: '8901030891236',
+      onEdit: () => _openItemForm(
+        mode: InventoryFormMode.edit,
+        item: item,
       ),
-      const InventoryItem(
-        id: 'inv-4',
-        name: 'Basmati Rice Premium (Daawat)',
-        category: 'Grains & Staples',
-        quantity: 45.0,
-        unit: 'kg',
-        reorderLevel: 20.0,
-        costPerUnit: 110.0,
-        restaurantId: 'rest-1',
-        barcode: '8901030891237',
+      onDelete: () => _confirmDeleteItem(item),
+      onChanged: () => _loadItems(silent: true),
+    );
+  }
+
+  Future<void> _confirmDeleteItem(InventoryItem item) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Item'),
+        content: Text(
+          'Delete "${item.name}" and its linked batches/transactions?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.destructive,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Delete'),
+          ),
+        ],
       ),
-      const InventoryItem(
-        id: 'inv-5',
-        name: 'Red Onions (Nashik Grade A)',
-        category: 'Produce',
-        quantity: 18.0,
-        unit: 'kg',
-        reorderLevel: 15.0,
-        costPerUnit: 32.0,
-        restaurantId: 'rest-1',
-        barcode: '8901030891238',
-      ),
-      const InventoryItem(
-        id: 'inv-6',
-        name: 'Hybrid Roma Tomatoes',
-        category: 'Produce',
-        quantity: 0.0,
-        unit: 'kg',
-        reorderLevel: 10.0,
-        costPerUnit: 28.0,
-        restaurantId: 'rest-1',
-        barcode: '8901030891239',
-      ),
-      const InventoryItem(
-        id: 'inv-7',
-        name: 'Refined Sunflower Oil (Fortune)',
-        category: 'Grains & Staples',
-        quantity: 25.0,
-        unit: 'L',
-        reorderLevel: 15.0,
-        costPerUnit: 135.0,
-        restaurantId: 'rest-1',
-        barcode: '8901030891240',
-      ),
-      const InventoryItem(
-        id: 'inv-8',
-        name: 'Paper Meal Box 750ml (Eco-Friendly)',
-        category: 'Packaging',
-        quantity: 120.0,
-        unit: 'pcs',
-        reorderLevel: 100.0,
-        costPerUnit: 6.5,
-        restaurantId: 'rest-1',
-        barcode: '8901030891241',
-      ),
-      const InventoryItem(
-        id: 'inv-9',
-        name: 'Coca-Cola Cans 330ml',
-        category: 'Beverages',
-        quantity: 8.0,
-        unit: 'cans',
-        reorderLevel: 24.0,
-        costPerUnit: 32.0,
-        restaurantId: 'rest-1',
-        barcode: '8901030891242',
-      ),
-    ];
+    );
+    if (ok != true) return;
+    try {
+      await InventoryService.deleteItem(item.id);
+      _toast('Deleted "${item.name}".');
+      await _loadItems(silent: true);
+    } catch (e) {
+      _toast('Delete failed: $e', isError: true);
+    }
+  }
+
+  Future<void> _exportCsv(String label) async {
+    final csv = BillMatchingUtils.buildInventoryCsv(_filteredItems);
+    await Clipboard.setData(ClipboardData(text: csv));
+    _toast('$label copied to clipboard (${_filteredItems.length} items).');
+  }
+
+  Map<String, List<InventoryItem>> get _groupedByCategory {
+    final map = <String, List<InventoryItem>>{};
+    for (final it in _items) {
+      final cat = it.category.isNotEmpty ? it.category : 'Other';
+      map.putIfAbsent(cat, () => []).add(it);
+    }
+    return map;
   }
 
   List<InventoryItem> get _filteredItems {
-    final query = _searchController.text.trim().toLowerCase();
-    return _items.where((item) {
-      if (_selectedCategory != 'All' && item.category != _selectedCategory) {
-        return false;
-      }
-      if (_showLowStockOnly && !item.isLowStock && !item.isOutOfStock) {
-        return false;
-      }
-      if (query.isNotEmpty) {
-        final matchesName = item.name.toLowerCase().contains(query);
-        final matchesBarcode = item.barcode?.toLowerCase().contains(query) ?? false;
-        final matchesCategory = item.category.toLowerCase().contains(query);
-        return matchesName || matchesBarcode || matchesCategory;
-      }
-      return true;
+    final q = _searchCtrl.text.trim().toLowerCase();
+    return _items.where((it) {
+      final matchSearch = q.isEmpty ||
+          it.name.toLowerCase().contains(q) ||
+          it.category.toLowerCase().contains(q) ||
+          (it.barcode?.toLowerCase().contains(q) ?? false);
+      final matchCat =
+          _categoryFilter == 'all' || it.category == _categoryFilter;
+      final matchLow = !_showLowStockOnly || it.isLowStock;
+      return matchSearch && matchCat && matchLow;
     }).toList();
   }
 
-  int get _lowStockCount =>
-      _items.where((i) => i.isLowStock || i.isOutOfStock).length;
-  double get _totalValuation =>
-      _items.fold(0.0, (sum, item) => sum + item.totalValuation);
-
-  void _openBarcodeScanner() async {
-    final scannedCode = await showDialog<String>(
-      context: context,
-      builder: (context) => const BarcodeScannerDialog(),
-    );
-
-    if (scannedCode != null && mounted) {
-      setState(() {
-        _searchController.text = scannedCode;
-      });
-
-      final matchedItem = _items.where((i) => i.barcode == scannedCode).firstOrNull;
-      if (matchedItem != null) {
-        _showStockAdjustDialog(matchedItem);
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Scanned: $scannedCode (No item matched, search applied)'),
-            duration: const Duration(seconds: 3),
-          ),
-        );
-      }
-    }
-  }
-
-  void _showStockAdjustDialog(InventoryItem item) {
-    final qtyController = TextEditingController();
-    String adjustType = 'restock'; // restock, waste, correction
-
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Theme.of(context).cardColor,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (context, setModalState) {
-            final double? inputVal = double.tryParse(qtyController.text);
-            double calculatedNewStock = item.quantity;
-            if (inputVal != null) {
-              if (adjustType == 'restock') {
-                calculatedNewStock = item.quantity + inputVal;
-              } else if (adjustType == 'waste') {
-                calculatedNewStock = (item.quantity - inputVal).clamp(0.0, double.infinity);
-              } else if (adjustType == 'correction') {
-                calculatedNewStock = inputVal.clamp(0.0, double.infinity);
-              }
-            }
-
-            return Padding(
-              padding: EdgeInsets.only(
-                left: 20,
-                right: 20,
-                top: 20,
-                bottom: MediaQuery.of(ctx).viewInsets.bottom + 24,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Adjust Stock',
-                            style: GoogleFonts.poppins(
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          Text(
-                            item.name,
-                            style: TextStyle(
-                              color: Theme.of(context).textTheme.bodySmall?.color,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ],
-                      ),
-                      IconButton(
-                        icon: const Icon(LucideIcons.x),
-                        onPressed: () => Navigator.pop(ctx),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-
-                  // Action Type Segmented Bar
-                  Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: ctx.surfaceMutedColor,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: _AdjustTypeTab(
-                            title: 'Restock (+)',
-                            color: AppColors.available,
-                            isSelected: adjustType == 'restock',
-                            onTap: () {
-                              setModalState(() {
-                                adjustType = 'restock';
-                              });
-                            },
-                          ),
-                        ),
-                        Expanded(
-                          child: _AdjustTypeTab(
-                            title: 'Waste (-)',
-                            color: AppColors.occupied,
-                            isSelected: adjustType == 'waste',
-                            onTap: () {
-                              setModalState(() {
-                                adjustType = 'waste';
-                              });
-                            },
-                          ),
-                        ),
-                        Expanded(
-                          child: _AdjustTypeTab(
-                            title: 'Audit (=)',
-                            color: AppColors.primary,
-                            isSelected: adjustType == 'correction',
-                            onTap: () {
-                              setModalState(() {
-                                adjustType = 'correction';
-                              });
-                            },
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-
-                  // Current vs New Stock Display
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: AppColors.primary.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceAround,
-                      children: [
-                        Column(
-                          children: [
-                            const Text('Current Stock', style: TextStyle(fontSize: 11, color: Colors.grey)),
-                            const SizedBox(height: 4),
-                            Text(
-                              '${item.quantity} ${item.unit}',
-                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                            ),
-                          ],
-                        ),
-                        const Icon(LucideIcons.arrowRight, size: 18, color: AppColors.primary),
-                        Column(
-                          children: [
-                            const Text('Resulting Stock', style: TextStyle(fontSize: 11, color: Colors.grey)),
-                            const SizedBox(height: 4),
-                            Text(
-                              '${calculatedNewStock.toStringAsFixed(1)} ${item.unit}',
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 16,
-                                color: calculatedNewStock <= item.reorderLevel
-                                    ? AppColors.occupied
-                                    : AppColors.available,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-
-                  // Quantity Input
-                  TextField(
-                    controller: qtyController,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    autofocus: true,
-                    onChanged: (_) => setModalState(() {}),
-                    decoration: InputDecoration(
-                      labelText: adjustType == 'correction' ? 'Exact Audited Count' : 'Quantity (${item.unit})',
-                      prefixIcon: const Icon(LucideIcons.packagePlus),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-
-                  // Confirm Button
-                  SizedBox(
-                    width: double.infinity,
-                    height: 48,
-                    child: ElevatedButton(
-                      onPressed: () {
-                        final val = double.tryParse(qtyController.text);
-                        if (val == null || val < 0 || (val == 0 && adjustType != 'correction')) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Please enter a valid non-negative amount')),
-                          );
-                          return;
-                        }
-
-                        final updatedItem = item.copyWith(
-                          quantity: calculatedNewStock,
-                          lastRestocked: adjustType == 'restock' ? DateTime.now() : item.lastRestocked,
-                        );
-
-                        setState(() {
-                          final idx = _items.indexWhere((i) => i.id == item.id);
-                          if (idx != -1) {
-                            _items[idx] = updatedItem;
-                          }
-                        });
-
-                        _persistStockAdjustment(item, calculatedNewStock, adjustType);
-
-                        Navigator.pop(ctx);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text('Updated ${item.name} stock to $calculatedNewStock ${item.unit}'),
-                            backgroundColor: AppColors.available,
-                          ),
-                        );
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.primary,
-                        foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      ),
-                      child: const Text('Confirm Adjustment', style: TextStyle(fontWeight: FontWeight.bold)),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
-
-  void _showAddItemDialog() {
-    final nameCtrl = TextEditingController();
-    final qtyCtrl = TextEditingController();
-    final unitCtrl = TextEditingController(text: 'kg');
-    final reorderCtrl = TextEditingController(text: '5');
-    final costCtrl = TextEditingController();
-    final barcodeCtrl = TextEditingController();
-    String selectedCat = 'Produce';
-
-    showDialog(
-      context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (context, setDlgState) {
-            return AlertDialog(
-              title: Text('Add Inventory Item', style: GoogleFonts.poppins(fontWeight: FontWeight.bold)),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextField(
-                      controller: nameCtrl,
-                      decoration: const InputDecoration(labelText: 'Item Name *', prefixIcon: Icon(LucideIcons.tag)),
-                    ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      initialValue: selectedCat,
-                      decoration: const InputDecoration(labelText: 'Category'),
-                      items: _categories.where((c) => c != 'All').map((c) {
-                        return DropdownMenuItem(value: c, child: Text(c));
-                      }).toList(),
-                      onChanged: (val) => setDlgState(() => selectedCat = val!),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          flex: 2,
-                          child: TextField(
-                            controller: qtyCtrl,
-                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                            decoration: const InputDecoration(labelText: 'Initial Qty *'),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextField(
-                            controller: unitCtrl,
-                            decoration: const InputDecoration(labelText: 'Unit (kg, L, pcs)'),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: reorderCtrl,
-                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                            decoration: const InputDecoration(labelText: 'Min Level'),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextField(
-                            controller: costCtrl,
-                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                            decoration: const InputDecoration(labelText: 'Cost/Unit (₹)'),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: barcodeCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'SKU / Barcode',
-                              prefixIcon: Icon(LucideIcons.scanLine),
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(LucideIcons.scanLine, color: AppColors.primary),
-                          onPressed: () async {
-                            final code = await showDialog<String>(
-                              context: context,
-                              builder: (_) => const BarcodeScannerDialog(),
-                            );
-                            if (code != null) {
-                              setDlgState(() => barcodeCtrl.text = code);
-                            }
-                          },
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: const Text('Cancel'),
-                ),
-                ElevatedButton(
-                  onPressed: () {
-                    final name = nameCtrl.text.trim();
-                    if (name.isEmpty) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Item name cannot be empty')),
-                      );
-                      return;
-                    }
-                    final qty = double.tryParse(qtyCtrl.text.trim());
-                    final reorder = double.tryParse(reorderCtrl.text.trim());
-                    final cost = double.tryParse(costCtrl.text.trim());
-                    if (qty == null || qty < 0 || reorder == null || reorder < 0 || cost == null || cost < 0) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Quantity, reorder level, and cost must be non-negative numbers')),
-                      );
-                      return;
-                    }
-
-                    final activeRestaurantId = AccessController().restaurantId ?? 'rest-1';
-                    final newItem = InventoryItem(
-                      id: 'inv-${DateTime.now().millisecondsSinceEpoch}',
-                      name: name,
-                      category: selectedCat,
-                      quantity: qty,
-                      unit: unitCtrl.text.trim().isEmpty ? 'pcs' : unitCtrl.text.trim(),
-                      reorderLevel: reorder,
-                      costPerUnit: cost,
-                      restaurantId: activeRestaurantId,
-                      barcode: barcodeCtrl.text.trim().isEmpty ? null : barcodeCtrl.text.trim(),
-                    );
-
-                    setState(() {
-                      _items.insert(0, newItem);
-                    });
-                    _persistNewItem(newItem);
-                    Navigator.pop(ctx);
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.primary,
-                    foregroundColor: Colors.white,
-                  ),
-                  child: const Text('Add Item'),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-  }
-
-  bool get _canWriteInventory =>
-      AccessController().hasPermission('inventory.manage') ||
-      AccessController().hasPermission('inventory.edit') ||
-      AccessController().isAdmin;
-
-  Future<void> _persistNewItem(InventoryItem item) async {
-    final restaurantId = AccessController().restaurantId;
-    if (restaurantId != null && restaurantId.isNotEmpty) {
-      var savedOnline = false;
-      if (ConnectivityService().isOnline.value) {
-        try {
-          await SupabaseConfig.client
-              .from('inventory_items')
-              .upsert(item.toJson());
-          ConnectivityService().reportNetworkSuccess();
-          savedOnline = true;
-        } catch (e) {
-          debugPrint('[InventoryScreen] Failed to persist new item: $e');
-          ConnectivityService().reportNetworkFailure();
-        }
-      }
-      if (!savedOnline) {
-        await OfflineSyncManager().enqueueWrite(
-          type: 'inventory_item',
-          operation: 'upsert',
-          payload: item.toJson(),
-        );
-      }
-      await OfflineSyncManager().saveSnapshot(
-        'inventory_items',
-        restaurantId,
-        _items.map((i) => i.toJson()).toList(),
-      );
-    }
-  }
-
-  Future<void> _persistStockAdjustment(InventoryItem item, double newQuantity, String type) async {
-    final restaurantId = AccessController().restaurantId;
-    if (restaurantId != null && restaurantId.isNotEmpty) {
-      final nowIso = DateTime.now().toIso8601String();
-      var savedOnline = false;
-      if (ConnectivityService().isOnline.value) {
-        try {
-          await SupabaseConfig.client
-              .from('inventory_items')
-              .update({
-                'quantity': newQuantity,
-                'last_restocked': nowIso,
-              })
-              .eq('id', item.id);
-
-          await SupabaseConfig.client.from('inventory_transactions').insert({
-            'restaurant_id': restaurantId,
-            'item_id': item.id,
-            'type': type,
-            'quantity_change': newQuantity - item.quantity,
-            'created_at': nowIso,
-          });
-          ConnectivityService().reportNetworkSuccess();
-          savedOnline = true;
-        } catch (e) {
-          debugPrint('[InventoryScreen] Failed to persist stock adjustment: $e');
-          ConnectivityService().reportNetworkFailure();
-        }
-      }
-      if (!savedOnline) {
-        await OfflineSyncManager().enqueueWrite(
-          type: 'inventory_item',
-          operation: 'update',
-          payload: {
-            'id': item.id,
-            'quantity': newQuantity,
-            'last_restocked': nowIso,
-          },
-        );
-        await OfflineSyncManager().enqueueWrite(
-          type: 'inventory_transaction',
-          operation: 'insert',
-          payload: {
-            'restaurant_id': restaurantId,
-            'item_id': item.id,
-            'type': type,
-            'quantity_change': newQuantity - item.quantity,
-            'created_at': nowIso,
-          },
-        );
-      }
-      await OfflineSyncManager().saveSnapshot(
-        'inventory_items',
-        restaurantId,
-        _items.map((i) => i.toJson()).toList(),
-      );
+  IconData _categoryIcon(String category) {
+    switch (category.toLowerCase()) {
+      case 'vegetables':
+        return LucideIcons.carrot;
+      case 'fruits':
+        return LucideIcons.apple;
+      case 'groceries':
+        return LucideIcons.shoppingBag;
+      case 'dairy':
+        return LucideIcons.milk;
+      case 'beverages':
+        return LucideIcons.coffee;
+      default:
+        return LucideIcons.box;
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return SubscriptionGate(
-      component: 'inventory',
-      child: PermissionGuard(
-        permission: 'inventory:view',
-        child: FeatureLock(
-          feature: 'inventory_management',
-          child: Scaffold(
-            appBar: AppBar(
-              title: Text(
-                'Inventory',
-                style: GoogleFonts.poppins(fontWeight: FontWeight.bold),
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? AppColors.bgDark : const Color(0xFFF5FAF8);
+    final grouped = _groupedByCategory;
+    final lowCount = _items.where((i) => i.isLowStock).length;
+    final totalValue = _items.fold<double>(0, (s, i) => s + i.totalValuation);
+    final valueLabel = totalValue >= 100000
+        ? '₹${(totalValue / 1000).toStringAsFixed(1)}k'
+        : '₹${totalValue.toStringAsFixed(0).replaceAllMapped(RegExp(r'(\d)(?=(\d\d)+(\d)(?!\d))'), (m) => '${m[1]},')}';
+
+    return Scaffold(
+      backgroundColor: bg,
+      body: SafeArea(
+        child: RefreshIndicator(
+          onRefresh: () => _loadCore(silent: true),
+          child: CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(12, 12, 12, 28),
+                sliver: SliverList.list(
+                  children: [
+                    _buildHeaderCard(
+                      totalItems: _items.length,
+                      lowCount: lowCount,
+                      typesCount: grouped.length,
+                      valueLabel: valueLabel,
+                    ),
+                    const SizedBox(height: 12),
+                    _buildIconTabBar(),
+                    const SizedBox(height: 14),
+                    _buildTabBody(grouped, lowCount),
+                  ],
+                ),
               ),
-              actions: [
-                if (_canWriteInventory) ...[
-                  IconButton(
-                    icon: const Icon(LucideIcons.scanLine),
-                    tooltip: 'Scan Barcode',
-                    onPressed: _openBarcodeScanner,
-                  ),
-                  IconButton(
-                    icon: const Icon(LucideIcons.plus),
-                    tooltip: 'Add Item',
-                    onPressed: _showAddItemDialog,
-                  ),
-                ],
-              ],
-            ),
-            body: Column(
-              children: [
-                // KPI Metric Cards
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: _KpiCard(
-                          title: 'Total Items',
-                          value: '${_items.length}',
-                          icon: LucideIcons.boxes,
-                          iconColor: AppColors.primary,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: _KpiCard(
-                          title: 'Low / Out',
-                          value: '$_lowStockCount',
-                          icon: LucideIcons.alertTriangle,
-                          iconColor: _lowStockCount > 0 ? AppColors.occupied : AppColors.available,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: _KpiCard(
-                          title: 'Total Value',
-                          value: '₹${_totalValuation.toStringAsFixed(0)}',
-                          icon: LucideIcons.indianRupee,
-                          iconColor: AppColors.primary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                // Search & Filter Row
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _searchController,
-                          onChanged: (_) => setState(() {}),
-                          decoration: InputDecoration(
-                            hintText: 'Search items, SKU, category...',
-                            prefixIcon: const Icon(LucideIcons.search, size: 20),
-                            suffixIcon: _searchController.text.isNotEmpty
-                                ? IconButton(
-                                    icon: const Icon(LucideIcons.x, size: 18),
-                                    onPressed: () {
-                                      _searchController.clear();
-                                      setState(() {});
-                                    },
-                                  )
-                                : null,
-                            contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      FilterChip(
-                        selected: _showLowStockOnly,
-                        label: const Text('Low Stock'),
-                        avatar: Icon(
-                          LucideIcons.alertCircle,
-                          size: 16,
-                          color: _showLowStockOnly ? Colors.white : AppColors.occupied,
-                        ),
-                        selectedColor: AppColors.occupied,
-                        onSelected: (val) {
-                          setState(() => _showLowStockOnly = val);
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-
-                // Category Filter Pills
-                SizedBox(
-                  height: 48,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                    itemCount: _categories.length,
-                    separatorBuilder: (context, index) => const SizedBox(width: 8),
-                    itemBuilder: (context, index) {
-                      final cat = _categories[index];
-                      final isSelected = cat == _selectedCategory;
-                      return ChoiceChip(
-                        label: Text(cat),
-                        selected: isSelected,
-                        onSelected: (selected) {
-                          if (selected) {
-                            setState(() => _selectedCategory = cat);
-                          }
-                        },
-                      );
-                    },
-                  ),
-                ),
-
-                const Divider(height: 1),
-
-                // Inventory Items List
-                Expanded(
-                  child: _filteredItems.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(LucideIcons.box, size: 48, color: Colors.grey.withValues(alpha: 0.5)),
-                              const SizedBox(height: 12),
-                              Text(
-                                'No inventory items match filter',
-                                style: GoogleFonts.inter(color: Colors.grey, fontSize: 15),
-                              ),
-                            ],
-                          ),
-                        )
-                      : ResponsiveMasonryList<InventoryItem>(
-                          items: _filteredItems,
-                          padding: const EdgeInsets.all(16),
-                          minTileWidth: 380,
-                          maxColumns: 3,
-                          itemBuilder: (_, item) => Padding(
-                            padding: const EdgeInsets.only(bottom: 12),
-                            child: _InventoryItemCard(
-                              item: item,
-                              canWrite: _canWriteInventory,
-                              onAdjust: () => _showStockAdjustDialog(item),
-                            ),
-                          ),
-                        ),
-                ),
-              ],
-            ),
+            ],
           ),
         ),
       ),
     );
   }
-}
 
-class _KpiCard extends StatelessWidget {
-  final String title;
-  final String value;
-  final IconData icon;
-  final Color iconColor;
-
-  const _KpiCard({
-    required this.title,
-    required this.value,
-    required this.icon,
-    required this.iconColor,
-  });
-
-  @override
-  Widget build(BuildContext context) {
+  Widget _buildHeaderCard({
+    required int totalItems,
+    required int lowCount,
+    required int typesCount,
+    required String valueLabel,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: context.borderColor),
+        color: isDark ? AppColors.cardDark : Colors.white,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: isDark
+              ? const Color(0xFF065F46)
+              : const Color(0xFFA7F3D0),
+          width: 1.2,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF10B981).withValues(alpha: isDark ? 0.14 : 0.10),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          ),
+        ],
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(title, style: const TextStyle(fontSize: 11, color: Colors.grey)),
-              Icon(icon, size: 16, color: iconColor),
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [Color(0xFF10B981), Color(0xFF0D9488)],
+                  ),
+                  borderRadius: BorderRadius.circular(13),
+                ),
+                child: const Icon(LucideIcons.package,
+                    color: Colors.white, size: 20),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Inventory',
+                      style: GoogleFonts.poppins(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        color: context.textColor,
+                      ),
+                    ),
+                    Text(
+                      _restaurantName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                        fontSize: 11.5,
+                        color: context.mutedTextColor,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                onPressed: _openBillUpload,
+                icon: const Icon(LucideIcons.upload,
+                    size: 18, color: Color(0xFF6D28D9)),
+                style: IconButton.styleFrom(
+                  backgroundColor: const Color(0xFFEDE9FE),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                tooltip: 'Upload / Scan Bill (AI)',
+              ),
+              const SizedBox(width: 6),
+              ElevatedButton.icon(
+                onPressed: () => _openItemForm(mode: InventoryFormMode.add),
+                icon: const Icon(LucideIcons.plus, size: 15),
+                label: const Text('Item'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF059669),
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  textStyle: GoogleFonts.inter(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              PopupMenuButton<String>(
+                icon: Icon(LucideIcons.moreVertical,
+                    size: 19, color: context.mutedTextColor),
+                onSelected: (v) {
+                  if (v == 'excel') _exportCsv('Inventory CSV (Excel)');
+                  if (v == 'pdf') _exportCsv('Inventory Summary Report');
+                  if (v == 'barcode') _scanBarcode();
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(
+                    value: 'excel',
+                    child: Row(
+                      children: [
+                        Icon(LucideIcons.fileSpreadsheet,
+                            size: 16, color: Color(0xFF16A34A)),
+                        SizedBox(width: 8),
+                        Text('Export Excel'),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 'pdf',
+                    child: Row(
+                      children: [
+                        Icon(LucideIcons.fileText,
+                            size: 16, color: Color(0xFFDC2626)),
+                        SizedBox(width: 8),
+                        Text('Export PDF'),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 'barcode',
+                    child: Row(
+                      children: [
+                        Icon(LucideIcons.scanLine,
+                            size: 16, color: Color(0xFF4F46E5)),
+                        SizedBox(width: 8),
+                        Text('Scan Barcode'),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
-          const SizedBox(height: 6),
-          Text(
-            value,
-            style: GoogleFonts.poppins(
-              fontWeight: FontWeight.bold,
-              fontSize: 16,
+          const SizedBox(height: 12),
+          // 4-stat micro bar
+          Container(
+            padding: const EdgeInsets.all(6),
+            decoration: BoxDecoration(
+              color: isDark
+                  ? AppColors.surfaceMutedDark
+                  : const Color(0xFFECFDF5),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: isDark
+                    ? AppColors.borderDark
+                    : const Color(0xFFD1FAE5),
+              ),
+            ),
+            child: Row(
+              children: [
+                _microStat('TOTAL', '$totalItems', const Color(0xFF059669)),
+                const SizedBox(width: 6),
+                _microStat(
+                  'LOW',
+                  '$lowCount',
+                  _showLowStockOnly
+                      ? Colors.white
+                      : (lowCount > 0
+                          ? const Color(0xFFDC2626)
+                          : context.mutedTextColor),
+                  bg: _showLowStockOnly ? const Color(0xFFEF4444) : null,
+                  onTap: () => setState(() {
+                    _showLowStockOnly = !_showLowStockOnly;
+                    _activeTab = 'overview';
+                  }),
+                ),
+                const SizedBox(width: 6),
+                _microStat('TYPES', '$typesCount', const Color(0xFF2563EB)),
+                const SizedBox(width: 6),
+                _microStat('VALUE', valueLabel, const Color(0xFF6D28D9)),
+              ],
             ),
           ),
         ],
       ),
     );
   }
-}
 
-class _InventoryItemCard extends StatelessWidget {
-  final InventoryItem item;
-  final VoidCallback onAdjust;
-  final bool canWrite;
-
-  const _InventoryItemCard({
-    required this.item,
-    required this.onAdjust,
-    this.canWrite = true,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final bool isOut = item.isOutOfStock;
-    final bool isLow = item.isLowStock;
-    final Color statusColor = isOut
-        ? AppColors.occupied
-        : isLow
-            ? AppColors.billed
-            : AppColors.available;
-
-    final String statusText = isOut
-        ? 'OUT OF STOCK'
-        : isLow
-            ? 'LOW STOCK'
-            : 'IN STOCK';
-
-    final double stockRatio = item.reorderLevel > 0
-        ? (item.quantity / (item.reorderLevel * 2)).clamp(0.0, 1.0)
-        : 1.0;
-
-    return Container(
-      decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: isLow || isOut ? statusColor.withValues(alpha: 0.5) : AppColors.borderLight,
-          width: isLow || isOut ? 1.5 : 1.0,
-        ),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Top Row: Name + Status Badge
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        item.name,
-                        style: GoogleFonts.poppins(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 15,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: AppColors.primary.withValues(alpha: 0.1),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              item.category,
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: AppColors.primary,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ),
-                          if (item.barcode != null) ...[
-                            const SizedBox(width: 8),
-                            Icon(LucideIcons.scanLine, size: 14, color: Colors.grey.shade600),
-                            const SizedBox(width: 4),
-                            Text(
-                              item.barcode!,
-                              style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ],
-                  ),
+  Widget _microStat(
+    String label,
+    String value,
+    Color labelColor, {
+    Color? bg,
+    VoidCallback? onTap,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
+          decoration: BoxDecoration(
+            color: bg ?? (isDark ? AppColors.cardDark : Colors.white),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Column(
+            children: [
+              Text(
+                label,
+                style: GoogleFonts.inter(
+                  fontSize: 9,
+                  fontWeight: FontWeight.w800,
+                  color: labelColor,
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: statusColor.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    statusText,
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
-                      color: statusColor,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-
-            // Stock Meter
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  '${item.quantity} ${item.unit}',
-                  style: GoogleFonts.poppins(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: statusColor,
-                  ),
-                ),
-                Text(
-                  'Min: ${item.reorderLevel} ${item.unit}',
-                  style: const TextStyle(fontSize: 12, color: Colors.grey),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: LinearProgressIndicator(
-                value: stockRatio,
-                backgroundColor: AppColors.borderLight,
-                valueColor: AlwaysStoppedAnimation<Color>(statusColor),
-                minHeight: 6,
               ),
-            ),
-            const SizedBox(height: 12),
-
-            // Bottom Actions & Valuation Row
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  '₹${item.costPerUnit.toStringAsFixed(1)}/${item.unit} • Total: ₹${item.totalValuation.toStringAsFixed(0)}',
-                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+              const SizedBox(height: 2),
+              Text(
+                value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.poppins(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                  color: bg != null ? Colors.white : context.textColor,
                 ),
-                if (canWrite)
-                  ElevatedButton.icon(
-                    onPressed: onAdjust,
-                    icon: const Icon(LucideIcons.sliders, size: 14),
-                    label: const Text('Adjust'),
-                    style: ElevatedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      backgroundColor: AppColors.primary,
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                  ),
-              ],
-            ),
-          ],
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
-}
 
-class _AdjustTypeTab extends StatelessWidget {
-  final String title;
-  final Color color;
-  final bool isSelected;
-  final VoidCallback onTap;
-
-  const _AdjustTypeTab({
-    required this.title,
-    required this.color,
-    required this.isSelected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        decoration: BoxDecoration(
-          color: isSelected ? color : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
+  Widget _buildIconTabBar() {
+    const tabs = [
+      (id: 'overview', icon: LucideIcons.package, label: 'Stock'),
+      (id: 'alerts', icon: LucideIcons.bell, label: 'Alerts'),
+      (id: 'stocktake', icon: LucideIcons.fileText, label: 'Audit'),
+      (id: 'po', icon: LucideIcons.shoppingCart, label: 'POs'),
+      (id: 'suggest', icon: LucideIcons.barChart3, label: 'Suggest'),
+      (id: 'lots', icon: LucideIcons.layers, label: 'Lots'),
+      (id: 'history', icon: LucideIcons.history, label: 'History'),
+      (id: 'wastage', icon: LucideIcons.trendingDown, label: 'Waste'),
+    ];
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      padding: const EdgeInsets.all(6),
+      decoration: BoxDecoration(
+        color: isDark ? AppColors.cardDark : Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: context.borderColor),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: tabs.map((t) {
+            final active = _activeTab == t.id;
+            return Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: InkWell(
+                onTap: () => _selectTab(t.id),
+                borderRadius: BorderRadius.circular(12),
+                child: Ink(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    gradient: active
+                        ? const LinearGradient(
+                            colors: [Color(0xFF10B981), Color(0xFF0D9488)],
+                          )
+                        : null,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    t.icon,
+                    size: 18,
+                    color: active ? Colors.white : context.mutedTextColor,
+                  ),
+                ),
+              ),
+            );
+          }).toList(),
         ),
-        child: Text(
-          title,
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.bold,
-            color: isSelected ? Colors.white : Colors.black87,
+      ),
+    );
+  }
+
+  Widget _buildTabBody(
+    Map<String, List<InventoryItem>> grouped,
+    int lowCount,
+  ) {
+    switch (_activeTab) {
+      case 'alerts':
+        return InventoryAlertsTab(
+          alerts: _alerts,
+          isLoading: _loadingAlerts,
+          onDismissOne: (id) async {
+            await InventoryService.dismissAlert(id);
+            await _loadAlerts(silent: true);
+          },
+          onDismissAll: () async {
+            final rid = _restaurantId;
+            if (rid == null) return;
+            await InventoryService.dismissAllAlerts(rid);
+            await _loadAlerts(silent: true);
+          },
+        );
+      case 'stocktake':
+        return InventoryStocktakeTab(
+          items: _items,
+          onProcessAdjustments: (actuals) async {
+            final rid = _restaurantId;
+            if (rid == null) return;
+            await InventoryService.processStocktakeAdjustments(
+              restaurantId: rid,
+              items: _items,
+              actualCounts: actuals,
+            );
+            _toast('Stocktake adjustments applied!');
+            await _loadItems(silent: true);
+          },
+        );
+      case 'po':
+        return PurchaseOrdersTab(
+          purchaseOrders: _purchaseOrders,
+          suppliers: _suppliers,
+          inventoryItems: _items,
+          restaurantId: _restaurantId ?? '',
+          isLoading: _loadingPo,
+          onUploadBillAi: _openBillUpload,
+          onChanged: () {
+            _loadPurchaseOrders(silent: true);
+            _loadItems(silent: true);
+          },
+        );
+      case 'suggest':
+        return InventorySuggestionsTab(
+          items: _items,
+          onAddStock: (it) =>
+              _openItemForm(mode: InventoryFormMode.addStock, item: it),
+        );
+      case 'lots':
+        return InventoryLotsTab(
+          lots: _allLots,
+          isLoading: _loadingLots,
+        );
+      case 'history':
+        return InventoryTransactionsTab(
+          transactions: _transactions,
+          isLoading: _loadingTx,
+          title: 'Transaction History',
+        );
+      case 'wastage':
+        return InventoryTransactionsTab(
+          transactions: _transactions,
+          isLoading: _loadingTx,
+          title: 'Wastage Report',
+        );
+      default:
+        return _buildOverviewTab(grouped, lowCount);
+    }
+  }
+
+  Widget _buildOverviewTab(
+    Map<String, List<InventoryItem>> grouped,
+    int lowCount,
+  ) {
+    final filtered = _filteredItems;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final border = isDark ? AppColors.borderDark : const Color(0xFFE2E8F0);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Search row + barcode + upload + menu
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _searchCtrl,
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  prefixIcon: const Icon(LucideIcons.search, size: 17),
+                  hintText: 'Search items...',
+                  suffixIcon: IconButton(
+                    icon: const Icon(LucideIcons.scanLine, size: 18),
+                    tooltip: 'Scan Barcode',
+                    onPressed: () => _scanBarcode(),
+                  ),
+                  isDense: true,
+                  filled: true,
+                  fillColor: context.cardColor,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    borderSide: BorderSide(color: border),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    borderSide: BorderSide(color: border),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            InkWell(
+              onTap: _openBillUpload,
+              borderRadius: BorderRadius.circular(13),
+              child: Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF141B41),
+                  borderRadius: BorderRadius.circular(13),
+                ),
+                child: const Icon(LucideIcons.upload,
+                    color: Colors.white, size: 18),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+
+        // Category dropdown | Low Stock toggle
+        Row(
+          children: [
+            Expanded(
+              child: DropdownButtonFormField<String>(
+                initialValue: grouped.containsKey(_categoryFilter)
+                    ? _categoryFilter
+                    : 'all',
+                isExpanded: true,
+                decoration: InputDecoration(
+                  prefixIcon: const Icon(
+                    LucideIcons.filter,
+                    size: 15,
+                    color: Color(0xFF10B981),
+                  ),
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 10,
+                  ),
+                  filled: true,
+                  fillColor: context.cardColor,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: border),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: border),
+                  ),
+                ),
+                items: [
+                  const DropdownMenuItem(
+                    value: 'all',
+                    child: Text('All Categories'),
+                  ),
+                  ...grouped.keys.map(
+                    (c) => DropdownMenuItem(value: c, child: Text(c)),
+                  ),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _categoryFilter = v);
+                },
+              ),
+            ),
+            const SizedBox(width: 10),
+            InkWell(
+              onTap: () =>
+                  setState(() => _showLowStockOnly = !_showLowStockOnly),
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                height: 42,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(
+                  color: _showLowStockOnly
+                      ? const Color(0xFFEF4444)
+                      : context.cardColor,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: _showLowStockOnly ? const Color(0xFFEF4444) : border,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      LucideIcons.alertTriangle,
+                      size: 15,
+                      color: _showLowStockOnly
+                          ? Colors.white
+                          : const Color(0xFFEF4444),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Low Stock',
+                      style: GoogleFonts.inter(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: _showLowStockOnly
+                            ? Colors.white
+                            : context.textColor,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _showLowStockOnly
+                            ? Colors.white.withValues(alpha: 0.25)
+                            : const Color(0xFF1E293B),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        '$lowCount',
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+
+        // Category pills
+        if (grouped.isNotEmpty)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: grouped.entries.map((entry) {
+                final active = _categoryFilter == entry.key;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: InkWell(
+                    onTap: () => setState(() {
+                      _categoryFilter = active ? 'all' : entry.key;
+                    }),
+                    borderRadius: BorderRadius.circular(14),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: active
+                            ? const Color(0xFFECFDF5)
+                            : context.cardColor,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: active
+                              ? const Color(0xFF6EE7B7)
+                              : border,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            _categoryIcon(entry.key),
+                            size: 14,
+                            color: active
+                                ? const Color(0xFF059669)
+                                : const Color(0xFF4F46E5),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            entry.key,
+                            style: GoogleFonts.inter(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: active
+                                  ? const Color(0xFF059669)
+                                  : context.textColor,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFE2E8F0),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              '${entry.value.length}',
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF334155),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+        const SizedBox(height: 12),
+
+        if (_loadingItems)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 48),
+            child: Center(child: CircularProgressIndicator()),
+          )
+        else if (filtered.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(36),
+            decoration: BoxDecoration(
+              color: context.cardColor,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: border),
+            ),
+            child: Center(
+              child: Text(
+                'No inventory items found.',
+                style: GoogleFonts.inter(color: context.mutedTextColor),
+              ),
+            ),
+          )
+        else
+          ...filtered.map((item) => _buildItemRow(item, border)),
+      ],
+    );
+  }
+
+  Widget _buildItemRow(InventoryItem item, Color border) {
+    final isLow = item.isLowStock;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: InkWell(
+        onTap: () => _openItemDetail(item),
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: context.cardColor,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: isLow
+                  ? const Color(0xFFFCA5A5)
+                  : border,
+            ),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: isLow
+                        ? const [Color(0xFFEF4444), Color(0xFFE11D48)]
+                        : const [Color(0xFF10B981), Color(0xFF0D9488)],
+                  ),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(
+                  _categoryIcon(item.category),
+                  color: Colors.white,
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.poppins(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700,
+                        color: context.textColor,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFD1FAE5),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            item.category,
+                            style: GoogleFonts.inter(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: const Color(0xFF047857),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            '₹${BillMatchingUtils.formatQty(item.costPerUnit)}/${item.unit}',
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              fontSize: 11.5,
+                              color: context.mutedTextColor,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    BillMatchingUtils.formatQty(item.quantity),
+                    style: GoogleFonts.poppins(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w800,
+                      color: isLow
+                          ? const Color(0xFFDC2626)
+                          : context.textColor,
+                    ),
+                  ),
+                  Text(
+                    item.unit.toUpperCase(),
+                    style: GoogleFonts.inter(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: context.mutedTextColor,
+                    ),
+                  ),
+                ],
+              ),
+              PopupMenuButton<String>(
+                icon: Icon(LucideIcons.moreVertical,
+                    size: 18, color: context.mutedTextColor),
+                onSelected: (v) {
+                  if (v == 'detail') _openItemDetail(item);
+                  if (v == 'add_stock') {
+                    _openItemForm(
+                      mode: InventoryFormMode.addStock,
+                      item: item,
+                    );
+                  }
+                  if (v == 'edit') {
+                    _openItemForm(mode: InventoryFormMode.edit, item: item);
+                  }
+                  if (v == 'barcode') _scanBarcode(bindToItem: item);
+                  if (v == 'delete') _confirmDeleteItem(item);
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(
+                    value: 'detail',
+                    child: Text('View Lots & Details'),
+                  ),
+                  PopupMenuItem(
+                    value: 'add_stock',
+                    child: Text('Add Stock / Batch'),
+                  ),
+                  PopupMenuItem(value: 'edit', child: Text('Edit Item')),
+                  PopupMenuItem(
+                    value: 'barcode',
+                    child: Text('Link Barcode'),
+                  ),
+                  PopupMenuItem(
+                    value: 'delete',
+                    child: Text(
+                      'Delete',
+                      style: TextStyle(color: AppColors.destructive),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       ),
