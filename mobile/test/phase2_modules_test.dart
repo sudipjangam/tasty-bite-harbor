@@ -290,7 +290,7 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text('Staff & Shifts'), findsOneWidget);
+      expect(find.text('Staff Management'), findsOneWidget);
       expect(find.text('Karan Mehta'), findsOneWidget);
 
       await tester.pumpWidget(

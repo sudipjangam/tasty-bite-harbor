@@ -119,14 +119,16 @@ const StaffList: React.FC<StaffListProps> = ({
 
   const getStatusBadge = (status: string | null) => {
     switch (status) {
+      case 'working':
+        return <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-xs font-semibold">Working</Badge>;
       case 'active':
-        return <Badge className="bg-gradient-to-r from-emerald-500 to-green-600 text-white border-0 shadow-sm shadow-emerald-500/30 text-xs">Active</Badge>;
+        return <Badge className="bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 text-xs font-semibold">Active</Badge>;
       case 'on_leave':
-        return <Badge className="bg-gradient-to-r from-amber-500 to-orange-600 text-white border-0 shadow-sm shadow-amber-500/30 text-xs">On Leave</Badge>;
+        return <Badge className="bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-xs font-semibold">On Leave</Badge>;
       case 'inactive':
-        return <Badge className="bg-gradient-to-r from-slate-500 to-gray-600 text-white border-0 shadow-sm shadow-slate-500/30 text-xs">Inactive</Badge>;
+        return <Badge className="bg-slate-500/15 text-slate-600 dark:text-slate-300 border border-slate-500/30 text-xs font-semibold">Inactive</Badge>;
       default:
-        return <Badge className="bg-gradient-to-r from-emerald-500 to-green-600 text-white border-0 shadow-sm shadow-emerald-500/30 text-xs">Active</Badge>;
+        return <Badge className="bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 text-xs font-semibold">Active</Badge>;
     }
   };
 
@@ -199,9 +201,10 @@ const StaffList: React.FC<StaffListProps> = ({
             <p className="text-gray-600 dark:text-gray-400 text-sm">Manage your team members</p>
           </div>
         </div>
+        {/* Header — hide duplicate Add Staff button on mobile (already in Staff page hero) */}
         <Button 
           onClick={onAddStaff}
-          className="bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white font-semibold px-4 md:px-6 py-2 md:py-3 rounded-xl shadow-lg shadow-purple-500/30 hover:shadow-xl hover:shadow-purple-500/40 transform hover:-translate-y-0.5 transition-all duration-300 w-full sm:w-auto"
+          className="hidden md:inline-flex bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white font-semibold px-6 py-2.5 rounded-xl shadow-md transition-all duration-200"
         >
           <UserPlus className="h-4 w-4 mr-2" />
           Add Staff
@@ -269,92 +272,81 @@ const StaffList: React.FC<StaffListProps> = ({
             {filteredStaff.map((staffMember) => (
               <Card
                 key={staffMember.id}
-                className={`overflow-hidden border-0 shadow-md hover:shadow-lg transition-all duration-200 bg-white dark:bg-gray-800 rounded-2xl ${
+                role="button"
+                tabIndex={0}
+                className={`cursor-pointer border border-slate-200 dark:border-slate-700 shadow-sm hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 transition-all duration-200 bg-white dark:bg-slate-800 rounded-2xl ${
                   selectedStaffId === staffMember.id
-                    ? 'ring-2 ring-purple-500 ring-offset-2'
+                    ? 'ring-2 ring-indigo-500 ring-offset-1'
                     : ''
                 }`}
                 onClick={() => onSelectStaff(staffMember)}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return;
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelectStaff(staffMember);
+                  }
+                }}
               >
-                {/* Card top accent bar */}
-                <div className="h-1.5 bg-gradient-to-r from-purple-500 to-indigo-600" />
-                <div className="p-4">
-                  {/* Top row: Avatar + name + Status badge */}
+                <div className="p-3.5">
                   <div className="flex items-start gap-3">
-                    <Avatar className="h-12 w-12 border-2 border-purple-200 dark:border-purple-500/50 shadow-sm flex-shrink-0">
+                    <Avatar className="h-10 w-10 border border-indigo-200 dark:border-indigo-500/40 flex-shrink-0">
                       <AvatarImage src={staffMember.photo_url || ''} alt={`${staffMember.first_name} ${staffMember.last_name}`} />
-                      <AvatarFallback className="bg-gradient-to-r from-purple-500 to-indigo-600 text-white font-semibold text-sm">
+                      <AvatarFallback className="bg-gradient-to-br from-indigo-600 to-purple-600 text-white font-bold text-xs">
                         {getInitials(staffMember.first_name, staffMember.last_name)}
                       </AvatarFallback>
                     </Avatar>
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-start justify-between gap-2">
-                        <h3 className="font-bold text-gray-900 dark:text-gray-100 text-base leading-tight">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="font-bold text-slate-900 dark:text-slate-100 text-sm truncate">
                           {staffMember.first_name} {staffMember.last_name}
                         </h3>
                         {getStatusBadge(staffMember.status)}
                       </div>
-                      {staffMember.position && (
-                        <div className="flex items-center gap-1.5 mt-1">
-                          <Briefcase className="h-3 w-3 text-purple-500 flex-shrink-0" />
-                          <span className="text-sm text-gray-500 dark:text-gray-400 truncate">
-                            {staffMember.position}
-                          </span>
+                      <div className="flex items-center justify-between gap-2 mt-0.5">
+                        <span className="text-xs text-slate-500 dark:text-slate-400 truncate flex items-center gap-1">
+                          <Briefcase className="h-3 w-3 shrink-0" />
+                          {staffMember.position || 'Team'}
+                          {staffMember.Shift ? ` • ${staffMember.Shift}` : ''}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Delete staff"
+                          className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors shrink-0"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteStaff(staffMember);
+                          }}
+                          onKeyDown={(e) => e.stopPropagation()}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      {(staffMember.phone || staffMember.email) && (
+                        <div className="flex flex-wrap gap-x-3 gap-y-1 mt-2 text-xs text-slate-500 dark:text-slate-400">
+                          {staffMember.phone && (
+                            <a
+                              href={`tel:${staffMember.phone}`}
+                              onClick={(e) => e.stopPropagation()}
+                              className="flex items-center gap-1 hover:text-indigo-600 dark:hover:text-indigo-400"
+                            >
+                              <Phone className="h-3 w-3 shrink-0" />
+                              <span>{staffMember.phone}</span>
+                            </a>
+                          )}
+                          {staffMember.email && (
+                            <a
+                              href={`mailto:${staffMember.email}`}
+                              onClick={(e) => e.stopPropagation()}
+                              className="flex items-center gap-1 truncate hover:text-indigo-600 dark:hover:text-indigo-400"
+                            >
+                              <Mail className="h-3 w-3 shrink-0" />
+                              <span className="truncate">{staffMember.email}</span>
+                            </a>
+                          )}
                         </div>
                       )}
                     </div>
-                  </div>
-
-                  {/* Contact info row */}
-                  <div className="mt-3 space-y-1.5 bg-gray-50 dark:bg-gray-900/50 rounded-xl p-3">
-                    {staffMember.email && (
-                      <a
-                        href={`mailto:${staffMember.email}`}
-                        onClick={(e) => e.stopPropagation()}
-                        className="flex items-center gap-2 text-sm text-purple-600 dark:text-purple-400 hover:underline"
-                      >
-                        <Mail className="h-3.5 w-3.5 flex-shrink-0" />
-                        <span className="truncate">{staffMember.email}</span>
-                      </a>
-                    )}
-                    {staffMember.phone && (
-                      <a
-                        href={`tel:${staffMember.phone}`}
-                        onClick={(e) => e.stopPropagation()}
-                        className="flex items-center gap-2 text-sm text-purple-600 dark:text-purple-400 hover:underline"
-                      >
-                        <Phone className="h-3.5 w-3.5 flex-shrink-0" />
-                        <span>{staffMember.phone}</span>
-                      </a>
-                    )}
-                    {!staffMember.email && !staffMember.phone && (
-                      <p className="text-xs text-gray-400 dark:text-gray-500">No contact info</p>
-                    )}
-                  </div>
-
-                  {/* Action buttons */}
-                  <div className="flex gap-2 mt-3">
-                    <Button
-                      size="sm"
-                      className="flex-1 bg-gradient-to-r from-purple-500 to-indigo-600 hover:from-purple-600 hover:to-indigo-700 text-white font-semibold rounded-xl shadow-md shadow-purple-500/20 text-xs py-2"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectStaff(staffMember);
-                      }}
-                    >
-                      View Details
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="border-2 border-red-200 dark:border-red-500/50 hover:border-red-300 dark:hover:border-red-400 hover:bg-red-50 dark:hover:bg-red-900/30 text-red-600 dark:text-red-400 px-3 rounded-xl transition-all duration-300"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleDeleteStaff(staffMember);
-                      }}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
                   </div>
                 </div>
               </Card>

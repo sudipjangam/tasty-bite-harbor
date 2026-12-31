@@ -530,6 +530,21 @@ class OfflineSyncManager {
         if (operation == 'update' && clean['id'] != null) {
           final id = clean['id'].toString();
           final updateFields = Map<String, dynamic>.from(clean)..remove('id');
+          final incomingNote = updateFields['notes']?.toString().trim() ?? '';
+          if (incomingNote.isNotEmpty) {
+            try {
+              final existingRow = await client
+                  .from('staff_time_clock')
+                  .select('notes')
+                  .eq('id', id)
+                  .maybeSingle();
+              final prevNote =
+                  existingRow?['notes']?.toString().trim() ?? '';
+              if (prevNote.isNotEmpty && !prevNote.contains(incomingNote)) {
+                updateFields['notes'] = '$prevNote | $incomingNote';
+              }
+            } catch (_) {}
+          }
           await client
               .from('staff_time_clock')
               .update(updateFields)

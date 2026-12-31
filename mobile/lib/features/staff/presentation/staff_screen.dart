@@ -1,23 +1,25 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:intl/intl.dart';
-import 'package:lucide_icons/lucide_icons.dart';
-import 'package:uuid/uuid.dart';
 import '../../../core/access/access_controller.dart';
-import '../../../core/network/supabase_config.dart';
-import '../../../core/offline/connectivity_service.dart';
 import '../../../core/offline/offline_status_banner.dart';
-import '../../../core/offline/offline_sync_manager.dart';
-import '../../../core/responsive/responsive_layout.dart';
 import '../../../core/theme/app_theme.dart';
+import '../data/staff_service.dart';
 import '../models/staff_models.dart';
+import 'widgets/staff_shared_widgets.dart';
+import 'widgets/staff_tabs_views.dart';
 
+/// Redesigned 5-tab Staff Management screen matching Web parity & approved UI preview:
+/// Team | Shifts | Leaves | PIN Login | Devices + Staff Detail + Clock In/Out + Add/Edit.
 class StaffScreen extends StatefulWidget {
   final int initialTab;
   final List<StaffMemberModel>? initialStaff;
   final List<ShiftModel>? initialShifts;
   final List<TimeClockEntryModel>? initialClockEntries;
+  final List<StaffLeaveRequestModel>? initialLeaves;
+  final List<StaffDeviceSessionModel>? initialDevices;
 
   const StaffScreen({
     super.key,
@@ -25,928 +27,768 @@ class StaffScreen extends StatefulWidget {
     this.initialStaff,
     this.initialShifts,
     this.initialClockEntries,
+    this.initialLeaves,
+    this.initialDevices,
   });
 
   @override
   State<StaffScreen> createState() => _StaffScreenState();
 }
 
-class _StaffScreenState extends State<StaffScreen>
-    with SingleTickerProviderStateMixin {
-  static const _uuid = Uuid();
-  late final TabController _tabController;
-  final TextEditingController _searchController = TextEditingController();
+class _StaffScreenState extends State<StaffScreen> {
+  final _service = StaffService();
+  final _storage = const FlutterSecureStorage();
+  static const _pinSessionKey = 'staff_pin_session';
+  static const _pinTokenKey = 'staff_pin_session_token';
+
+  late int _tabIdx;
+  bool _loading = false;
+  bool _leavesOk = true;
+  bool _devicesOk = true;
+  int _pinGeneration = 0;
+  final Set<String> _pendingLeaveIds = {};
+  Map<String, dynamic>? _activePinSession;
 
   List<StaffMemberModel> _staff = [];
   List<ShiftModel> _shifts = [];
   List<TimeClockEntryModel> _clockEntries = [];
-  String _searchQuery = '';
-  bool _loading = false;
+  List<StaffLeaveRequestModel> _leaves = [];
+  List<StaffDeviceSessionModel> _devices = [];
+  StaffMemberModel? _selectedStaff;
+
+  bool get _hasTestFixtures =>
+      widget.initialStaff != null ||
+      widget.initialShifts != null ||
+      widget.initialClockEntries != null ||
+      widget.initialLeaves != null ||
+      widget.initialDevices != null;
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(
-      length: 3,
-      vsync: this,
-      initialIndex: widget.initialTab.clamp(0, 2),
-    );
-    if (widget.initialStaff != null ||
-        widget.initialShifts != null ||
-        widget.initialClockEntries != null) {
+    _tabIdx = widget.initialTab.clamp(0, 4);
+    if (_hasTestFixtures) {
       _staff = widget.initialStaff ?? [];
       _shifts = widget.initialShifts ?? [];
       _clockEntries = widget.initialClockEntries ?? [];
+      _leaves = widget.initialLeaves ?? [];
+      _devices = widget.initialDevices ?? [];
     } else {
+      _restorePinSession();
       _loadAll();
     }
   }
 
-  @override
-  void dispose() {
-    _tabController.dispose();
-    _searchController.dispose();
-    super.dispose();
+  Future<void> _clearLocalPinSession() async {
+    try {
+      await _storage.delete(key: _pinSessionKey);
+      await _storage.delete(key: _pinTokenKey);
+    } catch (_) {}
+    if (mounted) setState(() => _activePinSession = null);
   }
 
-  Future<void> _loadAll() async {
+  Future<void> _restorePinSession() async {
+    final gen = _pinGeneration;
+    try {
+      final raw = await _storage.read(key: _pinSessionKey);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final session = Map<String, dynamic>.from(decoded);
+      final sid = session['session_id']?.toString() ?? '';
+      final stillActive = await _service.isPinSessionActive(sid);
+      if (!mounted || gen != _pinGeneration) return;
+      if (!stillActive) {
+        await _clearLocalPinSession();
+        return;
+      }
+      setState(() => _activePinSession = session);
+    } catch (_) {}
+  }
+
+  Future<void> _persistPinSession(Map<String, dynamic> data, int gen) async {
+    if (gen != _pinGeneration) {
+      final lateSid = data['session_id']?.toString() ?? '';
+      if (lateSid.isNotEmpty) {
+        try {
+          await _service.revokeDeviceSession(lateSid);
+        } catch (_) {}
+      }
+      return;
+    }
+    final sessionObj = <String, dynamic>{
+      'session_id': data['session_id'],
+      'session_token': data['session_token'],
+      'restaurant_id': data['restaurant_id'],
+      'profile_id': data['profile_id'],
+      'staff_name': data['staff_name'] ?? 'Staff Member',
+      'role': data['role'] ?? 'staff',
+      'device_label': data['device_label'],
+      'signed_in_at':
+          data['signed_in_at'] ?? DateTime.now().toUtc().toIso8601String(),
+    };
+    try {
+      await _storage.write(key: _pinSessionKey, value: jsonEncode(sessionObj));
+      final token = sessionObj['session_token']?.toString() ?? '';
+      if (token.isNotEmpty) {
+        await _storage.write(key: _pinTokenKey, value: token);
+      }
+    } catch (e) {
+      debugPrint('[StaffScreen] pin session persist note: $e');
+    }
+    if (mounted && gen == _pinGeneration) {
+      setState(() => _activePinSession = sessionObj);
+    }
+  }
+
+  Future<void> _lockActivePinSession() async {
+    _pinGeneration++;
+    final sid = _activePinSession?['session_id']?.toString() ?? '';
+    if (sid.isNotEmpty) {
+      try {
+        await _service.revokeDeviceSession(sid);
+      } catch (_) {}
+    }
+    await _clearLocalPinSession();
+    _toast('Terminal locked');
+    await _loadAll(silent: true);
+  }
+
+  Future<void> _loadAll({bool silent = false}) async {
     final rid = AccessController().restaurantId;
     if (rid == null || rid.isEmpty) return;
-    setState(() => _loading = true);
-
-    List<Map<String, dynamic>> staffRows = [];
-    List<Map<String, dynamic>> shiftRows = [];
-    List<Map<String, dynamic>> clockRows = [];
-
-    var sOk = false;
-    var shOk = false;
-    var cOk = false;
-    Object? firstErr;
-    if (ConnectivityService().isOnline.value) {
-      await Future.wait<void>([
-        () async {
-          try {
-            final sRes = await SupabaseConfig.runRead(
-              () => SupabaseConfig.client
-                  .from('staff')
-                  .select()
-                  .eq('restaurant_id', rid)
-                  .order('first_name'),
-            );
-            staffRows = List<Map<String, dynamic>>.from(sRes);
-            sOk = true;
-            unawaited(
-              OfflineSyncManager()
-                  .saveSnapshot('staff', rid, staffRows)
-                  .catchError((Object e) {
-                debugPrint('[StaffScreen] staff cache note: $e');
-              }),
-            );
-          } catch (e) {
-            firstErr ??= e;
-            debugPrint('[StaffScreen] staff load error: $e');
-          }
-        }(),
-        () async {
-          try {
-            final shRes = await SupabaseConfig.runRead(
-              () => SupabaseConfig.client
-                  .from('shifts')
-                  .select()
-                  .eq('restaurant_id', rid)
-                  .order('start_time'),
-            );
-            shiftRows = List<Map<String, dynamic>>.from(shRes);
-            shOk = true;
-            unawaited(
-              OfflineSyncManager()
-                  .saveSnapshot('shifts', rid, shiftRows)
-                  .catchError((Object e) {
-                debugPrint('[StaffScreen] shifts cache note: $e');
-              }),
-            );
-          } catch (e) {
-            firstErr ??= e;
-            debugPrint('[StaffScreen] shifts load error: $e');
-          }
-        }(),
-        () async {
-          try {
-            final clRes = await SupabaseConfig.runRead(
-              () => SupabaseConfig.client
-                  .from('staff_time_clock')
-                  .select()
-                  .eq('restaurant_id', rid)
-                  .order('clock_in', ascending: false)
-                  .limit(40),
-            );
-            clockRows = List<Map<String, dynamic>>.from(clRes);
-            cOk = true;
-            unawaited(
-              OfflineSyncManager()
-                  .saveSnapshot('staff_time_clock', rid, clockRows)
-                  .catchError((Object e) {
-                debugPrint('[StaffScreen] clock cache note: $e');
-              }),
-            );
-          } catch (e) {
-            firstErr ??= e;
-            debugPrint('[StaffScreen] clock load error: $e');
-          }
-        }(),
-      ]);
-      if (sOk || shOk || cOk) {
-        ConnectivityService().reportNetworkSuccess();
-      } else if (firstErr != null &&
-          SupabaseConfig.isTransientNetworkError(firstErr!)) {
-        debugPrint('[StaffScreen] load error: $firstErr');
-        ConnectivityService().reportNetworkFailure();
-      }
-    }
-
-    if (!sOk) {
-      staffRows = await OfflineSyncManager().loadSnapshot('staff', rid);
-    }
-    if (!shOk) {
-      shiftRows = await OfflineSyncManager().loadSnapshot('shifts', rid);
-    }
-    if (!cOk) {
-      clockRows =
-          await OfflineSyncManager().loadSnapshot('staff_time_clock', rid);
-    }
-
-    staffRows =
-        await OfflineSyncManager().mergeWithMirrors('staff', rid, staffRows);
-    shiftRows =
-        await OfflineSyncManager().mergeWithMirrors('shifts', rid, shiftRows);
-    clockRows = await OfflineSyncManager()
-        .mergeWithMirrors('staff_time_clock', rid, clockRows);
-
-    if (!mounted) return;
-    setState(() {
-      _staff = staffRows.map(StaffMemberModel.fromJson).toList();
-      _shifts = shiftRows.map(ShiftModel.fromJson).toList();
-      _clockEntries = clockRows.map(TimeClockEntryModel.fromJson).toList();
-      _loading = false;
-    });
-  }
-
-  TimeClockEntryModel? _activeEntryFor(String staffId) {
-    for (final e in _clockEntries) {
-      if (e.staffId == staffId && e.isActiveSession) return e;
-    }
-    return null;
-  }
-
-  Future<void> _toggleClock(StaffMemberModel member) async {
-    final rid = AccessController().restaurantId ?? '';
-    if (rid.isEmpty) return;
-
-    final activeEntry = _activeEntryFor(member.id);
-    final action = activeEntry != null || member.isWorking ? 'out' : 'in';
-    final nowIso = DateTime.now().toUtc().toIso8601String();
-
-    var queued = false;
-    if (ConnectivityService().isOnline.value) {
-      try {
-        await SupabaseConfig.client.functions.invoke(
-          'record-clock-entry',
-          body: {
-            'staff_id': member.id,
-            'restaurant_id': rid,
-            'action': action,
-            'notes': 'Mobile POS',
-          },
-        );
-        ConnectivityService().reportNetworkSuccess();
-        await _loadAll();
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                action == 'in'
-                    ? '${member.fullName} clocked in'
-                    : '${member.fullName} clocked out',
-              ),
-              backgroundColor: AppColors.success,
-            ),
-          );
+    if (!silent && mounted) setState(() => _loading = true);
+    try {
+      final bundle = await _service.fetchAll(restaurantId: rid);
+      if (!mounted) return;
+      setState(() {
+        _staff = bundle.staff;
+        _shifts = bundle.shifts;
+        _clockEntries = bundle.clockEntries;
+        _leavesOk = bundle.leavesOk;
+        _devicesOk = bundle.devicesOk;
+        // Preserve previous list when read failed instead of showing fake empty state.
+        if (bundle.leavesOk || _leaves.isEmpty) {
+          _leaves = bundle.leaves;
         }
-        return;
-      } catch (e) {
-        debugPrint('[StaffScreen] clock edge fallback -> direct/queue: $e');
-        ConnectivityService().reportNetworkFailure();
-        queued = true;
-      }
-    } else {
-      queued = true;
-    }
-
-    if (action == 'in') {
-      final entryPayload = <String, dynamic>{
-        'id': _uuid.v4(),
-        'staff_id': member.id,
-        'restaurant_id': rid,
-        'clock_in': nowIso,
-        'clock_in_status': 'on_time',
-        'notes': 'Mobile Offline Clock-In',
-        '_action': 'in',
-      };
-      await OfflineSyncManager()
-          .upsertLocalMirror('staff_time_clock', rid, entryPayload);
-      await OfflineSyncManager().upsertLocalMirror(
-        'staff',
-        rid,
-        member.copyWith(status: 'working').toJson(),
-      );
-      if (queued) {
-        await OfflineSyncManager().enqueueWrite(
-          type: 'staff_clock_entry',
-          operation: 'upsert',
-          payload: entryPayload,
-        );
-      }
-      if (mounted) {
-        setState(() {
-          _clockEntries.insert(0, TimeClockEntryModel.fromJson(entryPayload));
-          final idx = _staff.indexWhere((s) => s.id == member.id);
-          if (idx >= 0) _staff[idx] = member.copyWith(status: 'working');
-        });
-      }
-    } else if (activeEntry != null) {
-      final updatePayload = <String, dynamic>{
-        'id': activeEntry.id,
-        'staff_id': member.id,
-        'restaurant_id': rid,
-        'clock_out': nowIso,
-        '_action': 'out',
-      };
-      await OfflineSyncManager()
-          .upsertLocalMirror('staff_time_clock', rid, updatePayload);
-      await OfflineSyncManager().upsertLocalMirror(
-        'staff',
-        rid,
-        member.copyWith(status: 'active').toJson(),
-      );
-      if (queued) {
-        await OfflineSyncManager().enqueueWrite(
-          type: 'staff_clock_entry',
-          operation: 'update',
-          payload: updatePayload,
-        );
-      }
-      if (mounted) {
-        setState(() {
-          final eIdx = _clockEntries.indexWhere((e) => e.id == activeEntry.id);
-          if (eIdx >= 0) {
-            _clockEntries[eIdx] = TimeClockEntryModel(
-              id: activeEntry.id,
-              staffId: activeEntry.staffId,
-              restaurantId: activeEntry.restaurantId,
-              shiftId: activeEntry.shiftId,
-              clockIn: activeEntry.clockIn,
-              clockOut: DateTime.now(),
-              clockInStatus: activeEntry.clockInStatus,
-              minutesVariance: activeEntry.minutesVariance,
-              notes: activeEntry.notes,
-            );
+        if (bundle.devicesOk || _devices.isEmpty) {
+          _devices = bundle.devices;
+        }
+        if (bundle.devicesOk && _activePinSession != null) {
+          final activeId = _activePinSession!['session_id']?.toString() ?? '';
+          final stillActive =
+              bundle.devices.any((d) => d.id == activeId && d.isActive);
+          if (activeId.isNotEmpty && !stillActive) {
+            unawaited(_clearLocalPinSession());
           }
-          final idx = _staff.indexWhere((s) => s.id == member.id);
-          if (idx >= 0) _staff[idx] = member.copyWith(status: 'active');
-        });
-      }
+        }
+        if (_selectedStaff != null) {
+          _selectedStaff = _staff
+              .where((s) => s.id == _selectedStaff!.id)
+              .cast<StaffMemberModel?>()
+              .firstWhere((_) => true, orElse: () => null);
+        }
+        _loading = false;
+      });
+    } catch (e) {
+      debugPrint('[StaffScreen] load error: $e');
+      if (mounted) setState(() => _loading = false);
     }
+  }
 
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
+  void _toast(String msg, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
         SnackBar(
-          content: Text(
-            '${member.fullName} clocked $action offline (queued to sync)',
-          ),
-          backgroundColor: AppColors.warning,
+          behavior: SnackBarBehavior.floating,
+          backgroundColor:
+              isError ? AppColors.destructive : AppColors.available,
+          content: Text(msg),
         ),
       );
-    }
   }
 
-  Future<void> _openAddStaffDialog() async {
-    final rid = AccessController().restaurantId ?? '';
-    final firstCtrl = TextEditingController();
-    final lastCtrl = TextEditingController();
-    final phoneCtrl = TextEditingController();
-    final posCtrl = TextEditingController(text: 'Server');
+  Future<void> _openClockModal() async {
+    if (_staff.isEmpty) {
+      _toast('Add a staff member first', isError: true);
+      return;
+    }
+    await StaffClockModal.show(
+      context,
+      staff: _staff,
+      clockEntries: _clockEntries,
+      onConfirm: (staffId, isClockOut, openId, note) async {
+        final rid = AccessController().restaurantId ?? '';
+        StaffMemberModel? member;
+        for (final s in _staff) {
+          if (s.id == staffId) {
+            member = s;
+            break;
+          }
+        }
+        try {
+          if (isClockOut && openId != null) {
+            final res = await _service.clockOut(
+              restaurantId: rid,
+              staffId: staffId,
+              clockRowId: openId,
+              staffMember: member,
+              notes: note,
+            );
+            _toast(res.queued
+                ? 'Checked out offline (queued) ✓'
+                : 'Checked out ✓');
+          } else {
+            final res = await _service.clockIn(
+              restaurantId: rid,
+              staffId: staffId,
+              staffMember: member,
+              notes: note,
+            );
+            _toast(res.queued
+                ? 'Clocked in offline (queued) ✓'
+                : 'Clocked in ✓');
+          }
+          await _loadAll(silent: true);
+        } catch (e) {
+          _toast('Attendance failed: $e', isError: true);
+          rethrow;
+        }
+      },
+    );
+  }
 
+  Future<void> _openStaffForm({StaffMemberModel? existing}) async {
+    await StaffFormSheet.show(
+      context,
+      existing: existing,
+      shifts: _shifts,
+      onSave: (fields) async {
+        final rid = AccessController().restaurantId ?? '';
+        try {
+          final queued = await _service.upsertStaff(
+            existingId: existing?.id,
+            restaurantId: rid,
+            firstName: (fields['firstName'] ?? '').toString(),
+            lastName: (fields['lastName'] ?? '').toString(),
+            position: fields['position']?.toString(),
+            email: fields['email']?.toString(),
+            phone: fields['phone']?.toString(),
+            salary: fields['salary'] as double?,
+            salaryType: fields['salaryType']?.toString(),
+            shiftLabel: fields['shiftLabel']?.toString(),
+            emergencyName: fields['emergencyName']?.toString(),
+            emergencyPhone: fields['emergencyPhone']?.toString(),
+            availabilityNotes: fields['availabilityNotes']?.toString(),
+            status: (fields['status'] ?? 'active').toString(),
+          );
+          _toast(queued
+              ? 'Staff saved offline (queued) ✓'
+              : (existing != null ? 'Profile updated ✓' : 'Staff added ✓'));
+          await _loadAll(silent: true);
+        } catch (e) {
+          _toast('Save failed: $e', isError: true);
+          rethrow;
+        }
+      },
+    );
+  }
+
+  Future<void> _confirmDeleteStaff(StaffMemberModel member) async {
     final ok = await showDialog<bool>(
       context: context,
-      builder: (dCtx) => AlertDialog(
-        title: const Text('Add Staff Member'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: firstCtrl,
-                decoration: const InputDecoration(labelText: 'First Name *'),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: lastCtrl,
-                decoration: const InputDecoration(labelText: 'Last Name *'),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: posCtrl,
-                decoration: const InputDecoration(labelText: 'Role / Position'),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: phoneCtrl,
-                keyboardType: TextInputType.phone,
-                decoration: const InputDecoration(labelText: 'Phone'),
-              ),
-            ],
-          ),
-        ),
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Staff Member?'),
+        content: Text('Remove ${member.fullName} from roster?'),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(dCtx, false),
+            onPressed: () => Navigator.pop(ctx, false),
             child: const Text('Cancel'),
           ),
           ElevatedButton(
-            onPressed: () {
-              if (firstCtrl.text.trim().isEmpty) return;
-              Navigator.pop(dCtx, true);
-            },
-            child: const Text('Save'),
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.destructive,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Delete'),
           ),
         ],
       ),
     );
-
-    if (ok == true && rid.isNotEmpty) {
-      final payload = <String, dynamic>{
-        'id': _uuid.v4(),
-        'restaurant_id': rid,
-        'first_name': firstCtrl.text.trim(),
-        'last_name': lastCtrl.text.trim(),
-        'position': posCtrl.text.trim().isEmpty ? 'Staff' : posCtrl.text.trim(),
-        if (phoneCtrl.text.trim().isNotEmpty) 'phone': phoneCtrl.text.trim(),
-        'status': 'active',
-        'employment_type': 'full_time',
-        'created_at': DateTime.now().toUtc().toIso8601String(),
-      };
-
-      var queued = false;
-      if (ConnectivityService().isOnline.value) {
-        try {
-          await SupabaseConfig.client.from('staff').insert(payload);
-          ConnectivityService().reportNetworkSuccess();
-        } catch (e) {
-          debugPrint('[StaffScreen] insert error -> queue: $e');
-          ConnectivityService().reportNetworkFailure();
-          queued = true;
-        }
-      } else {
-        queued = true;
-      }
-
-      await OfflineSyncManager().upsertLocalMirror('staff', rid, payload);
-      if (queued) {
-        await OfflineSyncManager().enqueueWrite(
-          type: 'staff_member',
-          operation: 'upsert',
-          payload: payload,
-        );
-      }
-      if (mounted) {
-        setState(() => _staff.insert(0, StaffMemberModel.fromJson(payload)));
-      }
+    if (ok != true) return;
+    try {
+      await _service.deleteStaff(
+        staffId: member.id,
+        restaurantId: AccessController().restaurantId ?? '',
+      );
+      _toast('Staff removed');
+      await _loadAll(silent: true);
+    } catch (e) {
+      _toast('Delete failed: $e', isError: true);
     }
-
-    firstCtrl.dispose();
-    lastCtrl.dispose();
-    phoneCtrl.dispose();
-    posCtrl.dispose();
   }
 
-  Future<void> _openAddShiftDialog() async {
-    final rid = AccessController().restaurantId ?? '';
+  Future<void> _openCreateShiftDialog() async {
     final nameCtrl = TextEditingController();
     final startCtrl = TextEditingController(text: '09:00');
-    final endCtrl = TextEditingController(text: '18:00');
+    final endCtrl = TextEditingController(text: '17:00');
+    final graceCtrl = TextEditingController(text: '15');
 
     final ok = await showDialog<bool>(
       context: context,
-      builder: (dCtx) => AlertDialog(
-        title: const Text('Create Shift'),
+      builder: (ctx) => AlertDialog(
+        title: const Text('New Shift'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             TextField(
               controller: nameCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Shift Name *',
-                hintText: 'e.g. Morning Shift',
-              ),
+              decoration: const InputDecoration(labelText: 'Shift Name *'),
             ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: startCtrl,
-              decoration: const InputDecoration(labelText: 'Start Time (HH:MM)'),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: startCtrl,
+                    decoration: const InputDecoration(labelText: 'Start (HH:mm)'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    controller: endCtrl,
+                    decoration: const InputDecoration(labelText: 'End (HH:mm)'),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 8),
             TextField(
-              controller: endCtrl,
-              decoration: const InputDecoration(labelText: 'End Time (HH:MM)'),
+              controller: graceCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Grace (minutes)'),
             ),
           ],
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(dCtx, false),
+            onPressed: () => Navigator.pop(ctx, false),
             child: const Text('Cancel'),
           ),
           ElevatedButton(
-            onPressed: () {
-              if (nameCtrl.text.trim().isEmpty) return;
-              Navigator.pop(dCtx, true);
-            },
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.primary,
+              foregroundColor: Colors.white,
+            ),
             child: const Text('Create'),
           ),
         ],
       ),
     );
-
-    if (ok == true && rid.isNotEmpty) {
-      final payload = <String, dynamic>{
-        'id': _uuid.v4(),
-        'restaurant_id': rid,
-        'name': nameCtrl.text.trim(),
-        'start_time': startCtrl.text.trim(),
-        'end_time': endCtrl.text.trim(),
-        'grace_period_minutes': 15,
-        'auto_clock_out_minutes': 480,
-        'color': '#3B82F6',
-        'is_active': true,
-      };
-      var queued = false;
-      if (ConnectivityService().isOnline.value) {
-        try {
-          await SupabaseConfig.client.from('shifts').insert(payload);
-          ConnectivityService().reportNetworkSuccess();
-        } catch (e) {
-          debugPrint('[StaffScreen] add shift error -> queue: $e');
-          ConnectivityService().reportNetworkFailure();
-          queued = true;
-        }
-      } else {
-        queued = true;
-      }
-
-      await OfflineSyncManager().upsertLocalMirror('shifts', rid, payload);
-      if (queued) {
-        await OfflineSyncManager().enqueueWrite(
-          type: 'staff_shift',
-          operation: 'upsert',
-          payload: payload,
-        );
-      }
-      if (mounted) {
-        setState(() => _shifts.add(ShiftModel.fromJson(payload)));
-      }
-    }
-
+    final name = nameCtrl.text.trim();
+    final start = startCtrl.text.trim();
+    final end = endCtrl.text.trim();
+    final grace = int.tryParse(graceCtrl.text.trim()) ?? 15;
     nameCtrl.dispose();
     startCtrl.dispose();
     endCtrl.dispose();
+    graceCtrl.dispose();
+
+    if (ok == true && name.isNotEmpty) {
+      try {
+        final queued = await _service.createShift(
+          restaurantId: AccessController().restaurantId ?? '',
+          name: name,
+          startTime: start,
+          endTime: end,
+          graceMinutes: grace,
+        );
+        _toast(queued ? 'Shift saved offline (queued) ✓' : 'Shift created ✓');
+        await _loadAll(silent: true);
+      } catch (e) {
+        _toast('Failed to create shift: $e', isError: true);
+      }
+    }
   }
 
-  Color _parseColor(String hex) {
-    final cleaned = hex.replaceAll('#', '');
-    final value = int.tryParse(cleaned, radix: 16);
-    if (value == null) return AppColors.info;
-    return Color(cleaned.length == 6 ? (0xFF000000 | value) : value);
+  Future<void> _openLeaveRequestDialog() async {
+    if (_staff.isEmpty) {
+      _toast('Add a staff member first', isError: true);
+      return;
+    }
+    String staffId = _staff.first.id;
+    String leaveType = 'casual';
+    DateTime day = DateTime.now().add(const Duration(days: 1));
+    final reasonCtrl = TextEditingController();
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Text('New Leave Request'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              DropdownButtonFormField<String>(
+                initialValue: staffId,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Staff Member'),
+                items: _staff
+                    .map(
+                      (s) => DropdownMenuItem(
+                        value: s.id,
+                        child: Text(s.fullName, overflow: TextOverflow.ellipsis),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (v) {
+                  if (v != null) setDlg(() => staffId = v);
+                },
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                initialValue: leaveType,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Leave Type'),
+                items: const [
+                  DropdownMenuItem(value: 'casual', child: Text('Casual')),
+                  DropdownMenuItem(value: 'sick', child: Text('Sick')),
+                  DropdownMenuItem(value: 'personal', child: Text('Personal')),
+                ],
+                onChanged: (v) {
+                  if (v != null) setDlg(() => leaveType = v);
+                },
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton(
+                onPressed: () async {
+                  final p = await showDatePicker(
+                    context: ctx,
+                    initialDate: day,
+                    firstDate: DateTime.now(),
+                    lastDate: DateTime.now().add(const Duration(days: 180)),
+                  );
+                  if (p != null && ctx.mounted) setDlg(() => day = p);
+                },
+                child: Text('Date: ${day.day}/${day.month}/${day.year}'),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: reasonCtrl,
+                decoration: const InputDecoration(labelText: 'Reason'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Submit'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final reason = reasonCtrl.text.trim();
+    reasonCtrl.dispose();
+
+    if (ok == true) {
+      try {
+        await _service.createLeaveRequest(
+          restaurantId: AccessController().restaurantId ?? '',
+          staffId: staffId,
+          leaveType: leaveType,
+          startDate: day,
+          endDate: day,
+          reason: reason,
+        );
+        _toast('Leave request created ✓');
+        await _loadAll(silent: true);
+      } catch (e) {
+        _toast('Could not submit leave: $e', isError: true);
+      }
+    }
+  }
+
+  Future<void> _decideLeave(String leaveId, bool approve) async {
+    if (!AccessController().isOwnerOrAdmin ||
+        _pendingLeaveIds.contains(leaveId)) {
+      return;
+    }
+    setState(() => _pendingLeaveIds.add(leaveId));
+    try {
+      await _service.decideLeave(
+        leaveId: leaveId,
+        approve: approve,
+        managerUserId: AccessController().userId,
+      );
+      _toast(approve ? 'Leave approved ✓' : 'Leave denied');
+      await _loadAll(silent: true);
+    } catch (e) {
+      _toast('Leave update failed: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _pendingLeaveIds.remove(leaveId));
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final workingCount = _staff.where((s) => s.isWorking).length;
-    final filteredStaff = _staff.where((s) {
-      if (_searchQuery.trim().isEmpty) return true;
-      final q = _searchQuery.trim().toLowerCase();
-      return s.fullName.toLowerCase().contains(q) ||
-          (s.position ?? '').toLowerCase().contains(q) ||
-          (s.phone ?? '').toLowerCase().contains(q);
-    }).toList();
+    final access = AccessController();
+    final outletLabel = (access.restaurantName?.trim().isNotEmpty == true)
+        ? access.restaurantName!.trim()
+        : 'My Restaurant';
+    final activeCount = _staff.where((s) => s.isActiveOrWorking).length;
+    final onLeaveCount = _staff.where((s) => s.isOnLeave).length;
+    final inactiveCount = _staff.where((s) => s.isInactive).length;
 
     return Scaffold(
       backgroundColor: context.bgColor,
-      appBar: AppBar(
-        title: Text(
-          'Staff & Shifts',
-          style: GoogleFonts.poppins(
-            fontSize: 18,
-            fontWeight: FontWeight.w700,
-            color: context.textColor,
-          ),
-        ),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh',
-            onPressed: _loadAll,
-            icon: const Icon(LucideIcons.refreshCw, size: 19),
-          ),
-          PopupMenuButton<String>(
-            icon: const Icon(LucideIcons.plus, size: 20),
-            onSelected: (v) {
-              if (v == 'staff') _openAddStaffDialog();
-              if (v == 'shift') _openAddShiftDialog();
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'staff', child: Text('Add Staff Member')),
-              PopupMenuItem(value: 'shift', child: Text('Add Shift')),
-            ],
-          ),
-        ],
-        bottom: TabBar(
-          controller: _tabController,
-          labelColor: AppColors.primary,
-          unselectedLabelColor: context.mutedTextColor,
-          indicatorColor: AppColors.primary,
-          tabs: [
-            Tab(text: 'Team (${_staff.length})'),
-            Tab(text: 'Clock ($workingCount on)'),
-            Tab(text: 'Shifts (${_shifts.length})'),
+      body: SafeArea(
+        child: Column(
+          children: [
+            const OfflineStatusBanner(),
+            Expanded(
+              child: RefreshIndicator(
+                onRefresh: () async {
+                  if (_hasTestFixtures) return;
+                  await _loadAll();
+                },
+                child: SingleChildScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (_loading && _staff.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: LinearProgressIndicator(
+                            minHeight: 2.5,
+                            color: AppColors.primary,
+                            backgroundColor: context.surfaceMutedColor,
+                          ),
+                        ),
+                      if (_selectedStaff != null)
+                        StaffDetailView(
+                          staff: _selectedStaff!,
+                          clockEntries: _clockEntries,
+                          leaves: _leaves,
+                          onBack: () => setState(() => _selectedStaff = null),
+                          onEdit: () => _openStaffForm(existing: _selectedStaff),
+                          onToggleStatus: (nextStatus) async {
+                            try {
+                              await _service.updateStaffStatus(
+                                staffId: _selectedStaff!.id,
+                                restaurantId: access.restaurantId ?? '',
+                                status: nextStatus,
+                              );
+                              _toast('Status updated ✓');
+                              await _loadAll(silent: true);
+                            } catch (e) {
+                              _toast('Status update failed: $e', isError: true);
+                            }
+                          },
+                        )
+                      else ...[
+                        StaffHeroHeader(
+                          outletLabel: outletLabel,
+                          total: _staff.length,
+                          activeCount: activeCount,
+                          onLeaveCount: onLeaveCount,
+                          inactiveCount: inactiveCount,
+                          onClockTap: _openClockModal,
+                          onAddTap: () => _openStaffForm(),
+                        ),
+                        const SizedBox(height: 12),
+                        Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: BoxDecoration(
+                            color: context.surfaceMutedColor,
+                            borderRadius: BorderRadius.circular(13),
+                            border: Border.all(color: context.borderColor),
+                          ),
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                _tabPill(0, 'Team'),
+                                _tabPill(1, 'Shifts'),
+                                _tabPill(2, 'Leaves'),
+                                _tabPill(3, 'PIN'),
+                                _tabPill(4, 'Devices'),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        switch (_tabIdx) {
+                          0 => StaffTeamTabView(
+                              staff: _staff,
+                              onSelectStaff: (m) =>
+                                  setState(() => _selectedStaff = m),
+                              onDeleteStaff: _confirmDeleteStaff,
+                            ),
+                          1 => StaffShiftsTabView(
+                              shifts: _shifts,
+                              onAddShift: _openCreateShiftDialog,
+                              onDeleteShift: (sh) async {
+                                try {
+                                  await _service.deleteShift(
+                                    shiftId: sh.id,
+                                    restaurantId: access.restaurantId ?? '',
+                                  );
+                                  _toast('Shift deleted');
+                                  await _loadAll(silent: true);
+                                } catch (e) {
+                                  _toast('Delete failed: $e', isError: true);
+                                }
+                              },
+                            ),
+                          2 => StaffLeavesTabView(
+                              leaves: _leaves,
+                              leavesAvailable: _leavesOk,
+                              onRetry: () => _loadAll(),
+                              canApprove: access.isOwnerOrAdmin,
+                              pendingIds: _pendingLeaveIds,
+                              onRequestLeave: _openLeaveRequestDialog,
+                              onDecideLeave: _decideLeave,
+                            ),
+                          3 => StaffPinLoginTabView(
+                              activeSession: _activePinSession,
+                              onLockSession: _lockActivePinSession,
+                              onSubmitPin: (role, pin, label) async {
+                                final rid = access.restaurantId ?? '';
+                                final gen = ++_pinGeneration;
+                                try {
+                                  final res = await _service.verifyPinSession(
+                                    restaurantId: rid,
+                                    pin: pin,
+                                    role: role,
+                                    deviceLabel: label,
+                                  );
+                                  if (res['valid'] == true) {
+                                    if (gen != _pinGeneration) {
+                                      final lateSid =
+                                          res['session_id']?.toString() ?? '';
+                                      if (lateSid.isNotEmpty) {
+                                        try {
+                                          await _service
+                                              .revokeDeviceSession(lateSid);
+                                        } catch (_) {}
+                                      }
+                                      return false;
+                                    }
+                                    await _persistPinSession(res, gen);
+                                    _toast(
+                                      'Signed in as ${res['staff_name'] ?? 'Staff'} ✓',
+                                    );
+                                    await _loadAll(silent: true);
+                                    return true;
+                                  }
+                                  _toast(
+                                    res['error']?.toString() ?? 'Invalid PIN',
+                                    isError: true,
+                                  );
+                                  return false;
+                                } catch (e) {
+                                  _toast(
+                                    'PIN verification failed: $e',
+                                    isError: true,
+                                  );
+                                  rethrow;
+                                }
+                              },
+                            ),
+                          _ => StaffDevicesTabView(
+                              devices: _devices,
+                              devicesAvailable: _devicesOk,
+                              onRetry: () => _loadAll(),
+                              canManage:
+                                  access.isOwnerOrAdmin || access.isManager,
+                              onRevoke: (id) async {
+                                try {
+                                  await _service.revokeDeviceSession(id);
+                                  if (_activePinSession?['session_id']
+                                          ?.toString() ==
+                                      id) {
+                                    _pinGeneration++;
+                                    await _clearLocalPinSession();
+                                  }
+                                  _toast('Device signed out');
+                                  await _loadAll(silent: true);
+                                } catch (e) {
+                                  _toast('Revoke failed: $e', isError: true);
+                                }
+                              },
+                              onRevokeAll: () async {
+                                try {
+                                  await _service.revokeAllDeviceSessions(
+                                    access.restaurantId ?? '',
+                                  );
+                                  _pinGeneration++;
+                                  await _clearLocalPinSession();
+                                  _toast('All devices signed out');
+                                  await _loadAll(silent: true);
+                                } catch (e) {
+                                  _toast('Sign out all failed: $e',
+                                      isError: true);
+                                }
+                              },
+                            ),
+                        },
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
           ],
         ),
       ),
-      body: Column(
-        children: [
-          const OfflineStatusBanner(),
-          Expanded(
-            child: _loading
-                ? const Center(child: CircularProgressIndicator())
-                : TabBarView(
-                    controller: _tabController,
-                    children: [
-                      _buildTeamTab(context, filteredStaff),
-                      _buildTimeClockTab(context),
-                      _buildShiftsTab(context),
-                    ],
+    );
+  }
+
+  Widget _tabPill(int idx, String label) {
+    final active = _tabIdx == idx;
+    return InkWell(
+      onTap: () => setState(() => _tabIdx = idx),
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        decoration: BoxDecoration(
+          color: active ? context.cardColor : Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
+          boxShadow: active && !context.isDark
+              ? [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.06),
+                    blurRadius: 4,
                   ),
+                ]
+              : const [],
+        ),
+        child: Text(
+          label,
+          style: GoogleFonts.inter(
+            fontSize: 12.5,
+            fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+            color: active ? AppColors.primary : context.mutedTextColor,
           ),
-        ],
+        ),
       ),
-    );
-  }
-
-  Widget _buildTeamTab(BuildContext context, List<StaffMemberModel> members) {
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-          child: TextField(
-            controller: _searchController,
-            onChanged: (v) => setState(() => _searchQuery = v),
-            decoration: const InputDecoration(
-              hintText: 'Search staff by name, role, phone...',
-              prefixIcon: Icon(LucideIcons.search, size: 17),
-              isDense: true,
-            ),
-          ),
-        ),
-        Expanded(
-          child: members.isEmpty
-              ? Center(
-                  child: Text(
-                    'No staff members found.',
-                    style: GoogleFonts.inter(
-                      fontSize: 13,
-                      color: context.mutedTextColor,
-                    ),
-                  ),
-                )
-              : ResponsiveMasonryList<StaffMemberModel>(
-                  items: members,
-                  minTileWidth: 320,
-                  columnSpacing: 10,
-                  maxColumns: 3,
-                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
-                  itemBuilder: (ctx, member) {
-                    final working =
-                        member.isWorking || _activeEntryFor(member.id) != null;
-                    return Container(
-                      margin: const EdgeInsets.only(bottom: 10),
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: ctx.cardColor,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: ctx.borderColor),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              CircleAvatar(
-                                backgroundColor: (working
-                                        ? AppColors.success
-                                        : AppColors.primary)
-                                    .withValues(alpha: 0.14),
-                                child: Text(
-                                  member.initials,
-                                  style: GoogleFonts.poppins(
-                                    fontWeight: FontWeight.w700,
-                                    color: working
-                                        ? AppColors.success
-                                        : AppColors.primary,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      member.fullName,
-                                      style: GoogleFonts.poppins(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w600,
-                                        color: ctx.textColor,
-                                      ),
-                                    ),
-                                    Text(
-                                      member.position ?? 'Team Member',
-                                      style: GoogleFonts.inter(
-                                        fontSize: 12,
-                                        color: ctx.mutedTextColor,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: (working
-                                          ? AppColors.success
-                                          : AppColors.info)
-                                      .withValues(alpha: 0.12),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Text(
-                                  working
-                                      ? 'Working'
-                                      : member.status.toUpperCase(),
-                                  style: GoogleFonts.inter(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w700,
-                                    color: working
-                                        ? AppColors.success
-                                        : AppColors.info,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  member.phone ??
-                                      member.email ??
-                                      'No contact',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 12,
-                                    color: ctx.mutedTextColor,
-                                  ),
-                                ),
-                              ),
-                              OutlinedButton.icon(
-                                onPressed: () => _toggleClock(member),
-                                icon: Icon(
-                                  working
-                                      ? LucideIcons.logOut
-                                      : LucideIcons.logIn,
-                                  size: 14,
-                                ),
-                                label: Text(
-                                    working ? 'Clock Out' : 'Clock In'),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildTimeClockTab(BuildContext context) {
-    final staffById = {for (final s in _staff) s.id: s};
-    return ListView(
-      padding: const EdgeInsets.all(12),
-      children: [
-        Text(
-          'Quick Attendance',
-          style: GoogleFonts.poppins(
-            fontSize: 14,
-            fontWeight: FontWeight.w700,
-            color: context.textColor,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: _staff.map((m) {
-            final working = m.isWorking || _activeEntryFor(m.id) != null;
-            return ActionChip(
-              avatar: Icon(
-                working ? LucideIcons.checkCircle2 : LucideIcons.clock,
-                size: 16,
-                color: working ? AppColors.success : context.mutedTextColor,
-              ),
-              label: Text('${m.firstName} • ${working ? 'Out' : 'In'}'),
-              onPressed: () => _toggleClock(m),
-            );
-          }).toList(),
-        ),
-        const SizedBox(height: 16),
-        Text(
-          'Recent Clock Activity',
-          style: GoogleFonts.poppins(
-            fontSize: 14,
-            fontWeight: FontWeight.w700,
-            color: context.textColor,
-          ),
-        ),
-        const SizedBox(height: 8),
-        if (_clockEntries.isEmpty)
-          Text(
-            'No clock entries found.',
-            style: GoogleFonts.inter(
-              fontSize: 13,
-              color: context.mutedTextColor,
-            ),
-          )
-        else
-          ..._clockEntries.map((entry) {
-            final member = staffById[entry.staffId];
-            final name = member?.fullName ?? 'Staff #${entry.staffId.substring(0, 4)}';
-            final active = entry.isActiveSession;
-            return Container(
-              margin: const EdgeInsets.only(bottom: 8),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: context.cardColor,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: context.borderColor),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    active ? LucideIcons.timer : LucideIcons.checkCircle,
-                    color: active ? AppColors.success : AppColors.info,
-                    size: 18,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          name,
-                          style: GoogleFonts.inter(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: context.textColor,
-                          ),
-                        ),
-                        Text(
-                          'In: ${DateFormat('dd MMM, hh:mm a').format(entry.clockIn.toLocal())}'
-                          '${entry.clockOut != null ? ' • Out: ${DateFormat('hh:mm a').format(entry.clockOut!.toLocal())}' : ' • Active now'}',
-                          style: GoogleFonts.inter(
-                            fontSize: 11,
-                            color: context.mutedTextColor,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (entry.clockInStatus != null)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.primary.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        entry.clockInStatus!.replaceAll('_', ' ').toUpperCase(),
-                        style: GoogleFonts.inter(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.primary,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            );
-          }),
-      ],
-    );
-  }
-
-  Widget _buildShiftsTab(BuildContext context) {
-    if (_shifts.isEmpty) {
-      return Center(
-        child: ElevatedButton.icon(
-          onPressed: _openAddShiftDialog,
-          icon: const Icon(LucideIcons.plus, size: 16),
-          label: const Text('Create First Shift'),
-        ),
-      );
-    }
-
-    return ListView.separated(
-      padding: const EdgeInsets.all(12),
-      itemCount: _shifts.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 10),
-      itemBuilder: (_, idx) {
-        final shift = _shifts[idx];
-        final accent = _parseColor(shift.colorHex);
-        return Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: context.cardColor,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: context.borderColor),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 6,
-                height: 46,
-                decoration: BoxDecoration(
-                  color: accent,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      shift.name,
-                      style: GoogleFonts.poppins(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                        color: context.textColor,
-                      ),
-                    ),
-                    Text(
-                      '${shift.startTime} – ${shift.endTime} • Grace ${shift.gracePeriodMinutes}m',
-                      style: GoogleFonts.inter(
-                        fontSize: 12,
-                        color: context.mutedTextColor,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: (shift.isActive ? AppColors.success : AppColors.warning)
-                      .withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  shift.isActive ? 'ACTIVE' : 'PAUSED',
-                  style: GoogleFonts.inter(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                    color: shift.isActive ? AppColors.success : AppColors.warning,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
     );
   }
 }

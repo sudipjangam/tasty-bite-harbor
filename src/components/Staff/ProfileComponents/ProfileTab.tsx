@@ -142,13 +142,13 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ staff, formatDate }) => 
                   </div>
                 </div>
               </div>
-              {staff.salary && (
-                <div className="flex items-center gap-3 p-3 bg-white/60 rounded-xl border border-white/30">
-                  <DollarSign className="h-5 w-5 text-indigo-600" />
+              {Boolean(staff.salary && staff.salary > 0) && (
+                <div className="flex items-center gap-3 p-3 bg-white/60 dark:bg-slate-800/70 rounded-xl border border-slate-200 dark:border-slate-700">
+                  <DollarSign className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
                   <div>
-                    <Label className="text-xs text-gray-500 font-medium">Salary</Label>
-                    <div className="text-sm font-semibold text-gray-800">
-                      {currencySymbol}{staff.salary.toLocaleString()} ({staff.salary_type || 'monthly'})
+                    <Label className="text-xs text-slate-500 dark:text-slate-400 font-medium">Salary</Label>
+                    <div className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                      {currencySymbol}{staff.salary!.toLocaleString()} ({staff.salary_type || 'monthly'})
                     </div>
                   </div>
                 </div>

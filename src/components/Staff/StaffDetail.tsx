@@ -280,43 +280,43 @@ const StaffDetail: React.FC<StaffDetailProps> = ({
         />
       </div>
 
-      <div className="bg-white/60 backdrop-blur-sm border border-white/30 rounded-2xl shadow-lg overflow-hidden">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-sm overflow-hidden">
         <Tabs value={activeTab} onValueChange={setActiveTab}>
-          <div className="bg-gradient-to-r from-purple-50 to-indigo-50 p-2">
-            <TabsList className="w-full bg-transparent rounded-xl p-1">
+          <div className="bg-slate-50 dark:bg-slate-800/70 p-2 overflow-x-auto">
+            <TabsList className="inline-flex w-max min-w-full bg-transparent rounded-xl p-0.5 gap-1">
               <TabsTrigger 
                 value="profile" 
-                className="flex-1 data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-500 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-lg px-4 py-3 rounded-xl font-semibold transition-all duration-300 flex items-center gap-2"
+                className="whitespace-nowrap data-[state=active]:bg-indigo-600 data-[state=active]:text-white px-3.5 py-2 rounded-xl text-sm font-semibold flex items-center gap-1.5"
               >
                 <UserCheck className="h-4 w-4" /> Profile
               </TabsTrigger>
               <TabsTrigger 
                 value="schedule" 
-                className="flex-1 data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-500 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-lg px-4 py-3 rounded-xl font-semibold transition-all duration-300 flex items-center gap-2"
+                className="whitespace-nowrap data-[state=active]:bg-indigo-600 data-[state=active]:text-white px-3.5 py-2 rounded-xl text-sm font-semibold flex items-center gap-1.5"
               >
                 <Calendar className="h-4 w-4" /> Schedule
               </TabsTrigger>
               <TabsTrigger 
                 value="leave" 
-                className="flex-1 data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-500 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-lg px-4 py-3 rounded-xl font-semibold transition-all duration-300 flex items-center gap-2"
+                className="whitespace-nowrap data-[state=active]:bg-indigo-600 data-[state=active]:text-white px-3.5 py-2 rounded-xl text-sm font-semibold flex items-center gap-1.5"
               >
                 <FileText className="h-4 w-4" /> Leave
               </TabsTrigger>
               <TabsTrigger 
                 value="timeclock" 
-                className="flex-1 data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-500 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-lg px-4 py-3 rounded-xl font-semibold transition-all duration-300 flex items-center gap-2"
+                className="whitespace-nowrap data-[state=active]:bg-indigo-600 data-[state=active]:text-white px-3.5 py-2 rounded-xl text-sm font-semibold flex items-center gap-1.5"
               >
                 <Clock className="h-4 w-4" /> Time Clock
               </TabsTrigger>
               <TabsTrigger 
                 value="permissions" 
-                className="flex-1 data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-500 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-lg px-4 py-3 rounded-xl font-semibold transition-all duration-300 flex items-center gap-2"
+                className="whitespace-nowrap data-[state=active]:bg-indigo-600 data-[state=active]:text-white px-3.5 py-2 rounded-xl text-sm font-semibold flex items-center gap-1.5"
               >
                 <Settings className="h-4 w-4" /> Permissions
               </TabsTrigger>
               <TabsTrigger 
                 value="documents" 
-                className="flex-1 data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-500 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-lg px-4 py-3 rounded-xl font-semibold transition-all duration-300 flex items-center gap-2"
+                className="whitespace-nowrap data-[state=active]:bg-indigo-600 data-[state=active]:text-white px-3.5 py-2 rounded-xl text-sm font-semibold flex items-center gap-1.5"
               >
                 <Upload className="h-4 w-4" /> Documents
               </TabsTrigger>

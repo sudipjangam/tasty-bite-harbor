@@ -609,7 +609,7 @@ class DashboardService {
     final updated = await SupabaseConfig.client
         .from('staff_leave_requests')
         .update({
-          'status': approve ? 'approved' : 'rejected',
+          'status': approve ? 'approved' : 'denied',
           if (managerUserId != null && managerUserId.isNotEmpty)
             'approved_by': managerUserId,
           'updated_at': DateTime.now().toUtc().toIso8601String(),

@@ -143,14 +143,17 @@ const Staff = () => {
     });
   };
 
-  // Stats calculations
+  // Stats calculations (treat both 'active' and 'working' as active)
   const totalStaff = staffMembers.length;
-  const activeStaff = staffMembers.filter((s) => s.status === "active").length;
+  const activeStaff = staffMembers.filter((s) => {
+    const st = (s.status || "active").toLowerCase().trim();
+    return st === "active" || st === "working";
+  }).length;
   const onLeaveStaff = staffMembers.filter(
-    (s) => s.status === "on_leave"
+    (s) => (s.status || "").toLowerCase().trim() === "on_leave"
   ).length;
   const inactiveStaff = staffMembers.filter(
-    (s) => s.status === "inactive"
+    (s) => (s.status || "").toLowerCase().trim() === "inactive"
   ).length;
 
   return (
@@ -196,56 +199,44 @@ const Staff = () => {
           </div>
         </div>
 
-        {/* Stats Cards */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 md:gap-4 mt-4 md:mt-8">
-          <div className="bg-gradient-to-br from-purple-500 to-indigo-600 rounded-2xl p-4 text-white shadow-lg shadow-purple-500/30">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-purple-100 text-sm font-medium">
-                  Total Staff
-                </p>
-                <p className="text-3xl font-bold mt-1">{totalStaff}</p>
-              </div>
-              <div className="p-3 bg-white/20 rounded-xl backdrop-blur-sm">
-                <Users className="h-6 w-6" />
-              </div>
+        {/* High-contrast 2x2 / 4-col Stats Cards */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 md:gap-4 mt-4 md:mt-6">
+          <div className="rounded-2xl p-3.5 md:p-4 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-slate-500 dark:text-slate-400 text-xs md:text-sm font-medium">
+                Total Staff
+              </p>
+              <span className="h-2.5 w-2.5 rounded-full bg-indigo-600 shrink-0" />
             </div>
+            <p className="text-2xl md:text-3xl font-bold mt-1 text-slate-900 dark:text-white">{totalStaff}</p>
+            <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">Full roster</p>
           </div>
 
-          <div className="bg-gradient-to-br from-emerald-500 to-green-600 rounded-2xl p-4 text-white shadow-lg shadow-emerald-500/30">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-emerald-100 text-sm font-medium">Active</p>
-                <p className="text-3xl font-bold mt-1">{activeStaff}</p>
-              </div>
-              <div className="p-3 bg-white/20 rounded-xl backdrop-blur-sm">
-                <UserCheck className="h-6 w-6" />
-              </div>
+          <div className="rounded-2xl p-3.5 md:p-4 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-slate-500 dark:text-slate-400 text-xs md:text-sm font-medium">Active / In</p>
+              <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 shrink-0" />
             </div>
+            <p className="text-2xl md:text-3xl font-bold mt-1 text-emerald-600 dark:text-emerald-400">{activeStaff}</p>
+            <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">Active &amp; working</p>
           </div>
 
-          <div className="bg-gradient-to-br from-amber-500 to-orange-600 rounded-2xl p-4 text-white shadow-lg shadow-amber-500/30">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-amber-100 text-sm font-medium">On Leave</p>
-                <p className="text-3xl font-bold mt-1">{onLeaveStaff}</p>
-              </div>
-              <div className="p-3 bg-white/20 rounded-xl backdrop-blur-sm">
-                <Calendar className="h-6 w-6" />
-              </div>
+          <div className="rounded-2xl p-3.5 md:p-4 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-slate-500 dark:text-slate-400 text-xs md:text-sm font-medium">On Leave</p>
+              <span className="h-2.5 w-2.5 rounded-full bg-amber-500 shrink-0" />
             </div>
+            <p className="text-2xl md:text-3xl font-bold mt-1 text-amber-600 dark:text-amber-400">{onLeaveStaff}</p>
+            <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">Staff marked on leave</p>
           </div>
 
-          <div className="bg-gradient-to-br from-slate-500 to-gray-600 rounded-2xl p-4 text-white shadow-lg shadow-slate-500/30">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-slate-100 text-sm font-medium">Inactive</p>
-                <p className="text-3xl font-bold mt-1">{inactiveStaff}</p>
-              </div>
-              <div className="p-3 bg-white/20 rounded-xl backdrop-blur-sm">
-                <UserX className="h-6 w-6" />
-              </div>
+          <div className="rounded-2xl p-3.5 md:p-4 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-slate-500 dark:text-slate-400 text-xs md:text-sm font-medium">Inactive</p>
+              <span className="h-2.5 w-2.5 rounded-full bg-slate-400 shrink-0" />
             </div>
+            <p className="text-2xl md:text-3xl font-bold mt-1 text-slate-700 dark:text-slate-300">{inactiveStaff}</p>
+            <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">Off roster</p>
           </div>
         </div>
       </div>

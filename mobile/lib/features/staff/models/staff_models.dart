@@ -11,6 +11,13 @@ class StaffMemberModel {
   final double? salary;
   final String? salaryType;
   final String? shiftLabel;
+  final String? photoUrl;
+  final String? emergencyContactName;
+  final String? emergencyContactPhone;
+  final String? startDate;
+  final String? availabilityNotes;
+  final List<Map<String, dynamic>> documents;
+  final List<String> roleIds;
   final DateTime? createdAt;
 
   const StaffMemberModel({
@@ -26,6 +33,13 @@ class StaffMemberModel {
     this.salary,
     this.salaryType,
     this.shiftLabel,
+    this.photoUrl,
+    this.emergencyContactName,
+    this.emergencyContactPhone,
+    this.startDate,
+    this.availabilityNotes,
+    this.documents = const [],
+    this.roleIds = const [],
     this.createdAt,
   });
 
@@ -38,9 +52,28 @@ class StaffMemberModel {
     return combined.isEmpty ? 'S' : combined;
   }
 
-  bool get isWorking => status.toLowerCase() == 'working';
+  String get normalizedStatus => status.trim().toLowerCase();
+  bool get isWorking => normalizedStatus == 'working';
+  bool get isActiveOrWorking =>
+      normalizedStatus.isEmpty ||
+      normalizedStatus == 'active' ||
+      normalizedStatus == 'working';
+  bool get isOnLeave => normalizedStatus == 'on_leave';
+  bool get isInactive => normalizedStatus == 'inactive';
 
   factory StaffMemberModel.fromJson(Map<String, dynamic> json) {
+    final rawDocs = json['documents'];
+    final docs = rawDocs is List
+        ? rawDocs
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList()
+        : const <Map<String, dynamic>>[];
+    final rawRoles = json['role_ids'];
+    final roles = rawRoles is List
+        ? rawRoles.map((e) => e.toString()).where((s) => s.isNotEmpty).toList()
+        : const <String>[];
+
     return StaffMemberModel(
       id: json['id']?.toString() ?? '',
       restaurantId: json['restaurant_id']?.toString() ?? '',
@@ -50,10 +83,18 @@ class StaffMemberModel {
       phone: json['phone']?.toString(),
       position: json['position']?.toString(),
       employmentType: json['employment_type']?.toString(),
-      status: json['status']?.toString() ?? 'active',
-      salary: (json['salary'] as num?)?.toDouble(),
+      status: (json['status']?.toString() ?? 'active').trim(),
+      salary: (json['salary'] as num?)?.toDouble() ??
+          double.tryParse(json['salary']?.toString() ?? ''),
       salaryType: json['salary_type']?.toString(),
       shiftLabel: json['Shift']?.toString(),
+      photoUrl: json['photo_url']?.toString(),
+      emergencyContactName: json['emergency_contact_name']?.toString(),
+      emergencyContactPhone: json['emergency_contact_phone']?.toString(),
+      startDate: json['start_date']?.toString(),
+      availabilityNotes: json['availability_notes']?.toString(),
+      documents: docs,
+      roleIds: roles,
       createdAt: json['created_at'] != null
           ? DateTime.tryParse(json['created_at'].toString())
           : null,
@@ -73,6 +114,15 @@ class StaffMemberModel {
         if (salary != null) 'salary': salary,
         if (salaryType != null) 'salary_type': salaryType,
         if (shiftLabel != null) 'Shift': shiftLabel,
+        if (photoUrl != null) 'photo_url': photoUrl,
+        if (emergencyContactName != null)
+          'emergency_contact_name': emergencyContactName,
+        if (emergencyContactPhone != null)
+          'emergency_contact_phone': emergencyContactPhone,
+        if (startDate != null) 'start_date': startDate,
+        if (availabilityNotes != null) 'availability_notes': availabilityNotes,
+        if (documents.isNotEmpty) 'documents': documents,
+        if (roleIds.isNotEmpty) 'role_ids': roleIds,
       };
 
   StaffMemberModel copyWith({String? status}) {
@@ -89,6 +139,13 @@ class StaffMemberModel {
       salary: salary,
       salaryType: salaryType,
       shiftLabel: shiftLabel,
+      photoUrl: photoUrl,
+      emergencyContactName: emergencyContactName,
+      emergencyContactPhone: emergencyContactPhone,
+      startDate: startDate,
+      availabilityNotes: availabilityNotes,
+      documents: documents,
+      roleIds: roleIds,
       createdAt: createdAt,
     );
   }
@@ -200,4 +257,106 @@ class TimeClockEntryModel {
         if (minutesVariance != null) 'minutes_variance': minutesVariance,
         if (notes != null) 'notes': notes,
       };
+}
+
+class StaffLeaveRequestModel {
+  final String id;
+  final String restaurantId;
+  final String staffId;
+  final String leaveType;
+  final String startDate;
+  final String endDate;
+  final String? reason;
+  final String status; // pending | approved | denied
+  final String? approvedBy;
+  final String? staffName;
+  final String? staffRole;
+
+  const StaffLeaveRequestModel({
+    required this.id,
+    required this.restaurantId,
+    required this.staffId,
+    required this.leaveType,
+    required this.startDate,
+    required this.endDate,
+    this.reason,
+    this.status = 'pending',
+    this.approvedBy,
+    this.staffName,
+    this.staffRole,
+  });
+
+  bool get isPending => status.toLowerCase() == 'pending';
+  bool get isApproved => status.toLowerCase() == 'approved';
+  bool get isDenied => status.toLowerCase() == 'denied';
+
+  factory StaffLeaveRequestModel.fromJson(
+    Map<String, dynamic> json, {
+    String? staffName,
+    String? staffRole,
+  }) {
+    return StaffLeaveRequestModel(
+      id: json['id']?.toString() ?? '',
+      restaurantId: json['restaurant_id']?.toString() ?? '',
+      staffId: json['staff_id']?.toString() ?? '',
+      leaveType: json['leave_type']?.toString() ?? 'casual',
+      startDate: json['start_date']?.toString() ?? '',
+      endDate: json['end_date']?.toString() ?? '',
+      reason: json['reason']?.toString(),
+      status: (json['status']?.toString() ?? 'pending').toLowerCase(),
+      approvedBy: json['approved_by']?.toString(),
+      staffName: staffName ?? json['staff_name']?.toString(),
+      staffRole: staffRole ?? json['staff_role']?.toString(),
+    );
+  }
+}
+
+class StaffDeviceSessionModel {
+  final String id;
+  final String restaurantId;
+  final String profileId;
+  final String role;
+  final String deviceLabel;
+  final String staffName;
+  final DateTime? signedInAt;
+  final DateTime? lastSeenAt;
+  final DateTime? revokedAt;
+
+  const StaffDeviceSessionModel({
+    required this.id,
+    required this.restaurantId,
+    required this.profileId,
+    required this.role,
+    required this.deviceLabel,
+    required this.staffName,
+    this.signedInAt,
+    this.lastSeenAt,
+    this.revokedAt,
+  });
+
+  bool get isActive => revokedAt == null;
+
+  factory StaffDeviceSessionModel.fromJson(
+    Map<String, dynamic> json, {
+    String? staffName,
+  }) {
+    return StaffDeviceSessionModel(
+      id: json['id']?.toString() ?? '',
+      restaurantId: json['restaurant_id']?.toString() ?? '',
+      profileId: json['profile_id']?.toString() ?? '',
+      role: (json['role']?.toString() ?? 'staff').trim(),
+      deviceLabel: (json['device_label']?.toString() ?? 'Device').trim(),
+      staffName: (staffName ?? json['staff_name']?.toString() ?? 'Staff Member')
+          .trim(),
+      signedInAt: json['signed_in_at'] != null
+          ? DateTime.tryParse(json['signed_in_at'].toString())?.toLocal()
+          : null,
+      lastSeenAt: json['last_seen_at'] != null
+          ? DateTime.tryParse(json['last_seen_at'].toString())?.toLocal()
+          : null,
+      revokedAt: json['revoked_at'] != null
+          ? DateTime.tryParse(json['revoked_at'].toString())?.toLocal()
+          : null,
+    );
+  }
 }
