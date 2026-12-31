@@ -225,17 +225,17 @@ const LocationSettingsTab = () => {
             Set your business type and manage your location for customers
           </CardDescription>
         </CardHeader>
-        <CardContent className="p-8 space-y-6">
+        <CardContent className="p-4 sm:p-6 md:p-8 space-y-5 sm:space-y-6">
           {/* Type Toggle */}
           <div>
             <Label className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3 block">
               Business Type
             </Label>
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
               <button
                 type="button"
                 onClick={() => setLocationType("fixed")}
-                className={`p-6 rounded-2xl border-2 transition-all duration-300 text-center ${
+                className={`p-4 sm:p-6 rounded-2xl border-2 transition-all duration-300 text-center ${
                   locationType === "fixed"
                     ? "border-blue-500 bg-blue-50 dark:bg-blue-900/30 shadow-lg shadow-blue-200/50"
                     : "border-gray-200 dark:border-gray-700 hover:border-gray-300"

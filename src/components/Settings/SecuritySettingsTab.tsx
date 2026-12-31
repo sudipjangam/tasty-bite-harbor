@@ -270,8 +270,8 @@ export const SecuritySettingsTab = () => {
                       maxLength={6}
                       placeholder={
                         pinConfigured
-                          ? "Enter new 4–6 digit PIN to change"
-                          : "Set 4–6 digit Manager PIN"
+                          ? "New 4–6 digit PIN"
+                          : "Set 4–6 digit PIN"
                       }
                       value={newPin}
                       onChange={(e) =>

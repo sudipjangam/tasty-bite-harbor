@@ -398,11 +398,11 @@ const VenueMicrositeSettings: React.FC = () => {
         </CardDescription>
       </CardHeader>
 
-      <CardContent className="p-6 sm:p-8 space-y-8">
+      <CardContent className="p-4 sm:p-6 md:p-8 space-y-6 sm:space-y-8">
         {/* Venue-First Toggle */}
-        <div className="p-5 bg-gradient-to-br from-amber-50 to-orange-50 dark:from-amber-950/30 dark:to-orange-950/30 rounded-2xl border border-amber-200/80 dark:border-amber-800/60">
-          <div className="flex items-center justify-between gap-4">
-            <div>
+        <div className="p-4 sm:p-5 bg-gradient-to-br from-amber-50 to-orange-50 dark:from-amber-950/30 dark:to-orange-950/30 rounded-2xl border border-amber-200/80 dark:border-amber-800/60">
+          <div className="flex items-start sm:items-center justify-between gap-3 sm:gap-4">
+            <div className="min-w-0 flex-1">
               <Label
                 htmlFor="venue-landing-first"
                 className="text-base font-semibold text-amber-950 dark:text-amber-100"

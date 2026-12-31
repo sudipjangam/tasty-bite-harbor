@@ -372,10 +372,10 @@ export const DailyReportScheduleSettings: React.FC = () => {
         </div>
 
         {/* Channel Toggles */}
-        <div className="grid grid-cols-2 gap-4">
-          <div className="flex items-center justify-between p-3 bg-green-50 dark:bg-green-900/20 rounded-xl border border-green-200 dark:border-green-800">
-            <Label className="text-sm font-medium text-green-700 dark:text-green-300 flex items-center gap-2">
-              <MessageCircle className="h-4 w-4" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="flex items-center justify-between gap-2 p-3 bg-green-50 dark:bg-green-900/20 rounded-xl border border-green-200 dark:border-green-800">
+            <Label className="text-sm font-medium text-green-700 dark:text-green-300 flex items-center gap-2 min-w-0">
+              <MessageCircle className="h-4 w-4 flex-shrink-0" />
               WhatsApp
             </Label>
             <Switch
@@ -385,9 +385,9 @@ export const DailyReportScheduleSettings: React.FC = () => {
               }
             />
           </div>
-          <div className="flex items-center justify-between p-3 bg-blue-50 dark:bg-blue-900/20 rounded-xl border border-blue-200 dark:border-blue-800">
-            <Label className="text-sm font-medium text-blue-700 dark:text-blue-300 flex items-center gap-2">
-              <Mail className="h-4 w-4" />
+          <div className="flex items-center justify-between gap-2 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-xl border border-blue-200 dark:border-blue-800">
+            <Label className="text-sm font-medium text-blue-700 dark:text-blue-300 flex items-center gap-2 min-w-0">
+              <Mail className="h-4 w-4 flex-shrink-0" />
               Email
             </Label>
             <Switch

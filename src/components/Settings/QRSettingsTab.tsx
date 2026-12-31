@@ -154,11 +154,11 @@ const QRSettingsTab = () => {
             Configure contactless ordering via QR codes for tables and rooms
           </CardDescription>
         </CardHeader>
-        <CardContent className="p-8 space-y-6">
+        <CardContent className="p-4 sm:p-6 md:p-8 space-y-5 sm:space-y-6">
           {/* Enable/Disable QR Ordering */}
-          <div className="p-6 bg-gradient-to-br from-blue-50 to-cyan-50 dark:from-blue-900/30 dark:to-cyan-900/30 rounded-2xl border border-blue-100 dark:border-blue-800">
-            <div className="flex items-center justify-between">
-              <div>
+          <div className="p-4 sm:p-6 bg-gradient-to-br from-blue-50 to-cyan-50 dark:from-blue-900/30 dark:to-cyan-900/30 rounded-2xl border border-blue-100 dark:border-blue-800">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
                 <Label
                   htmlFor="qr-enabled"
                   className="text-base font-semibold text-blue-900 dark:text-blue-100"

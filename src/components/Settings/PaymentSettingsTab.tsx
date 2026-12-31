@@ -411,13 +411,13 @@ const PaymentSettingsTab = () => {
           </CardDescription>
         </CardHeader>
 
-        <CardContent className="p-8 space-y-6">
+        <CardContent className="p-4 sm:p-6 md:p-8 space-y-5 sm:space-y-6">
           {/* ── Mode selector ── */}
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
             <button
               type="button"
               onClick={() => setFormData((prev) => ({ ...prev, gatewayType: "upi" }))}
-              className={`p-6 rounded-2xl border-2 transition-all duration-300 text-left ${
+              className={`p-4 sm:p-6 rounded-2xl border-2 transition-all duration-300 text-left ${
                 formData.gatewayType === "upi"
                   ? "border-green-500 bg-green-50 dark:bg-green-900/30 shadow-lg shadow-green-200/50"
                   : "border-gray-200 dark:border-gray-700 hover:border-gray-300"

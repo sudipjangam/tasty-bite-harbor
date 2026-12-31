@@ -295,35 +295,35 @@ const Settings = () => {
 
   return (
     <FeatureLock feature="settings.basic" interceptClicks={true}>
-    <div className="min-h-screen bg-gradient-to-br from-indigo-50 via-purple-50 to-pink-50 dark:from-gray-900 dark:via-slate-900 dark:to-purple-950 p-4 md:p-6">
+    <div className="min-h-screen bg-gradient-to-br from-indigo-50 via-purple-50 to-pink-50 dark:from-gray-900 dark:via-slate-900 dark:to-purple-950 p-3 sm:p-4 md:p-6 pb-24 md:pb-8">
       {/* Header Section */}
-      <div className="max-w-7xl mx-auto mb-8">
-        <div className="bg-white/80 dark:bg-gray-800/80 backdrop-blur-xl border border-white/20 dark:border-gray-700/30 rounded-3xl shadow-2xl p-6 md:p-8">
-          <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-6">
-            <div className="flex items-center gap-4">
-              <div className="p-4 bg-gradient-to-r from-indigo-600 to-purple-600 rounded-2xl shadow-lg">
-                <Sparkles className="h-8 w-8 text-white" />
+      <div className="max-w-7xl mx-auto mb-4 sm:mb-6 md:mb-8">
+        <div className="bg-white/85 dark:bg-gray-800/85 backdrop-blur-xl border border-white/20 dark:border-gray-700/30 rounded-2xl sm:rounded-3xl shadow-xl p-4 sm:p-6 md:p-8">
+          <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 sm:gap-6">
+            <div className="flex items-start sm:items-center gap-3 sm:gap-4 min-w-0">
+              <div className="p-3 sm:p-4 bg-gradient-to-r from-indigo-600 to-purple-600 rounded-2xl shadow-lg flex-shrink-0">
+                <Sparkles className="h-6 w-6 sm:h-8 sm:w-8 text-white" />
               </div>
-              <div>
+              <div className="min-w-0">
                 {restaurantName && (
-                  <p className="text-[10px] font-semibold tracking-widest uppercase text-gray-400 dark:text-gray-400 mb-0.5">
+                  <p className="text-[10px] font-semibold tracking-widest uppercase text-gray-400 dark:text-gray-400 mb-0.5 break-words">
                     {restaurantName}
                   </p>
                 )}
-                <div className="flex items-center gap-3 flex-wrap">
-                  <h1 className="text-3xl md:text-4xl font-bold bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 bg-clip-text text-transparent">
+                <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
+                  <h1 className="text-2xl sm:text-3xl md:text-4xl font-bold bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 bg-clip-text text-transparent">
                     Settings
                   </h1>
-                  <span className="text-xs font-mono font-bold bg-gradient-to-r from-indigo-500/10 to-purple-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 px-2.5 py-1 rounded-full shadow-xs">
+                  <span className="text-xs font-mono font-bold bg-gradient-to-r from-indigo-500/10 to-purple-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 px-2.5 py-0.5 rounded-full shadow-xs">
                     v{typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "1.0.0"}
                   </span>
                 </div>
-                <p className="text-gray-600 dark:text-gray-400 mt-2 text-lg">
+                <p className="text-gray-600 dark:text-gray-400 mt-1 text-sm sm:text-base md:text-lg leading-snug">
                   Manage your account, restaurant, and subscription settings
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5 sm:gap-3 w-full sm:w-auto flex-wrap">
               {!Capacitor.isNativePlatform() && (
                 <Button
                   variant="outline"
@@ -359,85 +359,77 @@ const Settings = () => {
       {/* Main Content */}
       <div className="max-w-7xl mx-auto">
         <Tabs defaultValue="account" className="w-full">
-          <div className="bg-white/60 dark:bg-gray-800/60 backdrop-blur-lg border border-white/30 dark:border-gray-700/30 rounded-2xl p-2 mb-8 shadow-lg overflow-x-auto">
-            <TabsList className="w-full bg-transparent flex md:grid md:grid-cols-8 gap-1 md:gap-2 min-w-max md:min-w-0">
+          <div className="bg-white/70 dark:bg-gray-800/70 backdrop-blur-lg border border-white/30 dark:border-gray-700/30 rounded-2xl p-2 mb-5 sm:mb-8 shadow-lg">
+            <TabsList className="w-full h-auto bg-transparent grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 xl:grid-cols-10 gap-1.5">
               <TabsTrigger
                 value="account"
-                className="flex items-center justify-center gap-2 md:gap-3 data-[state=active]:bg-white dark:data-[state=active]:bg-gray-700 data-[state=active]:shadow-lg rounded-xl py-3 md:py-4 px-3 md:px-6 transition-all duration-300 whitespace-nowrap"
+                className="flex items-center justify-start sm:justify-center gap-2 data-[state=active]:bg-white dark:data-[state=active]:bg-gray-700 data-[state=active]:shadow-md data-[state=active]:text-indigo-700 dark:data-[state=active]:text-indigo-300 rounded-xl py-2.5 px-3 transition-all duration-200 text-xs sm:text-sm min-w-0"
               >
-                <User className="h-5 w-5 flex-shrink-0" />
-                <span className="font-semibold hidden sm:inline">Account</span>
+                <User className="h-4 w-4 flex-shrink-0" />
+                <span className="font-semibold leading-tight">Account</span>
               </TabsTrigger>
               <TabsTrigger
                 value="restaurant"
-                className="flex items-center justify-center gap-2 md:gap-3 data-[state=active]:bg-white dark:data-[state=active]:bg-gray-700 data-[state=active]:shadow-lg rounded-xl py-3 md:py-4 px-3 md:px-6 transition-all duration-300 whitespace-nowrap"
+                className="flex items-center justify-start sm:justify-center gap-2 data-[state=active]:bg-white dark:data-[state=active]:bg-gray-700 data-[state=active]:shadow-md data-[state=active]:text-indigo-700 dark:data-[state=active]:text-indigo-300 rounded-xl py-2.5 px-3 transition-all duration-200 text-xs sm:text-sm min-w-0"
               >
-                <Building className="h-5 w-5 flex-shrink-0" />
-                <span className="font-semibold hidden sm:inline">
-                  Restaurant
-                </span>
+                <Building className="h-4 w-4 flex-shrink-0" />
+                <span className="font-semibold leading-tight">Restaurant</span>
               </TabsTrigger>
               <TabsTrigger
                 value="subscription"
-                className="flex items-center justify-center gap-2 md:gap-3 data-[state=active]:bg-white dark:data-[state=active]:bg-gray-700 data-[state=active]:shadow-lg rounded-xl py-3 md:py-4 px-3 md:px-6 transition-all duration-300 whitespace-nowrap"
+                className="flex items-center justify-start sm:justify-center gap-2 data-[state=active]:bg-white dark:data-[state=active]:bg-gray-700 data-[state=active]:shadow-md data-[state=active]:text-indigo-700 dark:data-[state=active]:text-indigo-300 rounded-xl py-2.5 px-3 transition-all duration-200 text-xs sm:text-sm min-w-0"
               >
-                <CreditCard className="h-5 w-5 flex-shrink-0" />
-                <span className="font-semibold hidden sm:inline">
-                  Subscription
-                </span>
+                <CreditCard className="h-4 w-4 flex-shrink-0" />
+                <span className="font-semibold leading-tight">Subscription</span>
               </TabsTrigger>
               <TabsTrigger
                 value="payments"
-                className="flex items-center justify-center gap-2 md:gap-3 data-[state=active]:bg-white dark:data-[state=active]:bg-gray-700 data-[state=active]:shadow-lg rounded-xl py-3 md:py-4 px-3 md:px-6 transition-all duration-300 whitespace-nowrap"
+                className="flex items-center justify-start sm:justify-center gap-2 data-[state=active]:bg-white dark:data-[state=active]:bg-gray-700 data-[state=active]:shadow-md data-[state=active]:text-indigo-700 dark:data-[state=active]:text-indigo-300 rounded-xl py-2.5 px-3 transition-all duration-200 text-xs sm:text-sm min-w-0"
               >
-                <Smartphone className="h-5 w-5 flex-shrink-0" />
-                <span className="font-semibold hidden sm:inline">Payments</span>
+                <Smartphone className="h-4 w-4 flex-shrink-0" />
+                <span className="font-semibold leading-tight">Payments</span>
               </TabsTrigger>
               <TabsTrigger
                 value="location"
-                className="flex items-center justify-center gap-2 md:gap-3 data-[state=active]:bg-white dark:data-[state=active]:bg-gray-700 data-[state=active]:shadow-lg rounded-xl py-3 md:py-4 px-3 md:px-6 transition-all duration-300 whitespace-nowrap"
+                className="flex items-center justify-start sm:justify-center gap-2 data-[state=active]:bg-white dark:data-[state=active]:bg-gray-700 data-[state=active]:shadow-md data-[state=active]:text-indigo-700 dark:data-[state=active]:text-indigo-300 rounded-xl py-2.5 px-3 transition-all duration-200 text-xs sm:text-sm min-w-0"
               >
-                <Truck className="h-5 w-5 flex-shrink-0" />
-                <span className="font-semibold hidden sm:inline">Location</span>
+                <Truck className="h-4 w-4 flex-shrink-0" />
+                <span className="font-semibold leading-tight">Location</span>
               </TabsTrigger>
               <TabsTrigger
                 value="system"
-                className="flex items-center justify-center gap-2 md:gap-3 data-[state=active]:bg-white dark:data-[state=active]:bg-gray-700 data-[state=active]:shadow-lg rounded-xl py-3 md:py-4 px-3 md:px-6 transition-all duration-300 whitespace-nowrap"
+                className="flex items-center justify-start sm:justify-center gap-2 data-[state=active]:bg-white dark:data-[state=active]:bg-gray-700 data-[state=active]:shadow-md data-[state=active]:text-indigo-700 dark:data-[state=active]:text-indigo-300 rounded-xl py-2.5 px-3 transition-all duration-200 text-xs sm:text-sm min-w-0"
               >
-                <Shield className="h-5 w-5 flex-shrink-0" />
-                <span className="font-semibold hidden sm:inline">System</span>
+                <Shield className="h-4 w-4 flex-shrink-0" />
+                <span className="font-semibold leading-tight">System</span>
               </TabsTrigger>
               <TabsTrigger
                 value="audit"
-                className="flex items-center justify-center gap-2 md:gap-3 data-[state=active]:bg-white dark:data-[state=active]:bg-gray-700 data-[state=active]:shadow-lg rounded-xl py-3 md:py-4 px-3 md:px-6 transition-all duration-300 whitespace-nowrap"
+                className="flex items-center justify-start sm:justify-center gap-2 data-[state=active]:bg-white dark:data-[state=active]:bg-gray-700 data-[state=active]:shadow-md data-[state=active]:text-indigo-700 dark:data-[state=active]:text-indigo-300 rounded-xl py-2.5 px-3 transition-all duration-200 text-xs sm:text-sm min-w-0"
               >
-                <Clock className="h-5 w-5 flex-shrink-0" />
-                <span className="font-semibold hidden sm:inline">Audit</span>
+                <Clock className="h-4 w-4 flex-shrink-0" />
+                <span className="font-semibold leading-tight">Audit</span>
               </TabsTrigger>
               <TabsTrigger
                 value="branding"
-                className="flex items-center justify-center gap-2 md:gap-3 data-[state=active]:bg-white dark:data-[state=active]:bg-gray-700 data-[state=active]:shadow-lg rounded-xl py-3 md:py-4 px-3 md:px-6 transition-all duration-300 whitespace-nowrap"
+                className="flex items-center justify-start sm:justify-center gap-2 data-[state=active]:bg-white dark:data-[state=active]:bg-gray-700 data-[state=active]:shadow-md data-[state=active]:text-indigo-700 dark:data-[state=active]:text-indigo-300 rounded-xl py-2.5 px-3 transition-all duration-200 text-xs sm:text-sm min-w-0"
               >
-                <Palette className="h-5 w-5 flex-shrink-0" />
-                <span className="font-semibold hidden sm:inline">Branding</span>
+                <Palette className="h-4 w-4 flex-shrink-0" />
+                <span className="font-semibold leading-tight">Branding</span>
               </TabsTrigger>
               <TabsTrigger
                 value="qr"
-                className="flex items-center justify-center gap-2 md:gap-3 data-[state=active]:bg-white dark:data-[state=active]:bg-gray-700 data-[state=active]:shadow-lg rounded-xl py-3 md:py-4 px-3 md:px-6 transition-all duration-300 whitespace-nowrap"
+                className="flex items-center justify-start sm:justify-center gap-2 data-[state=active]:bg-white dark:data-[state=active]:bg-gray-700 data-[state=active]:shadow-md data-[state=active]:text-indigo-700 dark:data-[state=active]:text-indigo-300 rounded-xl py-2.5 px-3 transition-all duration-200 text-xs sm:text-sm min-w-0"
               >
-                <QrCode className="h-5 w-5 flex-shrink-0" />
-                <span className="font-semibold hidden sm:inline">
-                  QR Settings
-                </span>
+                <QrCode className="h-4 w-4 flex-shrink-0" />
+                <span className="font-semibold leading-tight">QR &amp; NFC</span>
               </TabsTrigger>
               <TabsTrigger
                 value="security"
-                className="flex items-center justify-center gap-2 md:gap-3 data-[state=active]:bg-white dark:data-[state=active]:bg-gray-700 data-[state=active]:shadow-lg rounded-xl py-3 md:py-4 px-3 md:px-6 transition-all duration-300 whitespace-nowrap"
+                className="flex items-center justify-start sm:justify-center gap-2 data-[state=active]:bg-white dark:data-[state=active]:bg-gray-700 data-[state=active]:shadow-md data-[state=active]:text-indigo-700 dark:data-[state=active]:text-indigo-300 rounded-xl py-2.5 px-3 transition-all duration-200 text-xs sm:text-sm min-w-0"
               >
-                <Shield className="h-5 w-5 flex-shrink-0" />
-                <span className="font-semibold hidden sm:inline">
-                  Security
-                </span>
+                <Shield className="h-4 w-4 flex-shrink-0 text-red-500" />
+                <span className="font-semibold leading-tight">Security</span>
               </TabsTrigger>
             </TabsList>
           </div>
@@ -459,72 +451,72 @@ const Settings = () => {
                   </div>
                 </div>
               </CardHeader>
-              <CardContent className="p-8">
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-                  <div className="space-y-6">
-                    <div className="p-6 bg-gradient-to-br from-blue-50 to-indigo-50 dark:from-blue-900/30 dark:to-indigo-900/30 rounded-2xl border border-blue-100 dark:border-blue-800">
-                      <p className="text-sm font-semibold text-blue-600 flex items-center gap-2 mb-2">
-                        <Mail className="h-4 w-4" />
+              <CardContent className="p-4 sm:p-6 md:p-8">
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
+                  <div className="space-y-4">
+                    <div className="p-4 sm:p-6 bg-gradient-to-br from-blue-50 to-indigo-50 dark:from-blue-900/30 dark:to-indigo-900/30 rounded-2xl border border-blue-100 dark:border-blue-800">
+                      <p className="text-xs sm:text-sm font-semibold text-blue-600 flex items-center gap-2 mb-1.5">
+                        <Mail className="h-4 w-4 flex-shrink-0" />
                         Email Address
                       </p>
-                      <p className="font-bold text-xl text-gray-900 dark:text-white">
+                      <p className="font-bold text-base sm:text-lg md:text-xl text-gray-900 dark:text-white break-all">
                         {user?.email}
                       </p>
                     </div>
-                    <div className="p-6 bg-gradient-to-br from-purple-50 to-pink-50 dark:from-purple-900/30 dark:to-pink-900/30 rounded-2xl border border-purple-100 dark:border-purple-800">
-                      <p className="text-sm font-semibold text-purple-600 flex items-center gap-2 mb-2">
-                        <Shield className="h-4 w-4" />
+                    <div className="p-4 sm:p-6 bg-gradient-to-br from-purple-50 to-pink-50 dark:from-purple-900/30 dark:to-pink-900/30 rounded-2xl border border-purple-100 dark:border-purple-800">
+                      <p className="text-xs sm:text-sm font-semibold text-purple-600 flex items-center gap-2 mb-1.5">
+                        <Shield className="h-4 w-4 flex-shrink-0" />
                         Account Role
                       </p>
-                      <Badge className="text-lg font-bold px-4 py-2 bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-lg capitalize">
+                      <Badge className="text-sm sm:text-base font-bold px-3 sm:px-4 py-1.5 bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-lg capitalize">
                         {profile?.role || "N/A"}
                       </Badge>
                     </div>
                   </div>
-                  <div className="space-y-6">
-                    <div className="p-6 bg-gradient-to-br from-green-50 to-emerald-50 dark:from-green-900/30 dark:to-emerald-900/30 rounded-2xl border border-green-100 dark:border-green-800">
-                      <p className="text-sm font-semibold text-green-600 flex items-center gap-2 mb-2">
-                        <User className="h-4 w-4" />
+                  <div className="space-y-4">
+                    <div className="p-4 sm:p-6 bg-gradient-to-br from-green-50 to-emerald-50 dark:from-green-900/30 dark:to-emerald-900/30 rounded-2xl border border-green-100 dark:border-green-800">
+                      <p className="text-xs sm:text-sm font-semibold text-green-600 flex items-center gap-2 mb-1.5">
+                        <User className="h-4 w-4 flex-shrink-0" />
                         First Name
                       </p>
-                      <p className="font-bold text-xl text-gray-900 dark:text-white">
+                      <p className="font-bold text-base sm:text-lg md:text-xl text-gray-900 dark:text-white break-words">
                         {profile?.first_name || "Not Set"}
                       </p>
                     </div>
-                    <div className="p-6 bg-gradient-to-br from-orange-50 to-amber-50 dark:from-orange-900/30 dark:to-amber-900/30 rounded-2xl border border-orange-100 dark:border-orange-800">
-                      <p className="text-sm font-semibold text-orange-600 flex items-center gap-2 mb-2">
-                        <User className="h-4 w-4" />
+                    <div className="p-4 sm:p-6 bg-gradient-to-br from-orange-50 to-amber-50 dark:from-orange-900/30 dark:to-amber-900/30 rounded-2xl border border-orange-100 dark:border-orange-800">
+                      <p className="text-xs sm:text-sm font-semibold text-orange-600 flex items-center gap-2 mb-1.5">
+                        <User className="h-4 w-4 flex-shrink-0" />
                         Last Name
                       </p>
-                      <p className="font-bold text-xl text-gray-900 dark:text-white">
+                      <p className="font-bold text-base sm:text-lg md:text-xl text-gray-900 dark:text-white break-words">
                         {profile?.last_name || "Not Set"}
                       </p>
                     </div>
                   </div>
                 </div>
 
-                <Separator className="my-8" />
+                <Separator className="my-5 sm:my-8" />
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="p-6 bg-gradient-to-br from-gray-50 to-slate-50 dark:from-gray-700/50 dark:to-slate-700/50 rounded-2xl border border-gray-100 dark:border-gray-600">
-                    <p className="text-sm font-semibold text-gray-600 dark:text-gray-400 flex items-center gap-2 mb-2">
-                      <Clock className="h-4 w-4" />
+                  <div className="p-4 sm:p-6 bg-gradient-to-br from-gray-50 to-slate-50 dark:from-gray-700/50 dark:to-slate-700/50 rounded-2xl border border-gray-100 dark:border-gray-600">
+                    <p className="text-xs sm:text-sm font-semibold text-gray-600 dark:text-gray-400 flex items-center gap-2 mb-1.5">
+                      <Clock className="h-4 w-4 flex-shrink-0" />
                       Account Created
                     </p>
-                    <p className="font-bold text-lg md:text-xl text-gray-900 dark:text-white truncate">
+                    <p className="font-bold text-base sm:text-lg text-gray-900 dark:text-white break-words">
                       {user?.created_at
                         ? format(new Date(user.created_at), "PPPP")
                         : "N/A"}
                     </p>
                   </div>
 
-                  <div className="p-6 bg-gradient-to-br from-indigo-50/50 via-purple-50/40 to-pink-50/30 dark:from-indigo-900/20 dark:via-purple-900/20 dark:to-pink-900/10 rounded-2xl border border-indigo-100 dark:border-indigo-800/50">
-                    <p className="text-sm font-semibold text-indigo-700 dark:text-indigo-300 flex items-center gap-2 mb-2">
-                      <Sparkles className="h-4 w-4" />
-                      App & Software Version
+                  <div className="p-4 sm:p-6 bg-gradient-to-br from-indigo-50/50 via-purple-50/40 to-pink-50/30 dark:from-indigo-900/20 dark:via-purple-900/20 dark:to-pink-900/10 rounded-2xl border border-indigo-100 dark:border-indigo-800/50">
+                    <p className="text-xs sm:text-sm font-semibold text-indigo-700 dark:text-indigo-300 flex items-center gap-2 mb-1.5">
+                      <Sparkles className="h-4 w-4 flex-shrink-0" />
+                      App &amp; Software Version
                     </p>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono font-bold text-lg md:text-xl text-gray-900 dark:text-white">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-mono font-bold text-base sm:text-lg text-gray-900 dark:text-white">
                         v{typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "1.0.0"}
                       </span>
                       <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-900/50 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-700">
@@ -554,11 +546,11 @@ const Settings = () => {
                   </div>
                 </div>
               </CardHeader>
-              <CardContent className="p-8">
+              <CardContent className="p-4 sm:p-6 md:p-8">
                 {!restaurantId ? (
-                  <div className="p-6 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-2xl flex items-center gap-4 text-amber-800 dark:text-amber-300">
-                    <AlertCircle className="h-6 w-6 flex-shrink-0 text-amber-600 dark:text-amber-400" />
-                    <div>
+                  <div className="p-4 sm:p-6 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-2xl flex items-start sm:items-center gap-3 sm:gap-4 text-amber-800 dark:text-amber-300">
+                    <AlertCircle className="h-5 w-5 sm:h-6 sm:w-6 flex-shrink-0 text-amber-600 dark:text-amber-400" />
+                    <div className="min-w-0">
                       <p className="font-semibold">No Restaurant Associated</p>
                       <p className="text-sm opacity-90">
                         No active restaurant or profile restaurant was found for this account. Please select a branch or associate your profile with a restaurant.
@@ -568,15 +560,15 @@ const Settings = () => {
                 ) : (
                   <>
                     {/* Restaurant Logo */}
-                    <div className="mb-10">
-                  <h3 className="text-xl font-bold text-gray-900 dark:text-white mb-6 flex items-center gap-2">
+                    <div className="mb-8">
+                  <h3 className="text-lg sm:text-xl font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
                     <ImagePlus className="h-5 w-5 text-rose-600" />
                     Restaurant Logo
                   </h3>
-                  <div className="p-6 bg-gradient-to-br from-rose-50 to-pink-50 dark:from-rose-900/20 dark:to-pink-900/20 rounded-2xl border border-rose-100 dark:border-rose-800">
-                    <div className="flex items-center gap-6">
+                  <div className="p-4 sm:p-6 bg-gradient-to-br from-rose-50 to-pink-50 dark:from-rose-900/20 dark:to-pink-900/20 rounded-2xl border border-rose-100 dark:border-rose-800">
+                    <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 sm:gap-6">
                       {/* Logo Preview */}
-                      <div className="w-24 h-24 rounded-2xl border-2 border-dashed border-rose-200 dark:border-rose-700 flex items-center justify-center overflow-hidden bg-white dark:bg-gray-800">
+                      <div className="w-20 h-20 sm:w-24 sm:h-24 flex-shrink-0 rounded-2xl border-2 border-dashed border-rose-200 dark:border-rose-700 flex items-center justify-center overflow-hidden bg-white dark:bg-gray-800">
                         {logoUrl ? (
                           <img
                             src={logoUrl}
@@ -587,14 +579,14 @@ const Settings = () => {
                           <ImagePlus className="h-8 w-8 text-rose-300" />
                         )}
                       </div>
-                      <div className="flex-1">
+                      <div className="flex-1 min-w-0">
                         <p className="text-sm font-semibold text-rose-700 dark:text-rose-300 mb-1">
                           {logoUrl ? "Logo uploaded" : "No logo uploaded"}
                         </p>
                         <p className="text-xs text-rose-500 dark:text-rose-400 mb-3">
                           PNG, JPG or SVG. Max 2MB. Used on bills and receipts.
                         </p>
-                        <div className="flex gap-2">
+                        <div className="flex flex-wrap gap-2">
                           <label
                             className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-all shadow-md ${
                               isLogoActionDisabled
@@ -643,16 +635,16 @@ const Settings = () => {
                     Basic Information
                   </h3>
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                    <div className="p-6 bg-gradient-to-br from-blue-50 to-cyan-50 dark:from-blue-900/30 dark:to-cyan-900/30 rounded-2xl border border-blue-100 dark:border-blue-800">
+                    <div className="p-4 sm:p-6 bg-gradient-to-br from-blue-50 to-cyan-50 dark:from-blue-900/30 dark:to-cyan-900/30 rounded-2xl border border-blue-100 dark:border-blue-800">
                       <p className="text-sm font-semibold text-blue-600 flex items-center gap-2 mb-2">
                         <Building className="h-4 w-4" />
                         Restaurant Name
                       </p>
-                      <p className="font-bold text-xl text-gray-900 dark:text-white">
+                      <p className="font-bold text-base sm:text-lg md:text-xl text-gray-900 dark:text-white break-words">
                         {restaurant?.name || "Not Set"}
                       </p>
                     </div>
-                    <div className="p-6 bg-gradient-to-br from-purple-50 to-pink-50 dark:from-purple-900/30 dark:to-pink-900/30 rounded-2xl border border-purple-100 dark:border-purple-800">
+                    <div className="p-4 sm:p-6 bg-gradient-to-br from-purple-50 to-pink-50 dark:from-purple-900/30 dark:to-pink-900/30 rounded-2xl border border-purple-100 dark:border-purple-800">
                       <p className="text-sm font-semibold text-purple-600 flex items-center gap-2 mb-2">
                         <MapPin className="h-4 w-4" />
                         Address
@@ -661,12 +653,12 @@ const Settings = () => {
                         {restaurant?.address || "Not Set"}
                       </p>
                     </div>
-                    <div className="p-6 bg-gradient-to-br from-green-50 to-emerald-50 dark:from-green-900/30 dark:to-emerald-900/30 rounded-2xl border border-green-100 dark:border-green-800">
+                    <div className="p-4 sm:p-6 bg-gradient-to-br from-green-50 to-emerald-50 dark:from-green-900/30 dark:to-emerald-900/30 rounded-2xl border border-green-100 dark:border-green-800">
                       <p className="text-sm font-semibold text-green-600 flex items-center gap-2 mb-2">
                         <Phone className="h-4 w-4" />
                         Phone Number
                       </p>
-                      <p className="font-bold text-xl text-gray-900 dark:text-white">
+                      <p className="font-bold text-base sm:text-lg md:text-xl text-gray-900 dark:text-white break-words">
                         {restaurant?.phone ? (
                           <a
                             href={`tel:${restaurant.phone}`}
@@ -679,12 +671,12 @@ const Settings = () => {
                         )}
                       </p>
                     </div>
-                    <div className="p-6 bg-gradient-to-br from-orange-50 to-amber-50 dark:from-orange-900/30 dark:to-amber-900/30 rounded-2xl border border-orange-100 dark:border-orange-800">
+                    <div className="p-4 sm:p-6 bg-gradient-to-br from-orange-50 to-amber-50 dark:from-orange-900/30 dark:to-amber-900/30 rounded-2xl border border-orange-100 dark:border-orange-800">
                       <p className="text-sm font-semibold text-orange-600 flex items-center gap-2 mb-2">
                         <Mail className="h-4 w-4" />
                         Email
                       </p>
-                      <p className="font-bold text-xl text-gray-900 dark:text-white">
+                      <p className="font-bold text-base sm:text-lg md:text-xl text-gray-900 dark:text-white break-words">
                         {restaurant?.email ? (
                           <a
                             href={`mailto:${restaurant.email}`}
@@ -707,21 +699,21 @@ const Settings = () => {
                     Business Details
                   </h3>
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                    <div className="p-6 bg-gradient-to-br from-indigo-50 to-blue-50 dark:from-indigo-900/30 dark:to-blue-900/30 rounded-2xl border border-indigo-100 dark:border-indigo-800">
+                    <div className="p-4 sm:p-6 bg-gradient-to-br from-indigo-50 to-blue-50 dark:from-indigo-900/30 dark:to-blue-900/30 rounded-2xl border border-indigo-100 dark:border-indigo-800">
                       <p className="text-sm font-semibold text-indigo-600 flex items-center gap-2 mb-2">
                         <Shield className="h-4 w-4" />
                         GST Number
                       </p>
-                      <p className="font-bold text-xl text-gray-900 dark:text-white">
+                      <p className="font-bold text-base sm:text-lg md:text-xl text-gray-900 dark:text-white break-words">
                         {restaurant?.gstin || "Not Set"}
                       </p>
                     </div>
-                    <div className="p-6 bg-gradient-to-br from-teal-50 to-cyan-50 dark:from-teal-900/30 dark:to-cyan-900/30 rounded-2xl border border-teal-100 dark:border-teal-800">
+                    <div className="p-4 sm:p-6 bg-gradient-to-br from-teal-50 to-cyan-50 dark:from-teal-900/30 dark:to-cyan-900/30 rounded-2xl border border-teal-100 dark:border-teal-800">
                       <p className="text-sm font-semibold text-teal-600 flex items-center gap-2 mb-2">
                         <CreditCard className="h-4 w-4" />
                         Website
                       </p>
-                      <p className="font-bold text-xl text-gray-900 dark:text-white">
+                      <p className="font-bold text-base sm:text-lg md:text-xl text-gray-900 dark:text-white break-words">
                         {restaurant?.website ? (
                           <a
                             href={restaurant.website}
@@ -736,21 +728,21 @@ const Settings = () => {
                         )}
                       </p>
                     </div>
-                    <div className="p-6 bg-gradient-to-br from-pink-50 to-rose-50 dark:from-pink-900/30 dark:to-rose-900/30 rounded-2xl border border-pink-100 dark:border-pink-800">
+                    <div className="p-4 sm:p-6 bg-gradient-to-br from-pink-50 to-rose-50 dark:from-pink-900/30 dark:to-rose-900/30 rounded-2xl border border-pink-100 dark:border-pink-800">
                       <p className="text-sm font-semibold text-pink-600 flex items-center gap-2 mb-2">
                         <CreditCard className="h-4 w-4" />
                         Registration Number
                       </p>
-                      <p className="font-bold text-xl text-gray-900 dark:text-white">
+                      <p className="font-bold text-base sm:text-lg md:text-xl text-gray-900 dark:text-white break-words">
                         {restaurant?.registration_number || "Not Set"}
                       </p>
                     </div>
-                    <div className="p-6 bg-gradient-to-br from-yellow-50 to-amber-50 dark:from-yellow-900/30 dark:to-amber-900/30 rounded-2xl border border-yellow-100 dark:border-yellow-800">
+                    <div className="p-4 sm:p-6 bg-gradient-to-br from-yellow-50 to-amber-50 dark:from-yellow-900/30 dark:to-amber-900/30 rounded-2xl border border-yellow-100 dark:border-yellow-800">
                       <p className="text-sm font-semibold text-yellow-600 flex items-center gap-2 mb-2">
                         <Shield className="h-4 w-4" />
                         License Number
                       </p>
-                      <p className="font-bold text-xl text-gray-900 dark:text-white">
+                      <p className="font-bold text-base sm:text-lg md:text-xl text-gray-900 dark:text-white break-words">
                         {restaurant?.license_number || "Not Set"}
                       </p>
                     </div>
@@ -764,21 +756,21 @@ const Settings = () => {
                     Additional Information
                   </h3>
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                    <div className="p-6 bg-gradient-to-br from-emerald-50 to-green-50 dark:from-emerald-900/30 dark:to-green-900/30 rounded-2xl border border-emerald-100 dark:border-emerald-800">
+                    <div className="p-4 sm:p-6 bg-gradient-to-br from-emerald-50 to-green-50 dark:from-emerald-900/30 dark:to-green-900/30 rounded-2xl border border-emerald-100 dark:border-emerald-800">
                       <p className="text-sm font-semibold text-emerald-600 flex items-center gap-2 mb-2">
                         <User className="h-4 w-4" />
                         Owner Name
                       </p>
-                      <p className="font-bold text-xl text-gray-900 dark:text-white">
+                      <p className="font-bold text-base sm:text-lg md:text-xl text-gray-900 dark:text-white break-words">
                         {restaurant?.owner_name || "Not Set"}
                       </p>
                     </div>
-                    <div className="p-6 bg-gradient-to-br from-violet-50 to-purple-50 dark:from-violet-900/30 dark:to-purple-900/30 rounded-2xl border border-violet-100 dark:border-violet-800">
+                    <div className="p-4 sm:p-6 bg-gradient-to-br from-violet-50 to-purple-50 dark:from-violet-900/30 dark:to-purple-900/30 rounded-2xl border border-violet-100 dark:border-violet-800">
                       <p className="text-sm font-semibold text-violet-600 flex items-center gap-2 mb-2">
                         <CalendarClock className="h-4 w-4" />
                         Established Date
                       </p>
-                      <p className="font-bold text-xl text-gray-900 dark:text-white">
+                      <p className="font-bold text-base sm:text-lg md:text-xl text-gray-900 dark:text-white break-words">
                         {restaurant?.established_date
                           ? format(
                               new Date(restaurant.established_date),
@@ -787,21 +779,21 @@ const Settings = () => {
                           : "Not Set"}
                       </p>
                     </div>
-                    <div className="p-6 bg-gradient-to-br from-cyan-50 to-sky-50 dark:from-cyan-900/30 dark:to-sky-900/30 rounded-2xl border border-cyan-100 dark:border-cyan-800">
+                    <div className="p-4 sm:p-6 bg-gradient-to-br from-cyan-50 to-sky-50 dark:from-cyan-900/30 dark:to-sky-900/30 rounded-2xl border border-cyan-100 dark:border-cyan-800">
                       <p className="text-sm font-semibold text-cyan-600 flex items-center gap-2 mb-2">
                         <User className="h-4 w-4" />
                         Seating Capacity
                       </p>
-                      <p className="font-bold text-xl text-gray-900 dark:text-white">
+                      <p className="font-bold text-base sm:text-lg md:text-xl text-gray-900 dark:text-white break-words">
                         {restaurant?.seating_capacity || "Not Set"}
                       </p>
                     </div>
-                    <div className="p-6 bg-gradient-to-br from-slate-50 to-gray-50 dark:from-slate-700/50 dark:to-gray-700/50 rounded-2xl border border-slate-100 dark:border-slate-600">
+                    <div className="p-4 sm:p-6 bg-gradient-to-br from-slate-50 to-gray-50 dark:from-slate-700/50 dark:to-gray-700/50 rounded-2xl border border-slate-100 dark:border-slate-600">
                       <p className="text-sm font-semibold text-slate-600 flex items-center gap-2 mb-2">
                         <Star className="h-4 w-4" />
                         Rating
                       </p>
-                      <p className="font-bold text-xl text-gray-900 dark:text-white">
+                      <p className="font-bold text-base sm:text-lg md:text-xl text-gray-900 dark:text-white break-words">
                         {restaurant?.rating
                           ? `${restaurant.rating}/5.0`
                           : "Not Rated"}
@@ -821,7 +813,7 @@ const Settings = () => {
                     <h3 className="text-xl font-bold text-gray-900 dark:text-white mb-6">
                       Description
                     </h3>
-                    <div className="p-6 bg-gradient-to-br from-gray-50 to-slate-50 dark:from-gray-700/50 dark:to-slate-700/50 rounded-2xl border border-gray-100 dark:border-gray-600">
+                    <div className="p-4 sm:p-6 bg-gradient-to-br from-gray-50 to-slate-50 dark:from-gray-700/50 dark:to-slate-700/50 rounded-2xl border border-gray-100 dark:border-gray-600">
                       <p className="text-lg text-gray-700 dark:text-gray-300 leading-relaxed">
                         {restaurant.description}
                       </p>
@@ -836,12 +828,12 @@ const Settings = () => {
 
                 <Separator className="my-8" />
 
-                <div className="p-6 bg-gradient-to-br from-gray-50 to-slate-50 dark:from-gray-700/50 dark:to-slate-700/50 rounded-2xl border border-gray-100 dark:border-gray-600">
+                <div className="p-4 sm:p-6 bg-gradient-to-br from-gray-50 to-slate-50 dark:from-gray-700/50 dark:to-slate-700/50 rounded-2xl border border-gray-100 dark:border-gray-600">
                   <p className="text-sm font-semibold text-gray-600 dark:text-gray-400 flex items-center gap-2 mb-2">
                     <CalendarClock className="h-4 w-4" />
                     Restaurant Created
                   </p>
-                  <p className="font-bold text-xl text-gray-900 dark:text-white">
+                  <p className="font-bold text-base sm:text-lg md:text-xl text-gray-900 dark:text-white break-words">
                     {restaurant?.created_at
                       ? format(new Date(restaurant.created_at), "PPPP")
                       : "N/A"}
@@ -870,11 +862,11 @@ const Settings = () => {
                   </div>
                 </div>
               </CardHeader>
-              <CardContent className="p-8">
+              <CardContent className="p-4 sm:p-6 md:p-8">
                 {!restaurantId ? (
-                  <div className="p-6 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-2xl flex items-center gap-4 text-amber-800 dark:text-amber-300">
-                    <AlertCircle className="h-6 w-6 flex-shrink-0 text-amber-600 dark:text-amber-400" />
-                    <div>
+                  <div className="p-4 sm:p-6 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-2xl flex items-start sm:items-center gap-3 sm:gap-4 text-amber-800 dark:text-amber-300">
+                    <AlertCircle className="h-5 w-5 sm:h-6 sm:w-6 flex-shrink-0 text-amber-600 dark:text-amber-400" />
+                    <div className="min-w-0">
                       <p className="font-semibold">No Restaurant Associated</p>
                       <p className="text-sm opacity-90">
                         No active restaurant or profile restaurant was found for this account. Please select a branch to view subscription details.
@@ -883,28 +875,28 @@ const Settings = () => {
                   </div>
                 ) : subscription ? (
                   <>
-                    <div className="bg-gradient-to-br from-indigo-500 via-purple-600 to-pink-600 p-8 rounded-3xl text-white mb-8 shadow-2xl">
-                      <div className="flex justify-between items-start">
-                        <div>
-                          <div className="flex items-center gap-3 mb-4">
-                            <Star className="h-8 w-8 text-yellow-300" />
-                            <p className="text-white/80 text-lg font-medium">
+                    <div className="bg-gradient-to-br from-indigo-500 via-purple-600 to-pink-600 p-5 sm:p-8 rounded-2xl sm:rounded-3xl text-white mb-6 sm:mb-8 shadow-xl">
+                      <div className="flex flex-col sm:flex-row justify-between items-start gap-4">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 mb-2 sm:mb-3">
+                            <Star className="h-6 w-6 sm:h-8 sm:w-8 text-yellow-300 flex-shrink-0" />
+                            <p className="text-white/80 text-sm sm:text-base font-medium">
                               Current Plan
                             </p>
                           </div>
-                          <h3 className="text-3xl font-bold mb-4">
+                          <h3 className="text-2xl sm:text-3xl font-bold mb-3 break-words">
                             {subscription.subscription_plans?.name ||
                               "Standard Plan"}
                           </h3>
-                          <Badge className="bg-green-500 hover:bg-green-500 text-white border-0 text-lg font-bold px-4 py-2 shadow-lg">
-                            <CheckCircle2 className="mr-2 h-5 w-5" /> Active
+                          <Badge className="bg-green-500 hover:bg-green-500 text-white border-0 text-sm sm:text-base font-bold px-3 sm:px-4 py-1.5 shadow-lg">
+                            <CheckCircle2 className="mr-1.5 h-4 w-4 sm:h-5 sm:w-5" /> Active
                           </Badge>
                         </div>
-                        <div className="text-right">
-                          <p className="text-white/80 text-lg font-medium mb-2">
+                        <div className="sm:text-right">
+                          <p className="text-white/80 text-sm sm:text-base font-medium mb-1">
                             Monthly Price
                           </p>
-                          <p className="text-4xl font-bold">
+                          <p className="text-3xl sm:text-4xl font-bold">
                             {currencySymbol}
                             {subscription.subscription_plans?.price || "N/A"}
                           </p>
@@ -913,12 +905,12 @@ const Settings = () => {
                     </div>
 
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 mb-8">
-                      <div className="p-6 bg-gradient-to-br from-blue-50 to-cyan-50 dark:from-blue-900/30 dark:to-cyan-900/30 rounded-2xl border border-blue-100 dark:border-blue-800">
+                      <div className="p-4 sm:p-6 bg-gradient-to-br from-blue-50 to-cyan-50 dark:from-blue-900/30 dark:to-cyan-900/30 rounded-2xl border border-blue-100 dark:border-blue-800">
                         <p className="text-sm font-semibold text-blue-600 flex items-center gap-2 mb-2">
                           <CalendarClock className="h-4 w-4" />
                           Current Period Start
                         </p>
-                        <p className="font-bold text-xl text-gray-900 dark:text-white">
+                        <p className="font-bold text-base sm:text-lg md:text-xl text-gray-900 dark:text-white break-words">
                           {subscription?.current_period_start
                             ? format(
                                 new Date(subscription.current_period_start),
@@ -927,12 +919,12 @@ const Settings = () => {
                             : "N/A"}
                         </p>
                       </div>
-                      <div className="p-6 bg-gradient-to-br from-purple-50 to-pink-50 dark:from-purple-900/30 dark:to-pink-900/30 rounded-2xl border border-purple-100 dark:border-purple-800">
+                      <div className="p-4 sm:p-6 bg-gradient-to-br from-purple-50 to-pink-50 dark:from-purple-900/30 dark:to-pink-900/30 rounded-2xl border border-purple-100 dark:border-purple-800">
                         <p className="text-sm font-semibold text-purple-600 flex items-center gap-2 mb-2">
                           <CalendarClock className="h-4 w-4" />
                           Current Period End
                         </p>
-                        <p className="font-bold text-xl text-gray-900 dark:text-white">
+                        <p className="font-bold text-base sm:text-lg md:text-xl text-gray-900 dark:text-white break-words">
                           {subscription?.current_period_end
                             ? format(
                                 new Date(subscription.current_period_end),
@@ -944,7 +936,7 @@ const Settings = () => {
                     </div>
 
                     {subscription.subscription_plans?.features && (
-                      <div className="p-6 bg-gradient-to-br from-green-50 to-emerald-50 dark:from-green-900/30 dark:to-emerald-900/30 rounded-2xl border border-green-100 dark:border-green-800">
+                      <div className="p-4 sm:p-6 bg-gradient-to-br from-green-50 to-emerald-50 dark:from-green-900/30 dark:to-emerald-900/30 rounded-2xl border border-green-100 dark:border-green-800">
                         <p className="text-lg font-bold text-green-700 mb-4 flex items-center gap-2">
                           <Sparkles className="h-5 w-5" />
                           Plan Features
@@ -972,7 +964,7 @@ const Settings = () => {
                   </>
                 ) : (
                   <div className="text-center py-12">
-                    <div className="p-6 bg-gradient-to-br from-gray-50 to-slate-50 dark:from-gray-700/50 dark:to-slate-700/50 rounded-3xl border border-gray-200 dark:border-gray-600 max-w-md mx-auto">
+                    <div className="p-4 sm:p-6 bg-gradient-to-br from-gray-50 to-slate-50 dark:from-gray-700/50 dark:to-slate-700/50 rounded-3xl border border-gray-200 dark:border-gray-600 max-w-md mx-auto">
                       <CreditCard className="h-16 w-16 text-gray-400 mx-auto mb-4" />
                       <h3 className="text-xl font-bold text-gray-900 dark:text-white mb-2">
                         No Active Subscription
