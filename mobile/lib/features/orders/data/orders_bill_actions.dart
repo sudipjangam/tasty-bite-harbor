@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -714,17 +715,33 @@ Future<void> openBillPreviewAndSettle(
           upiId: access.restaurantUpiVpa,
         );
 
-        final ok = await service.printBuffer(bytes: bytes);
-        if (!context.mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              ok
-                  ? 'Receipt sent to printer! ✓'
-                  : 'Printer unreachable. Check Bluetooth or LAN.',
+        final messenger = ScaffoldMessenger.of(context);
+        messenger
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('Sending receipt to printer...'),
+              duration: Duration(seconds: 2),
             ),
-            backgroundColor: ok ? AppColors.available : AppColors.destructive,
-          ),
+          );
+        service.printBufferBackground(
+          bytes: bytes,
+          onDone: (ok) {
+            if (!context.mounted) return;
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                SnackBar(
+                  content: Text(
+                    ok
+                        ? 'Receipt sent to printer! ✓'
+                        : 'Printer unreachable. Check Bluetooth or LAN.',
+                  ),
+                  backgroundColor:
+                      ok ? AppColors.available : AppColors.destructive,
+                ),
+              );
+          },
         );
       } catch (e) {
         if (!context.mounted) return;
@@ -737,22 +754,47 @@ Future<void> openBillPreviewAndSettle(
       }
     },
     onSendWhatsApp: (mobile, name) async {
-      final ok = await WhatsAppBillService.sendOrderBill(
-        phone: mobile,
-        total: total,
-        customerName: name.isNotEmpty ? name : currentCustomerName,
-        orderId: existingOrderId,
-      );
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            ok
-                ? 'Bill sent on WhatsApp ✓'
-                : 'Could not send WhatsApp bill. Check connection or number.',
+      final messenger = ScaffoldMessenger.of(context);
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Sending bill on WhatsApp...'),
+            duration: Duration(seconds: 2),
           ),
-          backgroundColor: ok ? AppColors.available : AppColors.destructive,
-        ),
+        );
+      unawaited(
+        WhatsAppBillService.sendOrderBill(
+          phone: mobile,
+          total: total,
+          customerName: name.isNotEmpty ? name : currentCustomerName,
+          orderId: existingOrderId,
+        ).then((ok) {
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(
+                content: Text(
+                  ok
+                      ? 'Bill sent on WhatsApp ✓'
+                      : 'Could not send WhatsApp bill. Check connection or number.',
+                ),
+                backgroundColor:
+                    ok ? AppColors.available : AppColors.destructive,
+              ),
+            );
+        }).catchError((Object e) {
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(
+                content: Text('WhatsApp send failed: $e'),
+                backgroundColor: AppColors.destructive,
+              ),
+            );
+        }),
       );
     },
     onProceedToPayment: () {

@@ -186,19 +186,24 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expect(find.text('Sign Out from Terminal'), findsOneWidget);
+      await tester.tap(find.text('System'));
+      await tester.pumpAndSettle();
+
       expect(find.text('Appearance & Theme'), findsOneWidget);
       expect(find.text('Receipt & KOT Printer'), findsOneWidget);
       expect(find.text('Auto-connect printer on launch'), findsOneWidget);
       expect(find.text('58mm'), findsOneWidget);
       expect(find.text('80mm'), findsOneWidget);
-      expect(find.text('Sign Out from Terminal'), findsOneWidget);
 
       // Tap Dark mode option
+      await tester.ensureVisible(find.text('Dark'));
       await tester.tap(find.text('Dark'));
       await tester.pumpAndSettle();
       expect(ThemeController().themeMode, equals(ThemeMode.dark));
 
       // Reset to light default
+      await tester.ensureVisible(find.text('Light'));
       await tester.tap(find.text('Light'));
       await tester.pumpAndSettle();
       expect(ThemeController().themeMode, equals(ThemeMode.light));

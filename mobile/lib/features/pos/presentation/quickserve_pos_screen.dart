@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -250,33 +251,30 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
 
       if (ConnectivityService().isOnline.value) {
         try {
-          final res = await SupabaseConfig.runRead(
-            () => SupabaseConfig.client
-                .from('restaurant_tables')
-                .select()
-                .eq('restaurant_id', rid)
-                .order('name'),
-          );
-          tableRows = List<Map<String, dynamic>>.from(res);
-          await OfflineSyncManager().saveSnapshot(
-            'restaurant_tables',
-            rid,
-            tableRows,
-          );
-
-          final koRes = await SupabaseConfig.runRead(
-            () => SupabaseConfig.client
-                .from('kitchen_orders')
-                .select(
-                  'id, order_id, source, table_number, customer_name, customer_phone, status, priority, created_at, items, nc_reason',
-                )
-                .eq('restaurant_id', rid)
-                .inFilter(
-                  'status',
-                  ['new', 'pending', 'preparing', 'cooking', 'ready', 'held'],
-                ),
-          );
-          final rawTickets = List<Map<String, dynamic>>.from(koRes);
+          // Parallelize restaurant_tables and kitchen_orders fetches (saves 1 full RTT)
+          final results = await Future.wait<dynamic>([
+            SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('restaurant_tables')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .order('name'),
+            ),
+            SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('kitchen_orders')
+                  .select(
+                    'id, order_id, source, table_number, customer_name, customer_phone, status, priority, created_at, items, nc_reason',
+                  )
+                  .eq('restaurant_id', rid)
+                  .inFilter(
+                    'status',
+                    ['new', 'pending', 'preparing', 'cooking', 'ready', 'held'],
+                  ),
+            ),
+          ]);
+          tableRows = List<Map<String, dynamic>>.from(results[0] as List);
+          final rawTickets = List<Map<String, dynamic>>.from(results[1] as List);
           final closedOrderIds = await _fetchClosedParentOrderIds(rawTickets);
           activeTickets = rawTickets.where((ko) {
             final oid = ko['order_id']?.toString().trim() ?? '';
@@ -284,11 +282,18 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
           }).toList();
           serverKoFetchSucceeded = true;
 
-          await OfflineSyncManager().saveSnapshot(
-            'kitchen_orders',
-            rid,
-            activeTickets,
-          );
+          await Future.wait<void>([
+            OfflineSyncManager().saveSnapshot(
+              'restaurant_tables',
+              rid,
+              tableRows,
+            ),
+            OfflineSyncManager().saveSnapshot(
+              'kitchen_orders',
+              rid,
+              activeTickets,
+            ),
+          ]);
           ConnectivityService().reportNetworkSuccess();
         } catch (e) {
           loadError = e;
@@ -1086,18 +1091,30 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
       isTaxInclusive: cartState.isTaxInclusive,
       isAutoRoundOff: cartState.isAutoRoundOff,
       onPaymentSuccess: (method, details) async {
-        // Ensure active table clears locally if it was the one being settled
-        if (_activeTableId == tableId) {
-          cartBloc.clearCart();
-          if (mounted) {
-            setState(() {
+        // Optimistic <50ms UI update: clear table immediately before background refresh
+        final wasActiveTable = _activeTableId == tableId;
+        if (mounted) {
+          setState(() {
+            _tables = _tables.map((t) {
+              if (t['id']?.toString() != tableId) return t;
+              final next = Map<String, dynamic>.from(t);
+              next['status'] = 'available';
+              next['activeOrder'] = null;
+              next['total'] = 0.0;
+              next['itemCount'] = 0;
+              return next;
+            }).toList();
+            if (wasActiveTable) {
               _activeTableName = null;
               _activeTableId = null;
-            });
-          }
+            }
+          });
         }
-        await _loadTablesFromDb();
-        await _refreshRevenueAndCounts();
+        if (wasActiveTable) {
+          cartBloc.clearCart();
+        }
+        unawaited(_loadTablesFromDb(silent: true));
+        unawaited(_refreshRevenueAndCounts());
       },
     );
   }
@@ -1506,8 +1523,22 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
       isTaxInclusive: cartBloc.state.isTaxInclusive,
       isAutoRoundOff: cartBloc.state.isAutoRoundOff,
       onPaymentSuccess: (method, details) async {
-        await _loadTablesFromDb();
-        await _refreshRevenueAndCounts();
+        // Optimistic release on table card before silent background reconcile
+        if (tableId != null && tableId.isNotEmpty && mounted) {
+          setState(() {
+            _tables = _tables.map((t) {
+              if (t['id']?.toString() != tableId) return t;
+              final next = Map<String, dynamic>.from(t);
+              next['status'] = 'available';
+              next['activeOrder'] = null;
+              next['total'] = 0.0;
+              next['itemCount'] = 0;
+              return next;
+            }).toList();
+          });
+        }
+        unawaited(_loadTablesFromDb(silent: true));
+        unawaited(_refreshRevenueAndCounts());
       },
     );
   }

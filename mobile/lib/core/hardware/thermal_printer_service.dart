@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -339,7 +340,7 @@ class ThermalPrinterService {
       final socket = await Socket.connect(
         ip,
         port,
-        timeout: const Duration(seconds: 3),
+        timeout: const Duration(seconds: 2),
       );
       socket.destroy();
       return true;
@@ -360,11 +361,11 @@ class ThermalPrinterService {
       socket = await Socket.connect(
         ip,
         port,
-        timeout: const Duration(seconds: 5),
+        timeout: const Duration(milliseconds: 2500),
       );
       socket.add(bytes);
       await socket.flush();
-      await Future.delayed(const Duration(milliseconds: 200));
+      await Future.delayed(const Duration(milliseconds: 80));
       socket.destroy();
       return true;
     } catch (e) {
@@ -376,6 +377,27 @@ class ThermalPrinterService {
 
   // ─── Unified Printing Method ───────────────────────────────────────────────
 
+  /// Non-blocking fire-and-forget print so offline/sleeping printers never stall checkout UI.
+  void printBufferBackground({
+    required Uint8List bytes,
+    String? lanIp,
+    int lanPort = 9100,
+    void Function(bool ok)? onDone,
+  }) {
+    unawaited(
+      printBuffer(bytes: bytes, lanIp: lanIp, lanPort: lanPort)
+          .then((ok) {
+            onDone?.call(ok);
+            return ok;
+          })
+          .catchError((Object e) {
+            debugPrint('[ThermalPrinter] bg print failed: $e');
+            onDone?.call(false);
+            return false;
+          }),
+    );
+  }
+
   /// Print bytes over currently active transport (Bluetooth or LAN)
   Future<bool> printBuffer({
     required Uint8List bytes,
@@ -385,9 +407,14 @@ class ThermalPrinterService {
     if (activeTransport == PrinterTransport.bluetooth) {
       var isConn = await isBluetoothConnected();
       if (!isConn) {
-        // Transparent auto-reconnect before sending bytes
-        await autoReconnect();
-        isConn = await isBluetoothConnected();
+        // Transparent auto-reconnect before sending bytes (bounded so UI never hangs)
+        isConn = await autoReconnect().timeout(
+          const Duration(seconds: 3),
+          onTimeout: () => false,
+        );
+        if (!isConn) {
+          isConn = await isBluetoothConnected();
+        }
       }
       if (!isConn) {
         debugPrint('[ThermalPrinter] Bluetooth printer not connected after auto-reconnect');

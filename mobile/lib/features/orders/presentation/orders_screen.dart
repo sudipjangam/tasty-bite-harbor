@@ -172,7 +172,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
 
   void _scheduleReload() {
     _reloadDebounceTimer?.cancel();
-    _reloadDebounceTimer = Timer(const Duration(milliseconds: 350), () {
+    _reloadDebounceTimer = Timer(const Duration(milliseconds: 800), () {
       if (mounted) _loadOrders(silent: true);
     });
   }
@@ -210,9 +210,19 @@ class _OrdersScreenState extends State<OrdersScreen> {
               column: 'restaurant_id',
               value: rid,
             ),
-            callback: (_) {
+            callback: (payload) {
               if (!mounted || !identical(thisChannel, _realtimeChannel)) return;
-              _scheduleReload();
+              // DB trigger mirrors orders updates; only fallback-refetch on terminal/ready transitions
+              final nextStatus = (payload.newRecord['status'] ?? '')
+                  .toString()
+                  .toLowerCase()
+                  .trim();
+              if (payload.eventType == PostgresChangeEvent.delete ||
+                  nextStatus == 'ready' ||
+                  nextStatus == 'completed' ||
+                  nextStatus == 'cancelled') {
+                _scheduleReload();
+              }
             },
           )
           .onPostgresChanges(
@@ -377,6 +387,15 @@ class _OrdersScreenState extends State<OrdersScreen> {
     setState(() => _orders = updated);
   }
 
+  void _patchLocalOrder(String orderId, Map<String, dynamic> patch) {
+    if (!mounted || orderId.isEmpty) return;
+    final idx = _orders.indexWhere((o) => o['id']?.toString() == orderId);
+    if (idx == -1) return;
+    final next = List<Map<String, dynamic>>.from(_orders);
+    next[idx] = {...next[idx], ...patch};
+    setState(() => _orders = next);
+  }
+
   Future<void> _loadOrders({bool silent = false}) async {
     if (!silent && mounted) setState(() => _isLoading = true);
     final rid = _restaurantId;
@@ -411,7 +430,13 @@ class _OrdersScreenState extends State<OrdersScreen> {
         serverOrders = List<Map<String, dynamic>>.from(res);
         loadedFromServer = true;
         if (_dateFilter == 'today' && _sourceFilter == 'all') {
-          await OfflineSyncManager().saveSnapshot('orders', rid, serverOrders);
+          unawaited(
+            OfflineSyncManager()
+                .saveSnapshot('orders', rid, serverOrders)
+                .catchError((Object e) {
+              debugPrint('[OrdersScreen] Snapshot save note: $e');
+            }),
+          );
         }
         ConnectivityService().reportNetworkSuccess();
       } catch (e) {
@@ -597,7 +622,30 @@ class _OrdersScreenState extends State<OrdersScreen> {
       if (data is Map && data['error'] != null) {
         throw Exception(data['error'].toString());
       }
-      await _loadOrders(silent: true);
+      // Optimistic patch matching manage-qr-order server state + silent reconcile
+      final nowIso = DateTime.now().toUtc().toIso8601String();
+      final qrPatch = switch (action) {
+        'accept' => <String, dynamic>{
+            'status': 'confirmed',
+            'kitchen_status': 'new',
+            'updated_at': nowIso,
+          },
+        'reject' || 'cancel' => <String, dynamic>{
+            'status': 'cancelled',
+            'kitchen_status': 'cancelled',
+            'updated_at': nowIso,
+          },
+        'mark_served' => <String, dynamic>{
+            'status': 'completed',
+            'kitchen_status': 'served',
+            'updated_at': nowIso,
+          },
+        _ => null,
+      };
+      if (qrPatch != null) {
+        _patchLocalOrder(orderId, qrPatch);
+      }
+      unawaited(_loadOrders(silent: true));
       final msg = switch (action) {
         'accept' => 'QR order approved & sent to kitchen',
         'reject' => 'QR order rejected',
@@ -695,22 +743,27 @@ class _OrdersScreenState extends State<OrdersScreen> {
     final rid = _restaurantId;
     var onlineOk = false;
 
+    // Optimistic <50ms UI update before network round-trip
+    _patchLocalOrder(orderId, {'status': newStatus, 'updated_at': nowIso});
+
     if (ConnectivityService().isOnline.value) {
       try {
-        await SupabaseConfig.client
-            .from('orders')
-            .update({'status': newStatus, 'updated_at': nowIso})
-            .eq('id', orderId);
         final koUpdate = <String, dynamic>{'status': newStatus};
         if (newStatus == 'completed' || newStatus == 'cancelled') {
           koUpdate['bumped_at'] = nowIso;
         } else if (newStatus == 'pending' || newStatus == 'new') {
           koUpdate['bumped_at'] = null;
         }
-        await SupabaseConfig.client
-            .from('kitchen_orders')
-            .update(koUpdate)
-            .eq('order_id', orderId);
+        await Future.wait<void>([
+          SupabaseConfig.client
+              .from('orders')
+              .update({'status': newStatus, 'updated_at': nowIso})
+              .eq('id', orderId),
+          SupabaseConfig.client
+              .from('kitchen_orders')
+              .update(koUpdate)
+              .eq('order_id', orderId),
+        ]);
         ConnectivityService().reportNetworkSuccess();
         onlineOk = true;
       } catch (e) {
@@ -720,33 +773,34 @@ class _OrdersScreenState extends State<OrdersScreen> {
     }
 
     if (!onlineOk) {
-      await OfflineSyncManager().enqueueWrite(
-        type: 'order',
-        operation: 'update',
-        payload: {'id': orderId, 'status': newStatus, 'updated_at': nowIso},
-      );
-      await OfflineSyncManager().enqueueWrite(
-        type: 'kitchen_order',
-        operation: 'update',
-        payload: {
-          '_updateByOrderId': orderId,
-          'status': newStatus,
-          if (newStatus == 'completed' || newStatus == 'cancelled')
-            'bumped_at': nowIso
-          else if (newStatus == 'pending' || newStatus == 'new')
-            'bumped_at': null,
-        },
-      );
-      if (rid.isNotEmpty) {
-        await OfflineSyncManager().upsertLocalMirror(
-          'orders',
-          rid,
-          {'id': orderId, 'status': newStatus, 'updated_at': nowIso},
-        );
-      }
+      await Future.wait<void>([
+        OfflineSyncManager().enqueueWrite(
+          type: 'order',
+          operation: 'update',
+          payload: {'id': orderId, 'status': newStatus, 'updated_at': nowIso},
+        ),
+        OfflineSyncManager().enqueueWrite(
+          type: 'kitchen_order',
+          operation: 'update',
+          payload: {
+            '_updateByOrderId': orderId,
+            'status': newStatus,
+            if (newStatus == 'completed' || newStatus == 'cancelled')
+              'bumped_at': nowIso
+            else if (newStatus == 'pending' || newStatus == 'new')
+              'bumped_at': null,
+          },
+        ),
+        if (rid.isNotEmpty)
+          OfflineSyncManager().upsertLocalMirror(
+            'orders',
+            rid,
+            {'id': orderId, 'status': newStatus, 'updated_at': nowIso},
+          ),
+      ]);
     }
 
-    await _loadOrders(silent: true);
+    unawaited(_loadOrders(silent: true));
     _showSnack(
       onlineOk
           ? 'Order updated to ${orderStatusLabel(newStatus)}'
@@ -767,16 +821,21 @@ class _OrdersScreenState extends State<OrdersScreen> {
     final nowIso = DateTime.now().toUtc().toIso8601String();
     var onlineOk = false;
 
+    // Optimistic <50ms UI update before network round-trip
+    _patchLocalOrder(orderId, {'priority': priority, 'updated_at': nowIso});
+
     if (ConnectivityService().isOnline.value) {
       try {
-        await SupabaseConfig.client
-            .from('orders')
-            .update({'priority': priority, 'updated_at': nowIso})
-            .eq('id', orderId);
-        await SupabaseConfig.client
-            .from('kitchen_orders')
-            .update({'priority': priority})
-            .eq('order_id', orderId);
+        await Future.wait<void>([
+          SupabaseConfig.client
+              .from('orders')
+              .update({'priority': priority, 'updated_at': nowIso})
+              .eq('id', orderId),
+          SupabaseConfig.client
+              .from('kitchen_orders')
+              .update({'priority': priority})
+              .eq('order_id', orderId),
+        ]);
         ConnectivityService().reportNetworkSuccess();
         onlineOk = true;
       } catch (e) {
@@ -786,26 +845,27 @@ class _OrdersScreenState extends State<OrdersScreen> {
     }
 
     if (!onlineOk) {
-      await OfflineSyncManager().enqueueWrite(
-        type: 'order',
-        operation: 'update',
-        payload: {'id': orderId, 'priority': priority, 'updated_at': nowIso},
-      );
-      await OfflineSyncManager().enqueueWrite(
-        type: 'kitchen_order',
-        operation: 'update',
-        payload: {'_updateByOrderId': orderId, 'priority': priority},
-      );
-      if (rid.isNotEmpty) {
-        await OfflineSyncManager().upsertLocalMirror(
-          'orders',
-          rid,
-          {'id': orderId, 'priority': priority, 'updated_at': nowIso},
-        );
-      }
+      await Future.wait<void>([
+        OfflineSyncManager().enqueueWrite(
+          type: 'order',
+          operation: 'update',
+          payload: {'id': orderId, 'priority': priority, 'updated_at': nowIso},
+        ),
+        OfflineSyncManager().enqueueWrite(
+          type: 'kitchen_order',
+          operation: 'update',
+          payload: {'_updateByOrderId': orderId, 'priority': priority},
+        ),
+        if (rid.isNotEmpty)
+          OfflineSyncManager().upsertLocalMirror(
+            'orders',
+            rid,
+            {'id': orderId, 'priority': priority, 'updated_at': nowIso},
+          ),
+      ]);
     }
 
-    await _loadOrders(silent: true);
+    unawaited(_loadOrders(silent: true));
     _showSnack(
       onlineOk
           ? 'Priority set to ${priority.toUpperCase()}'
@@ -827,7 +887,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
           if (mounted) _openCancelDialog(order);
         });
       },
-      onSaved: () => _loadOrders(silent: true),
+      onSaved: () => unawaited(_loadOrders(silent: true)),
     );
   }
 
@@ -835,6 +895,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
     final rid = (order['restaurant_id']?.toString().trim().isNotEmpty == true)
         ? order['restaurant_id'].toString().trim()
         : _restaurantId;
+    final orderId = order['id']?.toString() ?? '';
     final itemsSummary = parseOrderItems(order).map((item) {
       final qty = item.quantity == item.quantity.roundToDouble()
           ? item.quantity.toInt().toString()
@@ -848,7 +909,15 @@ class _OrdersScreenState extends State<OrdersScreen> {
       restaurantId: rid,
       itemsSummary: itemsSummary,
       onNotifyToast: _showOwnerToast,
-      onCancelled: () => _loadOrders(silent: true),
+      onCancelled: () {
+        if (orderId.isNotEmpty) {
+          _patchLocalOrder(orderId, {
+            'status': 'cancelled',
+            'cancelled_at': DateTime.now().toUtc().toIso8601String(),
+          });
+        }
+        unawaited(_loadOrders(silent: true));
+      },
     );
   }
 
@@ -857,7 +926,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
       context,
       order: order,
       restaurantName: _restaurantName,
-      onSettled: () => _loadOrders(silent: true),
+      onSettled: () => unawaited(_loadOrders(silent: true)),
       onEditRequested: () => _openEditModal(order),
     );
   }

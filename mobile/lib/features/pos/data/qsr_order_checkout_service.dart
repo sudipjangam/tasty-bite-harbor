@@ -777,16 +777,24 @@ class QsrOrderCheckoutService {
                   ? prevStatus
                   : 'new';
 
-          await client.from('kitchen_orders').update({
-            'order_id': orderId,
-            'items': kotItems,
-            'status': nextKoStatus,
-            'round_number': roundNumber,
-            'priority': priority,
-            if (isNc && ncReason != null && ncReason.isNotEmpty)
-              'nc_reason': ncReason,
-            'updated_at': nowIso,
-          }).eq('id', kitchenOrderId);
+          // Parallelize kitchen_orders update and table status update after parent order write
+          await Future.wait<void>([
+            client.from('kitchen_orders').update({
+              'order_id': orderId,
+              'items': kotItems,
+              'status': nextKoStatus,
+              'round_number': roundNumber,
+              'priority': priority,
+              if (isNc && ncReason != null && ncReason.isNotEmpty)
+                'nc_reason': ncReason,
+              'updated_at': nowIso,
+            }).eq('id', kitchenOrderId),
+            if (tableId != null && tableId.isNotEmpty)
+              client
+                  .from('restaurant_tables')
+                  .update({'status': 'occupied', 'updated_at': nowIso})
+                  .eq('id', tableId),
+          ]);
         } else {
           // Brand new order + KOT
           orderFields['order_number'] = orderNumber;
@@ -813,17 +821,18 @@ class QsrOrderCheckoutService {
             'created_at': nowIso,
             'updated_at': nowIso,
           };
-          await client
-              .from('kitchen_orders')
-              .upsert(koPayload, onConflict: 'id');
+          // Parallelize kitchen_orders insert and table occupied update
+          await Future.wait<void>([
+            client
+                .from('kitchen_orders')
+                .upsert(koPayload, onConflict: 'id'),
+            if (tableId != null && tableId.isNotEmpty)
+              client
+                  .from('restaurant_tables')
+                  .update({'status': 'occupied', 'updated_at': nowIso})
+                  .eq('id', tableId),
+          ]);
           itemsToPrint = kotItems;
-        }
-
-        if (tableId != null && tableId.isNotEmpty) {
-          await client
-              .from('restaurant_tables')
-              .update({'status': 'occupied', 'updated_at': nowIso})
-              .eq('id', tableId);
         }
 
         savedOnline = true;
@@ -862,39 +871,41 @@ class QsrOrderCheckoutService {
       };
 
       final sync = OfflineSyncManager();
-      await sync.enqueueWrite(
-        type: 'order',
-        operation: 'upsert',
-        payload: orderFields,
-      );
-      await sync.upsertLocalMirror(
-        'orders',
-        restaurantId,
-        {...orderFields, '_offline': true},
-      );
-      await sync.enqueueWrite(
-        type: 'kitchen_order',
-        operation: 'upsert',
-        payload: koPayload,
-      );
-      await sync.upsertLocalMirror(
-        'kitchen_orders',
-        restaurantId,
-        {...koPayload, '_offline': true},
-      );
-      if (tableId != null && tableId.isNotEmpty) {
-        await sync.enqueueWrite(
-          type: 'restaurant_table',
-          operation: 'update',
-          payload: {
-            'id': tableId,
-            'status': 'occupied',
-            'updated_at': nowIso,
-          },
-        );
-      }
+      await Future.wait<void>([
+        sync.enqueueWrite(
+          type: 'order',
+          operation: 'upsert',
+          payload: orderFields,
+        ),
+        sync.upsertLocalMirror(
+          'orders',
+          restaurantId,
+          {...orderFields, '_offline': true},
+        ),
+        sync.enqueueWrite(
+          type: 'kitchen_order',
+          operation: 'upsert',
+          payload: koPayload,
+        ),
+        sync.upsertLocalMirror(
+          'kitchen_orders',
+          restaurantId,
+          {...koPayload, '_offline': true},
+        ),
+        if (tableId != null && tableId.isNotEmpty)
+          sync.enqueueWrite(
+            type: 'restaurant_table',
+            operation: 'update',
+            payload: {
+              'id': tableId,
+              'status': 'occupied',
+              'updated_at': nowIso,
+            },
+          ),
+      ]);
     }
 
+    // Fire KOT printing in background so offline/sleeping printers NEVER stall UI
     bool kotPrinted = false;
     if (printKot && itemsToPrint.isNotEmpty) {
       try {
@@ -906,7 +917,8 @@ class QsrOrderCheckoutService {
           items: itemsToPrint,
           isAddition: isAddition,
         );
-        kotPrinted = await ThermalPrinterService().printBuffer(bytes: kotBytes);
+        ThermalPrinterService().printBufferBackground(bytes: kotBytes);
+        kotPrinted = true;
       } catch (e) {
         debugPrint('[QsrCheckout] KOT print skipped: $e');
       }
@@ -1104,61 +1116,16 @@ class QsrOrderCheckoutService {
       try {
         final client = SupabaseConfig.client;
 
-        // 1. Upsert `orders`
+        // 1. Upsert parent `orders` first (FK requirement for txn & KOT)
         final orderToSave = Map<String, dynamic>.from(orderPayload);
         if (existingOrderId == null || existingOrderId.isEmpty) {
           orderToSave['created_at'] = nowIso;
         }
         await client.from('orders').upsert(orderToSave, onConflict: 'id');
 
-        // 2. Insert `pos_transactions` (skip for NC!)
-        if (!isNc) {
-          await client
-              .from('pos_transactions')
-              .upsert(txnPayload, onConflict: 'id');
-        }
-
-        // 3. Complete `kitchen_orders` (create one if missing on paid settlement so inventory deducts)
-        if (kitchenOrderId != null) {
-          await client
-              .from('kitchen_orders')
-              .update({
-                'order_id': orderId,
-                'status': 'completed',
-                'bumped_at': nowIso,
-                'updated_at': nowIso,
-              })
-              .eq('id', kitchenOrderId);
-        } else if (existingOrderId != null && existingOrderId.isNotEmpty) {
-          final existingKos = await client
-              .from('kitchen_orders')
-              .select('id')
-              .eq('order_id', existingOrderId)
-              .neq('status', 'cancelled')
-              .limit(1);
-          if (existingKos.isNotEmpty) {
-            kitchenOrderId = existingKos.first['id']?.toString();
-            await client
-                .from('kitchen_orders')
-                .update({
-                  'status': 'completed',
-                  'bumped_at': nowIso,
-                  'updated_at': nowIso,
-                })
-                .eq('id', kitchenOrderId!);
-          }
-        } else if (!isDirect && tableNum != null && tableNum.isNotEmpty) {
-          final tableKos = await client
-              .from('kitchen_orders')
-              .select('id')
-              .eq('restaurant_id', restaurantId)
-              .eq('table_number', tableNum)
-              .neq('status', 'completed')
-              .neq('status', 'cancelled')
-              .order('created_at', ascending: false)
-              .limit(1);
-          if (tableKos.isNotEmpty) {
-            kitchenOrderId = tableKos.first['id']?.toString();
+        // 2. Parallelize pos_transactions, kitchen_orders completion & table release
+        Future<void> completeKitchenOrder() async {
+          if (kitchenOrderId != null) {
             await client
                 .from('kitchen_orders')
                 .update({
@@ -1167,77 +1134,130 @@ class QsrOrderCheckoutService {
                   'bumped_at': nowIso,
                   'updated_at': nowIso,
                 })
+                .eq('id', kitchenOrderId!);
+          } else if (existingOrderId != null && existingOrderId.isNotEmpty) {
+            final existingKos = await client
+                .from('kitchen_orders')
+                .select('id')
+                .eq('order_id', existingOrderId)
+                .neq('status', 'cancelled')
+                .limit(1);
+            if (existingKos.isNotEmpty) {
+              kitchenOrderId = existingKos.first['id']?.toString();
+              await client
+                  .from('kitchen_orders')
+                  .update({
+                    'status': 'completed',
+                    'bumped_at': nowIso,
+                    'updated_at': nowIso,
+                  })
+                  .eq('id', kitchenOrderId!);
+            }
+          } else if (!isDirect && tableNum != null && tableNum.isNotEmpty) {
+            final tableKos = await client
+                .from('kitchen_orders')
+                .select('id')
                 .eq('restaurant_id', restaurantId)
                 .eq('table_number', tableNum)
                 .neq('status', 'completed')
-                .neq('status', 'cancelled');
+                .neq('status', 'cancelled')
+                .order('created_at', ascending: false)
+                .limit(1);
+            if (tableKos.isNotEmpty) {
+              kitchenOrderId = tableKos.first['id']?.toString();
+              await client
+                  .from('kitchen_orders')
+                  .update({
+                    'order_id': orderId,
+                    'status': 'completed',
+                    'bumped_at': nowIso,
+                    'updated_at': nowIso,
+                  })
+                  .eq('restaurant_id', restaurantId)
+                  .eq('table_number', tableNum)
+                  .neq('status', 'completed')
+                  .neq('status', 'cancelled');
+            }
+          }
+
+          if (kitchenOrderId == null && isPaidCompleted && items.isNotEmpty) {
+            kitchenOrderId = _uuid.v4();
+            await client.from('kitchen_orders').upsert({
+              'id': kitchenOrderId,
+              'restaurant_id': restaurantId,
+              'order_id': orderId,
+              'source': entityName.toUpperCase(),
+              if (tableNum != null && tableNum.isNotEmpty)
+                'table_number': tableNum,
+              'customer_name': effectiveCustomerName,
+              if (cleanPhone.isNotEmpty) 'customer_phone': cleanPhone,
+              'order_type': effectiveMode,
+              'items': kitchenItems,
+              'status': 'completed',
+              'server_name': effectiveServer,
+              'round_number': 1,
+              'bumped_at': nowIso,
+              'created_at': nowIso,
+              'updated_at': nowIso,
+            }, onConflict: 'id');
           }
         }
 
-        // If paid direct order bypassed Send to Kitchen, record completed KOT for inventory deduction
-        if (kitchenOrderId == null && isPaidCompleted && items.isNotEmpty) {
-          kitchenOrderId = _uuid.v4();
-          await client.from('kitchen_orders').upsert({
-            'id': kitchenOrderId,
-            'restaurant_id': restaurantId,
-            'order_id': orderId,
-            'source': entityName.toUpperCase(),
-            if (tableNum != null && tableNum.isNotEmpty)
-              'table_number': tableNum,
-            'customer_name': effectiveCustomerName,
-            if (cleanPhone.isNotEmpty) 'customer_phone': cleanPhone,
-            'order_type': effectiveMode,
-            'items': kitchenItems,
-            'status': 'completed',
-            'server_name': effectiveServer,
-            'round_number': 1,
-            'bumped_at': nowIso,
-            'created_at': nowIso,
-            'updated_at': nowIso,
-          }, onConflict: 'id');
-        }
-
-        // 4. Release `restaurant_tables`
-        if (tableId != null && tableId.isNotEmpty) {
-          await client
-              .from('restaurant_tables')
-              .update({'status': 'available', 'updated_at': nowIso})
-              .eq('id', tableId);
-        }
+        await Future.wait<void>([
+          if (!isNc)
+            client
+                .from('pos_transactions')
+                .upsert(txnPayload, onConflict: 'id'),
+          completeKitchenOrder(),
+          if (tableId != null && tableId.isNotEmpty)
+            client
+                .from('restaurant_tables')
+                .update({'status': 'available', 'updated_at': nowIso})
+                .eq('id', tableId),
+        ]);
 
         savedOnline = true;
         ConnectivityService().reportNetworkSuccess();
 
-        // 5. Post-settlement hooks (PAID/COMPLETED ONLY — non-blocking)
+        // 5. Post-settlement hooks — fire-and-forget so UI shows Success immediately
         if (isPaidCompleted) {
-          if (kitchenOrderId != null && kitchenOrderId.isNotEmpty) {
-            _invokeDeductInventory(kitchenOrderId);
+          if (kitchenOrderId != null && kitchenOrderId!.isNotEmpty) {
+            _invokeDeductInventory(kitchenOrderId!);
           }
 
           if (loyaltyPointsRedeemed > 0 &&
               customerId != null &&
               customerId.isNotEmpty) {
-            await _redeemLoyaltyPoints(
-              restaurantId: restaurantId,
-              txnId: txnId,
-              orderId: orderId,
-              customerId: customerId,
-              customerPhone: cleanPhone,
-              points: loyaltyPointsRedeemed,
-              discountRupees: loyaltyDiscountAmount,
-              userId: access.userId,
+            unawaited(
+              _redeemLoyaltyPoints(
+                restaurantId: restaurantId,
+                txnId: txnId,
+                orderId: orderId,
+                customerId: customerId,
+                customerPhone: cleanPhone,
+                points: loyaltyPointsRedeemed,
+                discountRupees: loyaltyDiscountAmount,
+                userId: access.userId,
+              ).catchError((Object e) {
+                debugPrint('[QsrCheckout] bg loyalty redeem note: $e');
+              }),
             );
           }
 
           if (savedTotal > 0 && cleanPhone.isNotEmpty) {
-            loyaltyEarned = await _earnLoyaltyPoints(
-              restaurantId: restaurantId,
-              orderId: orderId,
-              customerId: customerId,
-              customerPhone: cleanPhone,
-              customerName: effectiveCustomerName,
-              orderTotal: savedTotal,
-              userId: access.userId,
+            unawaited(
+              _earnLoyaltyPoints(
+                restaurantId: restaurantId,
+                orderId: orderId,
+                customerId: customerId,
+                customerPhone: cleanPhone,
+                customerName: effectiveCustomerName,
+                orderTotal: savedTotal,
+                userId: access.userId,
+              ).catchError((Object e) {
+                debugPrint('[QsrCheckout] bg loyalty earn note: $e');
+                return 0;
+              }),
             );
           }
 
@@ -1270,37 +1290,39 @@ class QsrOrderCheckoutService {
         ...orderPayload,
         'created_at': orderPayload['created_at'] ?? nowIso,
       };
-      await sync.enqueueWrite(
-        type: 'order',
-        operation: 'upsert',
-        payload: offlineOrder,
-      );
-      await sync.upsertLocalMirror(
-        'orders',
-        restaurantId,
-        {...offlineOrder, '_offline': true},
-      );
-
-      if (!isNc) {
-        await sync.enqueueWrite(
-          type: 'pos_transaction',
+      final offlineWrites = <Future<void>>[
+        sync.enqueueWrite(
+          type: 'order',
           operation: 'upsert',
-          payload: txnPayload,
-        );
-      }
+          payload: offlineOrder,
+        ),
+        sync.upsertLocalMirror(
+          'orders',
+          restaurantId,
+          {...offlineOrder, '_offline': true},
+        ),
+        if (!isNc)
+          sync.enqueueWrite(
+            type: 'pos_transaction',
+            operation: 'upsert',
+            payload: txnPayload,
+          ),
+      ];
 
       if (kitchenOrderId != null) {
-        await sync.enqueueWrite(
-          type: 'kitchen_order',
-          operation: 'update',
-          payload: {
-            'id': kitchenOrderId,
-            'order_id': orderId,
-            'status': 'completed',
-            'bumped_at': nowIso,
-            'updated_at': nowIso,
-            if (isPaidCompleted) '_deductInventory': true,
-          },
+        offlineWrites.add(
+          sync.enqueueWrite(
+            type: 'kitchen_order',
+            operation: 'update',
+            payload: {
+              'id': kitchenOrderId,
+              'order_id': orderId,
+              'status': 'completed',
+              'bumped_at': nowIso,
+              'updated_at': nowIso,
+              if (isPaidCompleted) '_deductInventory': true,
+            },
+          ),
         );
       } else if (isPaidCompleted && items.isNotEmpty) {
         kitchenOrderId = _uuid.v4();
@@ -1322,35 +1344,47 @@ class QsrOrderCheckoutService {
           'updated_at': nowIso,
           '_deductInventory': true,
         };
-        await sync.enqueueWrite(
-          type: 'kitchen_order',
-          operation: 'upsert',
-          payload: koPayload,
+        offlineWrites.add(
+          sync.enqueueWrite(
+            type: 'kitchen_order',
+            operation: 'upsert',
+            payload: koPayload,
+          ),
         );
       }
 
       if (tableId != null && tableId.isNotEmpty) {
-        await sync.enqueueWrite(
-          type: 'restaurant_table',
-          operation: 'update',
-          payload: {
-            'id': tableId,
-            'status': 'available',
-            'updated_at': nowIso,
-          },
+        offlineWrites.add(
+          sync.enqueueWrite(
+            type: 'restaurant_table',
+            operation: 'update',
+            payload: {
+              'id': tableId,
+              'status': 'available',
+              'updated_at': nowIso,
+            },
+          ),
         );
       }
+      await Future.wait<void>(offlineWrites);
     }
 
+    // Fire WhatsApp bill in background so UI never waits on edge function latency
     bool whatsappSent = false;
     if (autoSendWhatsApp &&
         cleanPhone.length >= 10 &&
         ConnectivityService().isOnline.value) {
-      whatsappSent = await WhatsAppBillService.sendOrderBill(
-        phone: cleanPhone,
-        total: savedTotal,
-        customerName: effectiveCustomerName,
-        orderId: orderId,
+      whatsappSent = true;
+      unawaited(
+        WhatsAppBillService.sendOrderBill(
+          phone: cleanPhone,
+          total: savedTotal,
+          customerName: effectiveCustomerName,
+          orderId: orderId,
+        ).catchError((Object e) {
+          debugPrint('[QsrCheckout] bg WhatsApp bill note: $e');
+          return false;
+        }),
       );
     }
 

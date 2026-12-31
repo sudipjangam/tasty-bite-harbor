@@ -529,18 +529,25 @@ class _EditOrderModalState extends State<EditOrderModal> {
     var savedOnline = false;
     if (ConnectivityService().isOnline.value) {
       try {
-        await SupabaseConfig.client
-            .from('orders')
-            .update(orderPayload)
-            .eq('id', orderId);
-        try {
-          await SupabaseConfig.client
-              .from('kitchen_orders')
-              .update(kitchenPayload)
-              .eq('order_id', orderId);
-        } catch (ke) {
-          debugPrint('[EditOrderModal] kitchen_orders sync note: $ke');
+        // Parallelize orders + kitchen_orders updates (kitchen error stays non-fatal)
+        Future<void> syncKitchen() async {
+          try {
+            await SupabaseConfig.client
+                .from('kitchen_orders')
+                .update(kitchenPayload)
+                .eq('order_id', orderId);
+          } catch (ke) {
+            debugPrint('[EditOrderModal] kitchen_orders sync note: $ke');
+          }
         }
+
+        await Future.wait<void>([
+          SupabaseConfig.client
+              .from('orders')
+              .update(orderPayload)
+              .eq('id', orderId),
+          syncKitchen(),
+        ]);
         ConnectivityService().reportNetworkSuccess();
         savedOnline = true;
       } catch (e) {
@@ -550,23 +557,24 @@ class _EditOrderModalState extends State<EditOrderModal> {
     }
 
     if (!savedOnline) {
-      await OfflineSyncManager().enqueueWrite(
-        type: 'order',
-        operation: 'update',
-        payload: {'id': orderId, ...orderPayload},
-      );
-      await OfflineSyncManager().enqueueWrite(
-        type: 'kitchen_order',
-        operation: 'update',
-        payload: {'_updateByOrderId': orderId, ...kitchenPayload},
-      );
-      if (widget.restaurantId.isNotEmpty) {
-        await OfflineSyncManager().upsertLocalMirror(
-          'orders',
-          widget.restaurantId,
-          {'id': orderId, ...orderPayload},
-        );
-      }
+      await Future.wait<void>([
+        OfflineSyncManager().enqueueWrite(
+          type: 'order',
+          operation: 'update',
+          payload: {'id': orderId, ...orderPayload},
+        ),
+        OfflineSyncManager().enqueueWrite(
+          type: 'kitchen_order',
+          operation: 'update',
+          payload: {'_updateByOrderId': orderId, ...kitchenPayload},
+        ),
+        if (widget.restaurantId.isNotEmpty)
+          OfflineSyncManager().upsertLocalMirror(
+            'orders',
+            widget.restaurantId,
+            {'id': orderId, ...orderPayload},
+          ),
+      ]);
     }
 
     if (!mounted) return;

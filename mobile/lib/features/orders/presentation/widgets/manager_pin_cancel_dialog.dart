@@ -678,20 +678,21 @@ class _ManagerPinCancelDialogState extends State<ManagerPinCancelDialog> {
 
     if (!_isLocalOnlyOrder && !offlineNow && ConnectivityService().isOnline.value) {
       try {
-        await SupabaseConfig.client
-            .from('orders')
-            .update(orderUpdatePayload)
-            .eq('id', orderId);
-
-        await SupabaseConfig.client.from('kitchen_orders').update({
-          'status': 'cancelled',
-          'bumped_at': nowIso,
-          'updated_at': nowIso,
-        }).eq('order_id', orderId);
-
-        await SupabaseConfig.client.from('pos_transactions').update({
-          'status': 'cancelled',
-        }).eq('order_id', orderId);
+        // Parallelize soft-cancel updates across orders, kitchen_orders & pos_transactions
+        await Future.wait<void>([
+          SupabaseConfig.client
+              .from('orders')
+              .update(orderUpdatePayload)
+              .eq('id', orderId),
+          SupabaseConfig.client.from('kitchen_orders').update({
+            'status': 'cancelled',
+            'bumped_at': nowIso,
+            'updated_at': nowIso,
+          }).eq('order_id', orderId),
+          SupabaseConfig.client.from('pos_transactions').update({
+            'status': 'cancelled',
+          }).eq('order_id', orderId),
+        ]);
 
         ConnectivityService().reportNetworkSuccess();
         cancelledOnline = true;
@@ -715,41 +716,48 @@ class _ManagerPinCancelDialogState extends State<ManagerPinCancelDialog> {
     }
 
     if (!cancelledOnline) {
-      await OfflineSyncManager().enqueueWrite(
-        type: 'order',
-        operation: 'update',
-        payload: {'id': orderId, ...orderUpdatePayload},
-      );
-      await OfflineSyncManager().enqueueWrite(
-        type: 'kitchen_order',
-        operation: 'update',
-        payload: {
-          '_updateByOrderId': orderId,
-          'status': 'cancelled',
-          'bumped_at': nowIso,
-          'updated_at': nowIso,
-        },
-      );
-      await OfflineSyncManager().enqueueWrite(
-        type: 'pos_transaction',
-        operation: 'update',
-        payload: {
-          '_updateByOrderId': orderId,
-          'status': 'cancelled',
-        },
-      );
-      await OfflineSyncManager().upsertLocalMirror(
-        'orders',
-        rid,
-        {'id': orderId, ...orderUpdatePayload},
-      );
+      await Future.wait<void>([
+        OfflineSyncManager().enqueueWrite(
+          type: 'order',
+          operation: 'update',
+          payload: {'id': orderId, ...orderUpdatePayload},
+        ),
+        OfflineSyncManager().enqueueWrite(
+          type: 'kitchen_order',
+          operation: 'update',
+          payload: {
+            '_updateByOrderId': orderId,
+            'status': 'cancelled',
+            'bumped_at': nowIso,
+            'updated_at': nowIso,
+          },
+        ),
+        OfflineSyncManager().enqueueWrite(
+          type: 'pos_transaction',
+          operation: 'update',
+          payload: {
+            '_updateByOrderId': orderId,
+            'status': 'cancelled',
+          },
+        ),
+        OfflineSyncManager().upsertLocalMirror(
+          'orders',
+          rid,
+          {'id': orderId, ...orderUpdatePayload},
+        ),
+      ]);
     }
 
-    await _logBillCancellationAndNotify(
-      attemptStatus: 'approved',
-      approvedByRole: approvedByRole,
-      reason: reason,
-      isOffline: !cancelledOnline,
+    // Fire audit log + owner notification in background so dialog closes immediately
+    unawaited(
+      _logBillCancellationAndNotify(
+        attemptStatus: 'approved',
+        approvedByRole: approvedByRole,
+        reason: reason,
+        isOffline: !cancelledOnline,
+      ).catchError((Object e) {
+        debugPrint('[ManagerPinCancelDialog] bg cancel log note: $e');
+      }),
     );
 
     final toastTitle = _requirePin
