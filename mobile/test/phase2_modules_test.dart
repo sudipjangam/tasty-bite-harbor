@@ -317,7 +317,9 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text('Reports & Analytics'), findsOneWidget);
+      expect(find.text('Reporting & Business Intelligence'), findsOneWidget);
+      await tester.tap(find.text('Analytics'));
+      await tester.pump();
       expect(find.text('Payment Mode Mix'), findsOneWidget);
     });
   });
