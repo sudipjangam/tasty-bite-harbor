@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -71,36 +72,61 @@ class MenuManagementService {
     final variantsByItem = <String, List<MenuItemVariant>>{};
 
     if (ConnectivityService().isOnline.value) {
-      try {
-        final itemRes = await SupabaseConfig.client
-            .from('menu_items')
-            .select()
-            .eq('restaurant_id', restaurantId)
-            .order('created_at', ascending: false);
-        rows = List<Map<String, dynamic>>.from(itemRes);
-
-        try {
-          final varRes = await SupabaseConfig.client
-              .from('menu_item_variants')
-              .select()
-              .eq('restaurant_id', restaurantId)
-              .order('sort_order');
-          for (final raw in List<Map<String, dynamic>>.from(varRes)) {
-            final mid = raw['menu_item_id']?.toString() ?? '';
-            if (mid.isNotEmpty) {
-              variantsByItem
-                  .putIfAbsent(mid, () => [])
-                  .add(MenuItemVariant.fromMap(raw));
-            }
+      var itemsOk = false;
+      var varsOk = false;
+      Object? firstErr;
+      await Future.wait<void>([
+        () async {
+          try {
+            final itemRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('menu_items')
+                  .select()
+                  .eq('restaurant_id', restaurantId)
+                  .order('created_at', ascending: false),
+            );
+            rows = List<Map<String, dynamic>>.from(itemRes);
+            itemsOk = true;
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('menu_items', restaurantId, rows)
+                  .catchError((Object e) {
+                debugPrint('[MenuManagementService] snapshot note: $e');
+              }),
+            );
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[MenuManagementService] fetchMenuItems error: $e');
           }
-        } catch (e) {
-          debugPrint('[MenuManagementService] variants fetch skipped: $e');
-        }
-
-        await OfflineSyncManager().saveSnapshot('menu_items', restaurantId, rows);
+        }(),
+        () async {
+          try {
+            final varRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('menu_item_variants')
+                  .select()
+                  .eq('restaurant_id', restaurantId)
+                  .order('sort_order'),
+            );
+            for (final raw in List<Map<String, dynamic>>.from(varRes)) {
+              final mid = raw['menu_item_id']?.toString() ?? '';
+              if (mid.isNotEmpty) {
+                variantsByItem
+                    .putIfAbsent(mid, () => [])
+                    .add(MenuItemVariant.fromMap(raw));
+              }
+            }
+            varsOk = true;
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[MenuManagementService] variants fetch skipped: $e');
+          }
+        }(),
+      ]);
+      if (itemsOk || varsOk) {
         ConnectivityService().reportNetworkSuccess();
-      } catch (e) {
-        debugPrint('[MenuManagementService] fetchMenuItems error: $e');
+      } else if (firstErr != null &&
+          SupabaseConfig.isTransientNetworkError(firstErr!)) {
         ConnectivityService().reportNetworkFailure();
       }
     }
@@ -119,11 +145,13 @@ class MenuManagementService {
   Future<List<CategoryMetaModel>> fetchCategories(String restaurantId) async {
     if (restaurantId.isEmpty) return [];
     try {
-      final res = await SupabaseConfig.client
-          .from('categories')
-          .select('id, name, menu_type, active_start_time, active_end_time')
-          .eq('restaurant_id', restaurantId)
-          .order('name');
+      final res = await SupabaseConfig.runRead(
+        () => SupabaseConfig.client
+            .from('categories')
+            .select('id, name, menu_type, active_start_time, active_end_time')
+            .eq('restaurant_id', restaurantId)
+            .order('name'),
+      );
       return List<Map<String, dynamic>>.from(res)
           .map(CategoryMetaModel.fromMap)
           .where((c) => c.name.isNotEmpty)

@@ -381,16 +381,33 @@ class _DailySummarySheetState extends State<DailySummarySheet> {
       otherTotal: _stats.otherTotal,
       topItems: _stats.topItems,
     );
-    final ok = await printer.printBuffer(bytes: bytes);
-    if (!mounted) return;
-    setState(() => _printing = false);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          ok ? 'Daily Z-Report printed' : 'Connect printer in Settings to print Z-Report',
+    final messenger = ScaffoldMessenger.of(context);
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Sending Daily Z-Report to printer...'),
+          duration: Duration(seconds: 2),
         ),
-        backgroundColor: ok ? AppColors.success : AppColors.warning,
-      ),
+      );
+    printer.printBufferBackground(
+      bytes: bytes,
+      onDone: (ok) {
+        if (!mounted) return;
+        setState(() => _printing = false);
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                ok
+                    ? 'Daily Z-Report printed'
+                    : 'Connect printer in Settings to print Z-Report',
+              ),
+              backgroundColor: ok ? AppColors.success : AppColors.warning,
+            ),
+          );
+      },
     );
   }
 

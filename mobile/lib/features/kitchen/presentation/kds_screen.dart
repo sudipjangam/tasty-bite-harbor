@@ -41,6 +41,7 @@ class _KDSScreenState extends State<KDSScreen> {
   Timer? _resubscribeTimer;
   bool _isChannelHealthy = false;
   int _resubscribeAttempt = 0;
+  final Set<String> _inFlightTicketIds = {};
 
   @override
   void initState() {
@@ -394,10 +395,12 @@ class _KDSScreenState extends State<KDSScreen> {
             final oid = r['order_id']?.toString();
             return oid == null || oid.isEmpty || !closedOrderIds.contains(oid);
           }).toList();
-          await OfflineSyncManager().saveSnapshot(
-            'kitchen_orders',
-            restaurantId,
-            rows,
+          unawaited(
+            OfflineSyncManager()
+                .saveSnapshot('kitchen_orders', restaurantId, rows)
+                .catchError((Object e) {
+              debugPrint('[KDSScreen] Snapshot save note: $e');
+            }),
           );
           ConnectivityService().reportNetworkSuccess();
         } catch (e) {
@@ -530,89 +533,130 @@ class _KDSScreenState extends State<KDSScreen> {
       return;
     }
 
+    final ticketId = ticket['id']?.toString() ?? '';
+    if (ticketId.isEmpty || !_inFlightTicketIds.add(ticketId)) return;
+
     final isCooking = ticket['status'] == 'cooking';
     final nextDbStatus = isCooking ? 'ready' : 'preparing';
     final linkedOrderId = ticket['order_id']?.toString();
     final nowIso = DateTime.now().toUtc().toIso8601String();
     final restaurantId = AccessController().restaurantId;
+    final prevTicketsSnapshot = List<Map<String, dynamic>>.from(_tickets);
+    final prevRawSnapshot = List<Map<String, dynamic>>.from(_rawKotRows);
+    final prevStatus = ticket['status'];
 
-    var updatedOnline = false;
-    if (restaurantId != null &&
-        restaurantId.isNotEmpty &&
-        ConnectivityService().isOnline.value) {
-      try {
-        await SupabaseConfig.client
-            .from('kitchen_orders')
-            .update({
+    // Optimistic <50ms UI bump (update _rawKotRows too so realtime remaps never restore it)
+    if (mounted) {
+      setState(() {
+        if (isCooking) {
+          _rawKotRows.removeWhere((r) => r['id']?.toString() == ticketId);
+          _tickets.removeWhere((t) => t['id']?.toString() == ticketId);
+        } else {
+          final rawIdx =
+              _rawKotRows.indexWhere((r) => r['id']?.toString() == ticketId);
+          if (rawIdx != -1) {
+            _rawKotRows[rawIdx] = {
+              ..._rawKotRows[rawIdx],
+              'status': nextDbStatus,
+            };
+          }
+          ticket['status'] = 'cooking';
+        }
+      });
+    }
+
+    try {
+      var updatedOnline = false;
+      if (restaurantId != null &&
+          restaurantId.isNotEmpty &&
+          ConnectivityService().isOnline.value) {
+        try {
+          await SupabaseConfig.client
+              .from('kitchen_orders')
+              .update({
+                'status': nextDbStatus,
+                'bumped_at': isCooking ? nowIso : null,
+                'started_at': !isCooking ? nowIso : null,
+                'updated_at': nowIso,
+              })
+              .eq('id', ticket['id']);
+
+          if (linkedOrderId != null && linkedOrderId.isNotEmpty) {
+            if (!isCooking) {
+              await SupabaseConfig.client
+                  .from('orders')
+                  .update({'status': 'preparing', 'updated_at': nowIso})
+                  .eq('id', linkedOrderId);
+            } else {
+              final siblings = await SupabaseConfig.runRead(
+                () => SupabaseConfig.client
+                    .from('kitchen_orders')
+                    .select('id, status')
+                    .eq('order_id', linkedOrderId),
+              );
+
+              final allReady = siblings.every((s) {
+                final st = s['status']?.toString().toLowerCase();
+                return st == 'ready' || st == 'completed';
+              });
+
+              if (allReady) {
+                await SupabaseConfig.client
+                    .from('orders')
+                    .update({'status': 'ready', 'updated_at': nowIso})
+                    .eq('id', linkedOrderId);
+              }
+            }
+          }
+          ConnectivityService().reportNetworkSuccess();
+          updatedOnline = true;
+        } catch (e) {
+          debugPrint('[KDSScreen] Remote update error, queuing offline: $e');
+          if (SupabaseConfig.isTransientNetworkError(e)) {
+            ConnectivityService().reportNetworkFailure();
+          }
+        }
+      }
+
+      if (!updatedOnline && restaurantId != null && restaurantId.isNotEmpty) {
+        try {
+          // Persist replayable queue entry BEFORE publishing mirror so UI never outlives a failed enqueue
+          await OfflineSyncManager().enqueueWrite(
+            type: 'kitchen_order',
+            operation: 'update',
+            payload: {
+              'id': ticketId,
               'status': nextDbStatus,
               'bumped_at': isCooking ? nowIso : null,
               'started_at': !isCooking ? nowIso : null,
               'updated_at': nowIso,
-            })
-            .eq('id', ticket['id']);
-
-        if (linkedOrderId != null && linkedOrderId.isNotEmpty) {
-          if (!isCooking) {
-            await SupabaseConfig.client
-                .from('orders')
-                .update({'status': 'preparing', 'updated_at': nowIso})
-                .eq('id', linkedOrderId);
-          } else {
-            final siblings = await SupabaseConfig.runRead(
-              () => SupabaseConfig.client
-                  .from('kitchen_orders')
-                  .select('id, status')
-                  .eq('order_id', linkedOrderId),
-            );
-
-            final allReady = siblings.every((s) {
-              final st = s['status']?.toString().toLowerCase();
-              return st == 'ready' || st == 'completed';
+            },
+          );
+          await OfflineSyncManager().upsertLocalMirror(
+            'kitchen_orders',
+            restaurantId,
+            {'id': ticketId, 'status': nextDbStatus},
+          );
+        } catch (queueErr) {
+          debugPrint('[KDSScreen] Offline enqueue failed, reverting: $queueErr');
+          if (mounted) {
+            setState(() {
+              _rawKotRows = prevRawSnapshot;
+              _tickets = prevTicketsSnapshot;
+              ticket['status'] = prevStatus;
             });
-
-            if (allReady) {
-              await SupabaseConfig.client
-                  .from('orders')
-                  .update({'status': 'ready', 'updated_at': nowIso})
-                  .eq('id', linkedOrderId);
-            }
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('Failed to update ticket: $queueErr'),
+                backgroundColor: AppColors.destructive,
+              ),
+            );
           }
         }
-        ConnectivityService().reportNetworkSuccess();
-        updatedOnline = true;
-      } catch (e) {
-        debugPrint('[KDSScreen] Remote update error, queuing offline: $e');
-        ConnectivityService().reportNetworkFailure();
       }
+    } finally {
+      _inFlightTicketIds.remove(ticketId);
     }
-
-    if (!updatedOnline && restaurantId != null && restaurantId.isNotEmpty) {
-      await OfflineSyncManager().enqueueWrite(
-        type: 'kitchen_order',
-        operation: 'update',
-        payload: {
-          'id': ticket['id'].toString(),
-          'status': nextDbStatus,
-          'bumped_at': isCooking ? nowIso : null,
-          'started_at': !isCooking ? nowIso : null,
-          'updated_at': nowIso,
-        },
-      );
-      await OfflineSyncManager().upsertLocalMirror(
-        'kitchen_orders',
-        restaurantId,
-        {'id': ticket['id'].toString(), 'status': nextDbStatus},
-      );
-    }
-
-    if (!mounted) return;
-    setState(() {
-      if (isCooking) {
-        _tickets.removeWhere((t) => t['id'] == ticket['id']);
-      } else {
-        ticket['status'] = 'cooking';
-      }
-    });
   }
 
   @override

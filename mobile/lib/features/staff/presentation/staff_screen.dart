@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
@@ -77,48 +78,99 @@ class _StaffScreenState extends State<StaffScreen>
     List<Map<String, dynamic>> shiftRows = [];
     List<Map<String, dynamic>> clockRows = [];
 
+    var sOk = false;
+    var shOk = false;
+    var cOk = false;
+    Object? firstErr;
     if (ConnectivityService().isOnline.value) {
-      try {
-        final sRes = await SupabaseConfig.client
-            .from('staff')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('first_name');
-        staffRows = List<Map<String, dynamic>>.from(sRes);
-        await OfflineSyncManager().saveSnapshot('staff', rid, staffRows);
-
-        final shRes = await SupabaseConfig.client
-            .from('shifts')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('start_time');
-        shiftRows = List<Map<String, dynamic>>.from(shRes);
-        await OfflineSyncManager().saveSnapshot('shifts', rid, shiftRows);
-
-        final clRes = await SupabaseConfig.client
-            .from('staff_time_clock')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('clock_in', ascending: false)
-            .limit(40);
-        clockRows = List<Map<String, dynamic>>.from(clRes);
-        await OfflineSyncManager()
-            .saveSnapshot('staff_time_clock', rid, clockRows);
-
+      await Future.wait<void>([
+        () async {
+          try {
+            final sRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('staff')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .order('first_name'),
+            );
+            staffRows = List<Map<String, dynamic>>.from(sRes);
+            sOk = true;
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('staff', rid, staffRows)
+                  .catchError((Object e) {
+                debugPrint('[StaffScreen] staff cache note: $e');
+              }),
+            );
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[StaffScreen] staff load error: $e');
+          }
+        }(),
+        () async {
+          try {
+            final shRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('shifts')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .order('start_time'),
+            );
+            shiftRows = List<Map<String, dynamic>>.from(shRes);
+            shOk = true;
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('shifts', rid, shiftRows)
+                  .catchError((Object e) {
+                debugPrint('[StaffScreen] shifts cache note: $e');
+              }),
+            );
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[StaffScreen] shifts load error: $e');
+          }
+        }(),
+        () async {
+          try {
+            final clRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('staff_time_clock')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .order('clock_in', ascending: false)
+                  .limit(40),
+            );
+            clockRows = List<Map<String, dynamic>>.from(clRes);
+            cOk = true;
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('staff_time_clock', rid, clockRows)
+                  .catchError((Object e) {
+                debugPrint('[StaffScreen] clock cache note: $e');
+              }),
+            );
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[StaffScreen] clock load error: $e');
+          }
+        }(),
+      ]);
+      if (sOk || shOk || cOk) {
         ConnectivityService().reportNetworkSuccess();
-      } catch (e) {
-        debugPrint('[StaffScreen] load error: $e');
+      } else if (firstErr != null &&
+          SupabaseConfig.isTransientNetworkError(firstErr!)) {
+        debugPrint('[StaffScreen] load error: $firstErr');
         ConnectivityService().reportNetworkFailure();
       }
     }
 
-    if (staffRows.isEmpty) {
+    if (!sOk) {
       staffRows = await OfflineSyncManager().loadSnapshot('staff', rid);
     }
-    if (shiftRows.isEmpty) {
+    if (!shOk) {
       shiftRows = await OfflineSyncManager().loadSnapshot('shifts', rid);
     }
-    if (clockRows.isEmpty) {
+    if (!cOk) {
       clockRows =
           await OfflineSyncManager().loadSnapshot('staff_time_clock', rid);
     }

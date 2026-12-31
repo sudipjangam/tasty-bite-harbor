@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
@@ -98,50 +99,105 @@ class _HousekeepingScreenState extends State<HousekeepingScreen>
     List<Map<String, dynamic>> mntRows = [];
     List<Map<String, dynamic>> roomRows = [];
 
+    var sOk = false;
+    var mOk = false;
+    var rOk = false;
+    Object? firstErr;
     if (ConnectivityService().isOnline.value) {
-      try {
-        final sRes = await SupabaseConfig.client
-            .from('room_cleaning_schedules')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('scheduled_date', ascending: false);
-        schRows = List<Map<String, dynamic>>.from(sRes);
-        await OfflineSyncManager()
-            .saveSnapshot('room_cleaning_schedules', rid, schRows);
-
-        final mRes = await SupabaseConfig.client
-            .from('room_maintenance_requests')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('created_at', ascending: false);
-        mntRows = List<Map<String, dynamic>>.from(mRes);
-        await OfflineSyncManager()
-            .saveSnapshot('room_maintenance_requests', rid, mntRows);
-
-        final rRes = await SupabaseConfig.client
-            .from('rooms')
-            .select('id, name, status')
-            .eq('restaurant_id', rid)
-            .order('name');
-        roomRows = List<Map<String, dynamic>>.from(rRes);
-        await OfflineSyncManager().saveSnapshot('rooms', rid, roomRows);
-
+      await Future.wait<void>([
+        () async {
+          try {
+            final sRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('room_cleaning_schedules')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .order('scheduled_date', ascending: false),
+            );
+            schRows = List<Map<String, dynamic>>.from(sRes);
+            sOk = true;
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('room_cleaning_schedules', rid, schRows)
+                  .catchError((Object e) {
+                debugPrint('[HousekeepingScreen] schedules snapshot note: $e');
+              }),
+            );
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[HousekeepingScreen] schedules load error: $e');
+          }
+        }(),
+        () async {
+          try {
+            final mRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('room_maintenance_requests')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .order('created_at', ascending: false),
+            );
+            mntRows = List<Map<String, dynamic>>.from(mRes);
+            mOk = true;
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('room_maintenance_requests', rid, mntRows)
+                  .catchError((Object e) {
+                debugPrint('[HousekeepingScreen] maintenance snapshot note: $e');
+              }),
+            );
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[HousekeepingScreen] maintenance load error: $e');
+          }
+        }(),
+        () async {
+          try {
+            final rRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('rooms')
+                  .select('id, name, status')
+                  .eq('restaurant_id', rid)
+                  .order('name'),
+            );
+            roomRows = List<Map<String, dynamic>>.from(rRes);
+            rOk = true;
+            // Dedicated key so trimmed rooms rows never clobber full rooms cache
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('housekeeping_rooms', rid, roomRows)
+                  .catchError((Object e) {
+                debugPrint('[HousekeepingScreen] rooms snapshot note: $e');
+              }),
+            );
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[HousekeepingScreen] rooms load error: $e');
+          }
+        }(),
+      ]);
+      if (sOk || mOk || rOk) {
         ConnectivityService().reportNetworkSuccess();
-      } catch (_) {
+      } else if (firstErr != null &&
+          SupabaseConfig.isTransientNetworkError(firstErr!)) {
         ConnectivityService().reportNetworkFailure();
       }
     }
 
-    if (schRows.isEmpty) {
+    if (!sOk) {
       schRows = await OfflineSyncManager()
           .loadSnapshot('room_cleaning_schedules', rid);
     }
-    if (mntRows.isEmpty) {
+    if (!mOk) {
       mntRows = await OfflineSyncManager()
           .loadSnapshot('room_maintenance_requests', rid);
     }
-    if (roomRows.isEmpty) {
-      roomRows = await OfflineSyncManager().loadSnapshot('rooms', rid);
+    if (!rOk) {
+      roomRows = await OfflineSyncManager()
+          .loadSnapshot('housekeeping_rooms', rid);
+      if (roomRows.isEmpty) {
+        roomRows = await OfflineSyncManager().loadSnapshot('rooms', rid);
+      }
     }
 
     schRows = await OfflineSyncManager()

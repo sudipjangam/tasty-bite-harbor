@@ -38,15 +38,19 @@ class _VenueMicrositeCardState extends State<VenueMicrositeCard> {
 
     try {
       final results = await Future.wait<dynamic>([
-        SupabaseConfig.client
-            .from('restaurant_settings')
-            .select('venue_config')
-            .eq('restaurant_id', rid)
-            .maybeSingle(),
-        SupabaseConfig.client
-            .from('qr_codes')
-            .select('id, is_active, scan_count')
-            .eq('restaurant_id', rid),
+        SupabaseConfig.runRead(
+          () => SupabaseConfig.client
+              .from('restaurant_settings')
+              .select('venue_config')
+              .eq('restaurant_id', rid)
+              .maybeSingle(),
+        ),
+        SupabaseConfig.runRead(
+          () => SupabaseConfig.client
+              .from('qr_codes')
+              .select('id, is_active, qr_scan_count')
+              .eq('restaurant_id', rid),
+        ),
       ]);
 
       final settingsRow = results[0] as Map<String, dynamic>?;
@@ -60,7 +64,7 @@ class _VenueMicrositeCardState extends State<VenueMicrositeCard> {
       var scans = 0;
       for (final q in qrRows) {
         if (q['is_active'] == true) active++;
-        scans += (q['scan_count'] as num?)?.toInt() ?? 0;
+        scans += (q['qr_scan_count'] as num?)?.toInt() ?? 0;
       }
 
       if (!mounted) return;

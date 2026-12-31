@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
@@ -99,35 +100,71 @@ class _AggregatorsScreenState extends State<AggregatorsScreen> {
     List<Map<String, dynamic>> storeRows = [];
     List<Map<String, dynamic>> orderRows = [];
 
+    var sOk = false;
+    var oOk = false;
+    Object? firstErr;
     if (ConnectivityService().isOnline.value) {
-      try {
-        final sRes = await SupabaseConfig.client
-            .from('aggregator_stores')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('provider');
-        storeRows = List<Map<String, dynamic>>.from(sRes);
-        await OfflineSyncManager().saveSnapshot('aggregator_stores', rid, storeRows);
-
-        final oRes = await SupabaseConfig.client
-            .from('aggregator_orders')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('created_at', ascending: false)
-            .limit(80);
-        orderRows = List<Map<String, dynamic>>.from(oRes);
-        await OfflineSyncManager().saveSnapshot('aggregator_orders', rid, orderRows);
+      await Future.wait<void>([
+        () async {
+          try {
+            final sRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('aggregator_stores')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .order('provider'),
+            );
+            storeRows = List<Map<String, dynamic>>.from(sRes);
+            sOk = true;
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('aggregator_stores', rid, storeRows)
+                  .catchError((Object e) {
+                debugPrint('[AggregatorsScreen] stores cache note: $e');
+              }),
+            );
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[AggregatorsScreen] stores load error: $e');
+          }
+        }(),
+        () async {
+          try {
+            final oRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('aggregator_orders')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .order('created_at', ascending: false)
+                  .limit(80),
+            );
+            orderRows = List<Map<String, dynamic>>.from(oRes);
+            oOk = true;
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('aggregator_orders', rid, orderRows)
+                  .catchError((Object e) {
+                debugPrint('[AggregatorsScreen] orders cache note: $e');
+              }),
+            );
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[AggregatorsScreen] orders load error: $e');
+          }
+        }(),
+      ]);
+      if (sOk || oOk) {
         ConnectivityService().reportNetworkSuccess();
-      } catch (e) {
-        debugPrint('[AggregatorsScreen] load error: $e');
+      } else if (firstErr != null &&
+          SupabaseConfig.isTransientNetworkError(firstErr!)) {
         ConnectivityService().reportNetworkFailure();
       }
     }
 
-    if (storeRows.isEmpty) {
+    if (!sOk) {
       storeRows = await OfflineSyncManager().loadSnapshot('aggregator_stores', rid);
     }
-    if (orderRows.isEmpty) {
+    if (!oOk) {
       orderRows = await OfflineSyncManager().loadSnapshot('aggregator_orders', rid);
     }
 

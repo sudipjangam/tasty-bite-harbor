@@ -52,11 +52,13 @@ class SettingsService {
 
     if (userId != null && userId.isNotEmpty) {
       try {
-        final r = await SupabaseConfig.client
-            .from('profiles')
-            .select()
-            .eq('id', userId)
-            .maybeSingle();
+        final r = await SupabaseConfig.runRead(
+          () => SupabaseConfig.client
+              .from('profiles')
+              .select()
+              .eq('id', userId)
+              .maybeSingle(),
+        );
         if (r != null) profile = Map<String, dynamic>.from(r);
       } catch (e) {
         debugPrint('[SettingsService] profile note: $e');
@@ -73,11 +75,13 @@ class SettingsService {
     final results = await Future.wait<void>([
       () async {
         try {
-          final r = await SupabaseConfig.client
-              .from('restaurants')
-              .select()
-              .eq('id', rid)
-              .maybeSingle();
+          final r = await SupabaseConfig.runRead(
+            () => SupabaseConfig.client
+                .from('restaurants')
+                .select()
+                .eq('id', rid)
+                .maybeSingle(),
+          );
           if (r != null) restaurant = Map<String, dynamic>.from(r);
         } catch (e) {
           debugPrint('[SettingsService] restaurant note: $e');
@@ -85,13 +89,15 @@ class SettingsService {
       }(),
       () async {
         try {
-          final r = await SupabaseConfig.client
-              .from('restaurant_subscriptions')
-              .select('*, subscription_plans(*)')
-              .eq('restaurant_id', rid)
-              .order('created_at', ascending: false)
-              .limit(1)
-              .maybeSingle();
+          final r = await SupabaseConfig.runRead(
+            () => SupabaseConfig.client
+                .from('restaurant_subscriptions')
+                .select('*, subscription_plans(*)')
+                .eq('restaurant_id', rid)
+                .order('created_at', ascending: false)
+                .limit(1)
+                .maybeSingle(),
+          );
           if (r != null) subscription = Map<String, dynamic>.from(r);
         } catch (e) {
           debugPrint('[SettingsService] subscription note: $e');
@@ -99,11 +105,13 @@ class SettingsService {
       }(),
       () async {
         try {
-          final r = await SupabaseConfig.client
-              .from('restaurant_settings')
-              .select()
-              .eq('restaurant_id', rid)
-              .maybeSingle();
+          final r = await SupabaseConfig.runRead(
+            () => SupabaseConfig.client
+                .from('restaurant_settings')
+                .select()
+                .eq('restaurant_id', rid)
+                .maybeSingle(),
+          );
           if (r != null) restaurantSettings = Map<String, dynamic>.from(r);
         } catch (e) {
           debugPrint('[SettingsService] restaurant_settings note: $e');
@@ -111,11 +119,13 @@ class SettingsService {
       }(),
       () async {
         try {
-          final r = await SupabaseConfig.client
-              .from('payment_settings')
-              .select()
-              .eq('restaurant_id', rid)
-              .maybeSingle();
+          final r = await SupabaseConfig.runRead(
+            () => SupabaseConfig.client
+                .from('payment_settings')
+                .select()
+                .eq('restaurant_id', rid)
+                .maybeSingle(),
+          );
           if (r != null) paymentSettings = Map<String, dynamic>.from(r);
         } catch (e) {
           debugPrint('[SettingsService] payment_settings note: $e');
@@ -123,11 +133,13 @@ class SettingsService {
       }(),
       () async {
         try {
-          final r = await SupabaseConfig.client
-              .from('scheduled_report_settings')
-              .select()
-              .eq('restaurant_id', rid)
-              .maybeSingle();
+          final r = await SupabaseConfig.runRead(
+            () => SupabaseConfig.client
+                .from('scheduled_report_settings')
+                .select()
+                .eq('restaurant_id', rid)
+                .maybeSingle(),
+          );
           if (r != null) scheduledReport = Map<String, dynamic>.from(r);
         } catch (e) {
           debugPrint('[SettingsService] scheduled_report note: $e');
@@ -146,10 +158,12 @@ class SettingsService {
       }(),
       () async {
         try {
-          final rows = await SupabaseConfig.client
-              .from('qr_codes')
-              .select('id, is_active, qr_scan_count')
-              .eq('restaurant_id', rid);
+          final rows = await SupabaseConfig.runRead(
+            () => SupabaseConfig.client
+                .from('qr_codes')
+                .select('id, is_active, qr_scan_count')
+                .eq('restaurant_id', rid),
+          );
           for (final q in List<Map<String, dynamic>>.from(rows)) {
             if (q['is_active'] == true) activeQr++;
             totalScans += (q['qr_scan_count'] as num?)?.toInt() ?? 0;
@@ -160,12 +174,14 @@ class SettingsService {
       }(),
       () async {
         try {
-          final rows = await SupabaseConfig.client
-              .from('audit_logs')
-              .select()
-              .eq('restaurant_id', rid)
-              .order('created_at', ascending: false)
-              .limit(60);
+          final rows = await SupabaseConfig.runRead(
+            () => SupabaseConfig.client
+                .from('audit_logs')
+                .select()
+                .eq('restaurant_id', rid)
+                .order('created_at', ascending: false)
+                .limit(60),
+          );
           auditLogs = List<Map<String, dynamic>>.from(rows);
         } catch (e) {
           debugPrint('[SettingsService] audit_logs note: $e');

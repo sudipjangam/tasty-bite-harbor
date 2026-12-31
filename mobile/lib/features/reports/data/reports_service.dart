@@ -334,14 +334,16 @@ class ReportsService {
     String rid,
     DateTimeRange range,
   ) async {
-    final res = await SupabaseConfig.client
-        .from('orders')
-        .select()
-        .eq('restaurant_id', rid)
-        .gte('created_at', range.start.toUtc().toIso8601String())
-        .lte('created_at', range.end.toUtc().toIso8601String())
-        .order('created_at', ascending: false)
-        .limit(2000);
+    final res = await SupabaseConfig.runRead(
+      () => SupabaseConfig.client
+          .from('orders')
+          .select()
+          .eq('restaurant_id', rid)
+          .gte('created_at', range.start.toUtc().toIso8601String())
+          .lte('created_at', range.end.toUtc().toIso8601String())
+          .order('created_at', ascending: false)
+          .limit(2000),
+    );
     return List<Map<String, dynamic>>.from(res);
   }
 
@@ -351,16 +353,18 @@ class ReportsService {
     DateTimeRange? range,
     int limit = 1000,
   }) async {
-    var q = SupabaseConfig.client
-        .from(tableName)
-        .select()
-        .eq('restaurant_id', rid);
-    if (range != null) {
-      q = q
-          .gte('created_at', range.start.toUtc().toIso8601String())
-          .lte('created_at', range.end.toUtc().toIso8601String());
-    }
-    final res = await q.limit(limit);
+    final res = await SupabaseConfig.runRead(() {
+      var q = SupabaseConfig.client
+          .from(tableName)
+          .select()
+          .eq('restaurant_id', rid);
+      if (range != null) {
+        q = q
+            .gte('created_at', range.start.toUtc().toIso8601String())
+            .lte('created_at', range.end.toUtc().toIso8601String());
+      }
+      return q.limit(limit);
+    });
     return List<Map<String, dynamic>>.from(res);
   }
 
@@ -373,14 +377,16 @@ class ReportsService {
         ? DateTime(now.year, now.month, now.day)
         : DateTime(now.year, now.month, now.day).subtract(Duration(days: days));
     try {
-      final res = await SupabaseConfig.client
-          .from('bill_cancellation_logs')
-          .select(
-              'id, restaurant_name, bill_number, customer_name, bill_amount, payment_method, attempt_status, attempted_by_name, staff_role, reason, items_summary, created_at')
-          .eq('restaurant_id', rid)
-          .gte('created_at', since.toUtc().toIso8601String())
-          .order('created_at', ascending: false)
-          .limit(200);
+      final res = await SupabaseConfig.runRead(
+        () => SupabaseConfig.client
+            .from('bill_cancellation_logs')
+            .select(
+                'id, restaurant_name, bill_number, customer_name, bill_amount, payment_method, attempt_status, attempted_by_name, staff_role, reason, items_summary, created_at')
+            .eq('restaurant_id', rid)
+            .gte('created_at', since.toUtc().toIso8601String())
+            .order('created_at', ascending: false)
+            .limit(200),
+      );
       return List<Map<String, dynamic>>.from(res)
           .map(BillCancelLogModel.fromMap)
           .toList();

@@ -65,10 +65,12 @@ class InventoryService {
         );
         rows = List<Map<String, dynamic>>.from(res);
         fromServer = true;
-        await OfflineSyncManager().saveSnapshot(
-          'inventory_items',
-          restaurantId,
-          rows,
+        unawaited(
+          OfflineSyncManager()
+              .saveSnapshot('inventory_items', restaurantId, rows)
+              .catchError((Object e) {
+            debugPrint('[InventoryService] snapshot save note: $e');
+          }),
         );
         ConnectivityService().reportNetworkSuccess();
       } catch (e) {
@@ -342,12 +344,16 @@ class InventoryService {
       });
     }
 
+    // Process materials sequentially so duplicate item IDs read updated stock
+    // and consumption transactions are only recorded after stock deduction succeeds.
     for (final m in materials) {
-      final cur = await SupabaseConfig.client
-          .from('inventory_items')
-          .select('quantity')
-          .eq('id', m.inventoryItemId)
-          .single();
+      final cur = await SupabaseConfig.runRead(
+        () => SupabaseConfig.client
+            .from('inventory_items')
+            .select('quantity')
+            .eq('id', m.inventoryItemId)
+            .single(),
+      );
       final curQty = (cur['quantity'] as num?)?.toDouble() ?? 0;
       await SupabaseConfig.client.from('inventory_items').update({
         'quantity': (curQty - m.quantity).clamp(0, double.infinity),
@@ -453,6 +459,8 @@ class InventoryService {
     required InventoryItem item,
     required InventoryLotModel lot,
   }) async {
+    // Sequential order ensures lot/waste records are not written if stock deduction fails.
+    // (Full multi-table atomicity requires a transactional Postgres RPC.)
     final wasteQty = lot.quantityRemaining;
     await SupabaseConfig.client.from('inventory_items').update({
       'quantity': max(0.0, item.quantity - wasteQty),
@@ -900,6 +908,7 @@ class InventoryService {
         targetItemId = created['id'].toString();
       }
 
+      // Insert purchase transaction BEFORE FIFO lot so a failed transaction never creates an orphan/duplicate lot on retry
       await SupabaseConfig.client.from('inventory_transactions').insert({
         'restaurant_id': restaurantId,
         'inventory_item_id': targetItemId,
@@ -926,10 +935,12 @@ class InventoryService {
           'quantity_remaining': storeQty,
           'unit_cost': ratePerUnit,
           'supplier_id': supplierId,
-          'expiry_date': (item.expiryDate != null && item.expiryDate!.isNotEmpty)
-              ? item.expiryDate
-              : null,
-          'notes': 'Bill #${invoiceNumber?.isNotEmpty == true ? invoiceNumber : "N/A"}',
+          'expiry_date':
+              (item.expiryDate != null && item.expiryDate!.isNotEmpty)
+                  ? item.expiryDate
+                  : null,
+          'notes':
+              'Bill #${invoiceNumber?.isNotEmpty == true ? invoiceNumber : "N/A"}',
         });
       } catch (e) {
         debugPrint('[InventoryService] FIFO lot skipped: $e');

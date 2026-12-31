@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -85,67 +86,145 @@ class _DashboardScreenState extends State<DashboardScreen> {
       List<Map<String, dynamic>> tables = [];
       List<Map<String, dynamic>> tickets = [];
 
-      if (ConnectivityService().isOnline.value) {
-        try {
-          final results = await Future.wait([
-            SupabaseConfig.client
-                .from('orders')
-                .select(
-                  'id, order_number, customer_name, status, total, created_at, order_type, source',
-                )
-                .eq('restaurant_id', restaurantId)
-                .gte('created_at', startTodayUtc)
-                .order('created_at', ascending: false),
-            SupabaseConfig.client
-                .from('restaurant_tables')
-                .select('id, name, status')
-                .eq('restaurant_id', restaurantId),
-            SupabaseConfig.client
-                .from('kitchen_orders')
-                .select('id, status')
-                .eq('restaurant_id', restaurantId)
-                .inFilter('status', ['new', 'pending', 'cooking', 'preparing']),
-          ]);
-          todayOrders = List<Map<String, dynamic>>.from(results[0]);
-          tables = List<Map<String, dynamic>>.from(results[1]);
-          tickets = List<Map<String, dynamic>>.from(results[2]);
+      var ordersOk = false;
+      var tablesOk = false;
+      var ticketsOk = false;
+      Object? firstError;
 
-          await OfflineSyncManager()
-              .saveSnapshot('orders', restaurantId, todayOrders);
-          await OfflineSyncManager()
-              .saveSnapshot('restaurant_tables', restaurantId, tables);
-          await OfflineSyncManager()
-              .saveSnapshot('kitchen_orders', restaurantId, tickets);
+      if (ConnectivityService().isOnline.value) {
+
+        await Future.wait<void>([
+          () async {
+            try {
+              final res = await SupabaseConfig.runRead(
+                () => SupabaseConfig.client
+                    .from('orders')
+                    .select(
+                      'id, order_number, customer_name, status, total, created_at, order_type, source',
+                    )
+                    .eq('restaurant_id', restaurantId)
+                    .gte('created_at', startTodayUtc)
+                    .order('created_at', ascending: false),
+              );
+              todayOrders = List<Map<String, dynamic>>.from(res);
+              ordersOk = true;
+              // Use dedicated snapshot key so trimmed dashboard rows never overwrite full POS/Orders cache
+              unawaited(
+                OfflineSyncManager()
+                    .saveSnapshot('dashboard_orders', restaurantId, todayOrders)
+                    .catchError((Object e) {
+                  debugPrint('[DashboardScreen] orders cache note: $e');
+                }),
+              );
+            } catch (e) {
+              firstError ??= e;
+            }
+          }(),
+          () async {
+            try {
+              final res = await SupabaseConfig.runRead(
+                () => SupabaseConfig.client
+                    .from('restaurant_tables')
+                    .select('id, name, status')
+                    .eq('restaurant_id', restaurantId),
+              );
+              tables = List<Map<String, dynamic>>.from(res);
+              tablesOk = true;
+              unawaited(
+                OfflineSyncManager()
+                    .saveSnapshot('dashboard_tables', restaurantId, tables)
+                    .catchError((Object e) {
+                  debugPrint('[DashboardScreen] tables cache note: $e');
+                }),
+              );
+            } catch (e) {
+              firstError ??= e;
+            }
+          }(),
+          () async {
+            try {
+              final res = await SupabaseConfig.runRead(
+                () => SupabaseConfig.client
+                    .from('kitchen_orders')
+                    .select('id, status')
+                    .eq('restaurant_id', restaurantId)
+                    .inFilter(
+                      'status',
+                      ['new', 'pending', 'cooking', 'preparing'],
+                    ),
+              );
+              tickets = List<Map<String, dynamic>>.from(res);
+              ticketsOk = true;
+              unawaited(
+                OfflineSyncManager()
+                    .saveSnapshot(
+                      'dashboard_kitchen_orders',
+                      restaurantId,
+                      tickets,
+                    )
+                    .catchError((Object e) {
+                  debugPrint('[DashboardScreen] tickets cache note: $e');
+                }),
+              );
+            } catch (e) {
+              firstError ??= e;
+            }
+          }(),
+        ]);
+
+        if (ordersOk || tablesOk || ticketsOk) {
           ConnectivityService().reportNetworkSuccess();
-        } catch (e) {
-          debugPrint('[DashboardScreen] Supabase fetch fallback: $e');
-          ConnectivityService().reportNetworkFailure();
+        } else if (firstError != null) {
+          debugPrint('[DashboardScreen] Supabase fetch fallback: $firstError');
+          if (SupabaseConfig.isTransientNetworkError(firstError!)) {
+            ConnectivityService().reportNetworkFailure();
+          }
         }
       }
 
-      if (todayOrders.isEmpty) {
-        todayOrders =
-            await OfflineSyncManager().loadSnapshot('orders', restaurantId);
-      }
-      todayOrders = await OfflineSyncManager().mergeWithMirrors(
-        'orders',
-        restaurantId,
-        todayOrders,
-      );
-
-      if (tables.isEmpty) {
-        tables = await OfflineSyncManager()
-            .loadSnapshot('restaurant_tables', restaurantId);
-      }
-      if (tickets.isEmpty) {
-        tickets = await OfflineSyncManager()
-            .loadSnapshot('kitchen_orders', restaurantId);
-      }
-      tickets = await OfflineSyncManager().mergeWithMirrors(
-        'kitchen_orders',
-        restaurantId,
-        tickets,
-      );
+      // Fall back to cache ONLY when a read failed/ran offline; a successful empty response is authoritative
+      await Future.wait<void>([
+        () async {
+          if (!ordersOk) {
+            todayOrders = await OfflineSyncManager()
+                .loadSnapshot('dashboard_orders', restaurantId);
+            if (todayOrders.isEmpty) {
+              todayOrders = await OfflineSyncManager()
+                  .loadSnapshot('orders', restaurantId);
+            }
+          }
+          todayOrders = await OfflineSyncManager().mergeWithMirrors(
+            'orders',
+            restaurantId,
+            todayOrders,
+          );
+        }(),
+        () async {
+          if (!tablesOk) {
+            tables = await OfflineSyncManager()
+                .loadSnapshot('dashboard_tables', restaurantId);
+            if (tables.isEmpty) {
+              tables = await OfflineSyncManager()
+                  .loadSnapshot('restaurant_tables', restaurantId);
+            }
+          }
+        }(),
+        () async {
+          if (!ticketsOk) {
+            tickets = await OfflineSyncManager()
+                .loadSnapshot('dashboard_kitchen_orders', restaurantId);
+            if (tickets.isEmpty) {
+              tickets = await OfflineSyncManager()
+                  .loadSnapshot('kitchen_orders', restaurantId);
+            }
+          }
+          tickets = await OfflineSyncManager().mergeWithMirrors(
+            'kitchen_orders',
+            restaurantId,
+            tickets,
+          );
+        }(),
+      ]);
 
       final validRevenueOrders = todayOrders.where((o) {
         final s = (o['status'] ?? '').toString().toLowerCase();

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
@@ -112,33 +113,70 @@ class _SuppliersScreenState extends State<SuppliersScreen>
     List<Map<String, dynamic>> supRows = [];
     List<Map<String, dynamic>> poRows = [];
 
+    var sOk = false;
+    var pOk = false;
+    Object? firstErr;
     if (ConnectivityService().isOnline.value) {
-      try {
-        final sRes = await SupabaseConfig.client
-            .from('suppliers')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('name');
-        supRows = List<Map<String, dynamic>>.from(sRes);
-        await OfflineSyncManager().saveSnapshot('suppliers', rid, supRows);
-
-        final pRes = await SupabaseConfig.client
-            .from('supplier_orders')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('order_date', ascending: false);
-        poRows = List<Map<String, dynamic>>.from(pRes);
-        await OfflineSyncManager().saveSnapshot('supplier_orders', rid, poRows);
+      await Future.wait<void>([
+        () async {
+          try {
+            final sRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('suppliers')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .order('name'),
+            );
+            supRows = List<Map<String, dynamic>>.from(sRes);
+            sOk = true;
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('suppliers', rid, supRows)
+                  .catchError((Object e) {
+                debugPrint('[SuppliersScreen] suppliers cache note: $e');
+              }),
+            );
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[SuppliersScreen] suppliers load error: $e');
+          }
+        }(),
+        () async {
+          try {
+            final pRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('supplier_orders')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .order('order_date', ascending: false),
+            );
+            poRows = List<Map<String, dynamic>>.from(pRes);
+            pOk = true;
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('supplier_orders', rid, poRows)
+                  .catchError((Object e) {
+                debugPrint('[SuppliersScreen] supplier_orders cache note: $e');
+              }),
+            );
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[SuppliersScreen] supplier_orders load error: $e');
+          }
+        }(),
+      ]);
+      if (sOk || pOk) {
         ConnectivityService().reportNetworkSuccess();
-      } catch (_) {
+      } else if (firstErr != null &&
+          SupabaseConfig.isTransientNetworkError(firstErr!)) {
         ConnectivityService().reportNetworkFailure();
       }
     }
 
-    if (supRows.isEmpty) {
+    if (!sOk) {
       supRows = await OfflineSyncManager().loadSnapshot('suppliers', rid);
     }
-    if (poRows.isEmpty) {
+    if (!pOk) {
       poRows = await OfflineSyncManager().loadSnapshot('supplier_orders', rid);
     }
 

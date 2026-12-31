@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -105,35 +106,76 @@ class _FinancialScreenState extends State<FinancialScreen> {
     List<Map<String, dynamic>> orderRows = [];
     List<Map<String, dynamic>> expRows = [];
 
+    var oOk = false;
+    var eOk = false;
+    Object? firstErr;
     if (ConnectivityService().isOnline.value) {
-      try {
-        final oRes = await SupabaseConfig.client
-            .from('orders')
-            .select()
-            .eq('restaurant_id', rid)
-            .gte('created_at', start)
-            .order('created_at', ascending: false);
-        orderRows = List<Map<String, dynamic>>.from(oRes);
-        await OfflineSyncManager().saveSnapshot('orders', rid, orderRows);
-
-        final eRes = await SupabaseConfig.client
-            .from('expenses')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('expense_date', ascending: false);
-        expRows = List<Map<String, dynamic>>.from(eRes);
-        await OfflineSyncManager().saveSnapshot('expenses', rid, expRows);
-
+      await Future.wait<void>([
+        () async {
+          try {
+            final oRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('orders')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .gte('created_at', start)
+                  .order('created_at', ascending: false),
+            );
+            orderRows = List<Map<String, dynamic>>.from(oRes);
+            oOk = true;
+            // Dedicated key so multi-day financial cache never overwrites today's orders snapshot
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('financial_orders', rid, orderRows)
+                  .catchError((Object e) {
+                debugPrint('[FinancialScreen] orders snapshot note: $e');
+              }),
+            );
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[FinancialScreen] orders load error: $e');
+          }
+        }(),
+        () async {
+          try {
+            final eRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('expenses')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .order('expense_date', ascending: false),
+            );
+            expRows = List<Map<String, dynamic>>.from(eRes);
+            eOk = true;
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('expenses', rid, expRows)
+                  .catchError((Object e) {
+                debugPrint('[FinancialScreen] expenses snapshot note: $e');
+              }),
+            );
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[FinancialScreen] expenses load error: $e');
+          }
+        }(),
+      ]);
+      if (oOk || eOk) {
         ConnectivityService().reportNetworkSuccess();
-      } catch (_) {
+      } else if (firstErr != null &&
+          SupabaseConfig.isTransientNetworkError(firstErr!)) {
         ConnectivityService().reportNetworkFailure();
       }
     }
 
-    if (orderRows.isEmpty) {
-      orderRows = await OfflineSyncManager().loadSnapshot('orders', rid);
+    if (!oOk) {
+      orderRows =
+          await OfflineSyncManager().loadSnapshot('financial_orders', rid);
+      if (orderRows.isEmpty) {
+        orderRows = await OfflineSyncManager().loadSnapshot('orders', rid);
+      }
     }
-    if (expRows.isEmpty) {
+    if (!eOk) {
       expRows = await OfflineSyncManager().loadSnapshot('expenses', rid);
     }
 
@@ -233,7 +275,34 @@ class _FinancialScreenState extends State<FinancialScreen> {
                 upiTotal: summary.upiTotal,
                 cardTotal: summary.cardTotal,
               );
-              await ThermalPrinterService().printBuffer(bytes: bytes);
+              final messenger = ScaffoldMessenger.of(context);
+              messenger
+                ..hideCurrentSnackBar()
+                ..showSnackBar(
+                  const SnackBar(
+                    content: Text('Sending P&L report to printer...'),
+                    duration: Duration(seconds: 2),
+                  ),
+                );
+              ThermalPrinterService().printBufferBackground(
+                bytes: bytes,
+                onDone: (ok) {
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context)
+                    ..hideCurrentSnackBar()
+                    ..showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          ok
+                              ? 'P&L report printed ✓'
+                              : 'Connect printer in Settings to print report',
+                        ),
+                        backgroundColor:
+                            ok ? AppColors.available : AppColors.warning,
+                      ),
+                    );
+                },
+              );
             },
             icon: const Icon(LucideIcons.printer, size: 19),
           ),

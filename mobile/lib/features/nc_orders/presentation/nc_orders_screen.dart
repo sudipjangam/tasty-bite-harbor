@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
@@ -78,24 +79,41 @@ class _NCOrdersScreenState extends State<NCOrdersScreen> {
     setState(() => _loading = true);
 
     List<Map<String, dynamic>> rows = [];
+    var loadedOk = false;
     if (ConnectivityService().isOnline.value) {
       try {
-        final res = await SupabaseConfig.client
-            .from('orders')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('created_at', ascending: false)
-            .limit(200);
+        final res = await SupabaseConfig.runRead(
+          () => SupabaseConfig.client
+              .from('orders')
+              .select()
+              .eq('restaurant_id', rid)
+              .order('created_at', ascending: false)
+              .limit(200),
+        );
         rows = List<Map<String, dynamic>>.from(res);
-        await OfflineSyncManager().saveSnapshot('orders', rid, rows);
+        loadedOk = true;
+        // Dedicated key so NC-limit fetch does not overwrite OrdersScreen cache
+        unawaited(
+          OfflineSyncManager()
+              .saveSnapshot('nc_orders', rid, rows)
+              .catchError((Object e) {
+            debugPrint('[NCOrdersScreen] snapshot note: $e');
+          }),
+        );
         ConnectivityService().reportNetworkSuccess();
-      } catch (_) {
-        ConnectivityService().reportNetworkFailure();
+      } catch (e) {
+        debugPrint('[NCOrdersScreen] load error: $e');
+        if (SupabaseConfig.isTransientNetworkError(e)) {
+          ConnectivityService().reportNetworkFailure();
+        }
       }
     }
 
-    if (rows.isEmpty) {
-      rows = await OfflineSyncManager().loadSnapshot('orders', rid);
+    if (!loadedOk) {
+      rows = await OfflineSyncManager().loadSnapshot('nc_orders', rid);
+      if (rows.isEmpty) {
+        rows = await OfflineSyncManager().loadSnapshot('orders', rid);
+      }
     }
     rows = await OfflineSyncManager().mergeWithMirrors('orders', rid, rows);
 

@@ -471,6 +471,7 @@ class TableManagementService {
             })
         .toList();
 
+    // Update parent order first, then release kitchen ticket & table in parallel
     await SupabaseConfig.client.from('orders').update({
       'status': 'completed',
       'payment_status': 'paid',
@@ -479,20 +480,22 @@ class TableManagementService {
       'updated_at': nowIso,
     }).eq('id', orderId);
 
-    // Close linked kitchen orders for clean 2-way sync.
-    try {
-      await SupabaseConfig.client.from('kitchen_orders').update({
-        'status': 'completed',
+    await Future.wait<void>([
+      () async {
+        try {
+          await SupabaseConfig.client.from('kitchen_orders').update({
+            'status': 'completed',
+            'updated_at': nowIso,
+          }).eq('order_id', orderId).neq('status', 'cancelled');
+        } catch (e) {
+          debugPrint('[TableManagementService] close KOT note: $e');
+        }
+      }(),
+      SupabaseConfig.client.from('restaurant_tables').update({
+        'status': 'available',
         'updated_at': nowIso,
-      }).eq('order_id', orderId).neq('status', 'cancelled');
-    } catch (e) {
-      debugPrint('[TableManagementService] close KOT note: $e');
-    }
-
-    await SupabaseConfig.client.from('restaurant_tables').update({
-      'status': 'available',
-      'updated_at': nowIso,
-    }).eq('id', tableId);
+      }).eq('id', tableId),
+    ]);
   }
 
   // ===== Reservations =====

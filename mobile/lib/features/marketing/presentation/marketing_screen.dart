@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
@@ -100,26 +101,47 @@ class _MarketingScreenState extends State<MarketingScreen>
     List<Map<String, dynamic>> sentRows = [];
 
     if (ConnectivityService().isOnline.value) {
-      try {
-        final cRes = await SupabaseConfig.client
-            .from('promotion_campaigns')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('created_at', ascending: false);
-        campRows = List<Map<String, dynamic>>.from(cRes);
-        await OfflineSyncManager()
-            .saveSnapshot('promotion_campaigns', rid, campRows);
-
-        final sRes = await SupabaseConfig.client
-            .from('sent_promotions')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('sent_date', ascending: false)
-            .limit(80);
-        sentRows = List<Map<String, dynamic>>.from(sRes);
-        await OfflineSyncManager().saveSnapshot('sent_promotions', rid, sentRows);
+      var cOk = false;
+      var sOk = false;
+      await Future.wait<void>([
+        () async {
+          try {
+            final cRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('promotion_campaigns')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .order('created_at', ascending: false),
+            );
+            campRows = List<Map<String, dynamic>>.from(cRes);
+            cOk = true;
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('promotion_campaigns', rid, campRows),
+            );
+          } catch (_) {}
+        }(),
+        () async {
+          try {
+            final sRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('sent_promotions')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .order('sent_date', ascending: false)
+                  .limit(80),
+            );
+            sentRows = List<Map<String, dynamic>>.from(sRes);
+            sOk = true;
+            unawaited(
+              OfflineSyncManager().saveSnapshot('sent_promotions', rid, sentRows),
+            );
+          } catch (_) {}
+        }(),
+      ]);
+      if (cOk || sOk) {
         ConnectivityService().reportNetworkSuccess();
-      } catch (_) {
+      } else {
         ConnectivityService().reportNetworkFailure();
       }
     }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
@@ -65,13 +66,15 @@ class _CustomersScreenState extends State<CustomersScreen> {
     List<Map<String, dynamic>> rows = [];
     if (ConnectivityService().isOnline.value) {
       try {
-        final res = await SupabaseConfig.client
-            .from('customers')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('created_at', ascending: false);
+        final res = await SupabaseConfig.runRead(
+          () => SupabaseConfig.client
+              .from('customers')
+              .select()
+              .eq('restaurant_id', rid)
+              .order('created_at', ascending: false),
+        );
         rows = List<Map<String, dynamic>>.from(res);
-        await OfflineSyncManager().saveSnapshot('customers', rid, rows);
+        unawaited(OfflineSyncManager().saveSnapshot('customers', rid, rows));
         ConnectivityService().reportNetworkSuccess();
       } catch (e) {
         debugPrint('[CustomersScreen] load error: $e');

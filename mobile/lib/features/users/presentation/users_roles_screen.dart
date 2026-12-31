@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:lucide_icons/lucide_icons.dart';
@@ -102,44 +103,96 @@ class _UsersRolesScreenState extends State<UsersRolesScreen>
     List<Map<String, dynamic>> roleRows = [];
     List<Map<String, dynamic>> compRows = [];
 
+    var uOk = false;
+    var rOk = false;
+    var cOk = false;
+    Object? firstErr;
     if (ConnectivityService().isOnline.value) {
-      try {
-        final uRes = await SupabaseConfig.client
-            .from('profiles')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('first_name');
-        userRows = List<Map<String, dynamic>>.from(uRes);
-        await OfflineSyncManager().saveSnapshot('profiles', rid, userRows);
-
-        final rRes = await SupabaseConfig.client
-            .from('roles')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('name');
-        roleRows = List<Map<String, dynamic>>.from(rRes);
-        await OfflineSyncManager().saveSnapshot('roles', rid, roleRows);
-
-        final cRes = await SupabaseConfig.client
-            .from('app_components')
-            .select('id, name, description')
-            .order('name');
-        compRows = List<Map<String, dynamic>>.from(cRes);
-        await OfflineSyncManager().saveSnapshot('app_components', rid, compRows);
-
+      await Future.wait<void>([
+        () async {
+          try {
+            final uRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('profiles')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .order('first_name'),
+            );
+            userRows = List<Map<String, dynamic>>.from(uRes);
+            uOk = true;
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('profiles', rid, userRows)
+                  .catchError((Object e) {
+                debugPrint('[UsersRolesScreen] profiles cache note: $e');
+              }),
+            );
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[UsersRolesScreen] profiles load error: $e');
+          }
+        }(),
+        () async {
+          try {
+            final rRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('roles')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .order('name'),
+            );
+            roleRows = List<Map<String, dynamic>>.from(rRes);
+            rOk = true;
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('roles', rid, roleRows)
+                  .catchError((Object e) {
+                debugPrint('[UsersRolesScreen] roles cache note: $e');
+              }),
+            );
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[UsersRolesScreen] roles load error: $e');
+          }
+        }(),
+        () async {
+          try {
+            final cRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('app_components')
+                  .select('id, name, description')
+                  .order('name'),
+            );
+            compRows = List<Map<String, dynamic>>.from(cRes);
+            cOk = true;
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('app_components', rid, compRows)
+                  .catchError((Object e) {
+                debugPrint('[UsersRolesScreen] app_components cache note: $e');
+              }),
+            );
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[UsersRolesScreen] app_components load error: $e');
+          }
+        }(),
+      ]);
+      if (uOk || rOk || cOk) {
         ConnectivityService().reportNetworkSuccess();
-      } catch (_) {
+      } else if (firstErr != null &&
+          SupabaseConfig.isTransientNetworkError(firstErr!)) {
         ConnectivityService().reportNetworkFailure();
       }
     }
 
-    if (userRows.isEmpty) {
+    if (!uOk) {
       userRows = await OfflineSyncManager().loadSnapshot('profiles', rid);
     }
-    if (roleRows.isEmpty) {
+    if (!rOk) {
       roleRows = await OfflineSyncManager().loadSnapshot('roles', rid);
     }
-    if (compRows.isEmpty) {
+    if (!cOk) {
       compRows = await OfflineSyncManager().loadSnapshot('app_components', rid);
     }
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
@@ -103,25 +104,45 @@ class _RoomsScreenState extends State<RoomsScreen>
     List<Map<String, dynamic>> orderRows = [];
 
     if (ConnectivityService().isOnline.value) {
-      try {
-        final rRes = await SupabaseConfig.client
-            .from('rooms')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('name');
-        roomRows = List<Map<String, dynamic>>.from(rRes);
-        await OfflineSyncManager().saveSnapshot('rooms', rid, roomRows);
-
-        final fRes = await SupabaseConfig.client
-            .from('room_food_orders')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('created_at', ascending: false)
-            .limit(50);
-        orderRows = List<Map<String, dynamic>>.from(fRes);
-        await OfflineSyncManager().saveSnapshot('room_food_orders', rid, orderRows);
+      var rOk = false;
+      var fOk = false;
+      await Future.wait<void>([
+        () async {
+          try {
+            final rRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('rooms')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .order('name'),
+            );
+            roomRows = List<Map<String, dynamic>>.from(rRes);
+            rOk = true;
+            unawaited(OfflineSyncManager().saveSnapshot('rooms', rid, roomRows));
+          } catch (_) {}
+        }(),
+        () async {
+          try {
+            final fRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('room_food_orders')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .order('created_at', ascending: false)
+                  .limit(50),
+            );
+            orderRows = List<Map<String, dynamic>>.from(fRes);
+            fOk = true;
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('room_food_orders', rid, orderRows),
+            );
+          } catch (_) {}
+        }(),
+      ]);
+      if (rOk || fOk) {
         ConnectivityService().reportNetworkSuccess();
-      } catch (_) {
+      } else {
         ConnectivityService().reportNetworkFailure();
       }
     }

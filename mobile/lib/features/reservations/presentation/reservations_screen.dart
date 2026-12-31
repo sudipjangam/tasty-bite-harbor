@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
@@ -127,58 +128,130 @@ class _ReservationsScreenState extends State<ReservationsScreen>
     List<Map<String, dynamic>> rrRows = [];
     List<Map<String, dynamic>> tblRows = [];
 
+    var trOk = false;
+    var wlOk = false;
+    var rrOk = false;
+    var tbOk = false;
+    Object? firstErr;
     if (ConnectivityService().isOnline.value) {
-      try {
-        final trRes = await SupabaseConfig.client
-            .from('table_reservations')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('reservation_date', ascending: false);
-        trRows = List<Map<String, dynamic>>.from(trRes);
-        await OfflineSyncManager().saveSnapshot('table_reservations', rid, trRows);
-
-        final wlRes = await SupabaseConfig.client
-            .from('waitlist')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('created_at', ascending: false);
-        wlRows = List<Map<String, dynamic>>.from(wlRes);
-        await OfflineSyncManager().saveSnapshot('waitlist', rid, wlRows);
-
-        final rrRes = await SupabaseConfig.client
-            .from('reservations')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('start_time', ascending: false);
-        rrRows = List<Map<String, dynamic>>.from(rrRes);
-        await OfflineSyncManager().saveSnapshot('reservations', rid, rrRows);
-
-        final tbRes = await SupabaseConfig.client
-            .from('restaurant_tables')
-            .select('id, name, capacity, status')
-            .eq('restaurant_id', rid)
-            .order('name');
-        tblRows = List<Map<String, dynamic>>.from(tbRes);
-        await OfflineSyncManager().saveSnapshot('restaurant_tables', rid, tblRows);
-
+      await Future.wait<void>([
+        () async {
+          try {
+            final trRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('table_reservations')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .order('reservation_date', ascending: false),
+            );
+            trRows = List<Map<String, dynamic>>.from(trRes);
+            trOk = true;
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('table_reservations', rid, trRows)
+                  .catchError((Object e) {
+                debugPrint('[ReservationsScreen] table_reservations cache note: $e');
+              }),
+            );
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[ReservationsScreen] table_reservations error: $e');
+          }
+        }(),
+        () async {
+          try {
+            final wlRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('waitlist')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .order('created_at', ascending: false),
+            );
+            wlRows = List<Map<String, dynamic>>.from(wlRes);
+            wlOk = true;
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('waitlist', rid, wlRows)
+                  .catchError((Object e) {
+                debugPrint('[ReservationsScreen] waitlist cache note: $e');
+              }),
+            );
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[ReservationsScreen] waitlist error: $e');
+          }
+        }(),
+        () async {
+          try {
+            final rrRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('reservations')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .order('start_time', ascending: false),
+            );
+            rrRows = List<Map<String, dynamic>>.from(rrRes);
+            rrOk = true;
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('reservations', rid, rrRows)
+                  .catchError((Object e) {
+                debugPrint('[ReservationsScreen] reservations cache note: $e');
+              }),
+            );
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[ReservationsScreen] reservations error: $e');
+          }
+        }(),
+        () async {
+          try {
+            final tbRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('restaurant_tables')
+                  .select('id, name, capacity, status')
+                  .eq('restaurant_id', rid)
+                  .order('name'),
+            );
+            tblRows = List<Map<String, dynamic>>.from(tbRes);
+            tbOk = true;
+            // Dedicated snapshot key so trimmed rows never overwrite full POS/Tables cache
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot('reservations_tables', rid, tblRows)
+                  .catchError((Object e) {
+                debugPrint('[ReservationsScreen] tables cache note: $e');
+              }),
+            );
+          } catch (e) {
+            firstErr ??= e;
+            debugPrint('[ReservationsScreen] tables error: $e');
+          }
+        }(),
+      ]);
+      if (trOk || wlOk || rrOk || tbOk) {
         ConnectivityService().reportNetworkSuccess();
-      } catch (e) {
-        debugPrint('[ReservationsScreen] fetch error: $e');
+      } else if (firstErr != null &&
+          SupabaseConfig.isTransientNetworkError(firstErr!)) {
         ConnectivityService().reportNetworkFailure();
       }
     }
 
-    if (trRows.isEmpty) {
+    if (!trOk) {
       trRows = await OfflineSyncManager().loadSnapshot('table_reservations', rid);
     }
-    if (wlRows.isEmpty) {
+    if (!wlOk) {
       wlRows = await OfflineSyncManager().loadSnapshot('waitlist', rid);
     }
-    if (rrRows.isEmpty) {
+    if (!rrOk) {
       rrRows = await OfflineSyncManager().loadSnapshot('reservations', rid);
     }
-    if (tblRows.isEmpty) {
-      tblRows = await OfflineSyncManager().loadSnapshot('restaurant_tables', rid);
+    if (!tbOk) {
+      tblRows = await OfflineSyncManager()
+          .loadSnapshot('reservations_tables', rid);
+      if (tblRows.isEmpty) {
+        tblRows = await OfflineSyncManager().loadSnapshot('restaurant_tables', rid);
+      }
     }
 
     trRows = await OfflineSyncManager()

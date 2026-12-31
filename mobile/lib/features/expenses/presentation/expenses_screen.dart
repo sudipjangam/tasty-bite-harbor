@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
@@ -95,14 +96,16 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     List<Map<String, dynamic>> rows = [];
     if (ConnectivityService().isOnline.value) {
       try {
-        final res = await SupabaseConfig.client
-            .from('expenses')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('expense_date', ascending: false)
-            .limit(150);
+        final res = await SupabaseConfig.runRead(
+          () => SupabaseConfig.client
+              .from('expenses')
+              .select()
+              .eq('restaurant_id', rid)
+              .order('expense_date', ascending: false)
+              .limit(150),
+        );
         rows = List<Map<String, dynamic>>.from(res);
-        await OfflineSyncManager().saveSnapshot('expenses', rid, rows);
+        unawaited(OfflineSyncManager().saveSnapshot('expenses', rid, rows));
         ConnectivityService().reportNetworkSuccess();
       } catch (_) {
         ConnectivityService().reportNetworkFailure();
