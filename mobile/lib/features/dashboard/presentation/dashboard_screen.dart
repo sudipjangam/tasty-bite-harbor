@@ -1,28 +1,38 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:lucide_icons/lucide_icons.dart';
-import 'package:fl_chart/fl_chart.dart';
-import 'package:intl/intl.dart';
-import '../../../core/theme/app_theme.dart';
-import '../../../core/network/supabase_config.dart';
 import '../../../core/access/access_controller.dart';
 import '../../../core/offline/connectivity_service.dart';
-import '../../../core/offline/offline_sync_manager.dart';
-import '../../../core/offline/order_payload_helper.dart';
-import '../../../core/responsive/responsive_layout.dart';
+import '../../../core/theme/app_theme.dart';
+import '../data/dashboard_service.dart';
+import '../models/dashboard_models.dart';
+import 'widgets/manager_staff_dashboard_views.dart';
+import 'widgets/owner_dashboard_view.dart';
 
+/// Role-based Dashboard shell matching Web `RoleBasedDashboard.tsx` & `CombinedAccessGuard.tsx`.
+///
+/// - Owner / Admin / Superadmin -> [OwnerDashboardView]
+/// - Manager or `dashboard.view` -> [ManagerDashboardView]
+/// - Staff (no `dashboard.view`) -> [StaffDashboardView]
+///
+/// Dynamically follows Light/Dark mode (`ThemeController` defaults to Light Mode).
 class DashboardScreen extends StatefulWidget {
   final VoidCallback? onNavigateToPos;
+  final VoidCallback? onNavigateToOrders;
   final VoidCallback? onNavigateToKitchen;
   final VoidCallback? onNavigateToCheckTables;
+  /// Optional override used by widget tests to preview roles/data without live DB.
+  final DashboardRole? overrideRoleForTest;
+  final DashboardSnapshot? overrideSnapshotForTest;
 
   const DashboardScreen({
     super.key,
     this.onNavigateToPos,
+    this.onNavigateToOrders,
     this.onNavigateToKitchen,
     this.onNavigateToCheckTables,
+    this.overrideRoleForTest,
+    this.overrideSnapshotForTest,
   });
 
   @override
@@ -30,1312 +40,492 @@ class DashboardScreen extends StatefulWidget {
 }
 
 class _DashboardScreenState extends State<DashboardScreen> {
-  bool _isLoading = false;
-  String _chartPeriod = 'today'; // today, yesterday, 7d
-  final currencyFormatter = NumberFormat.currency(
-    locale: 'en_IN',
-    symbol: '₹',
-    decimalDigits: 0,
-  );
+  final _service = DashboardService();
+  DashboardPeriod _period = DashboardPeriod.today;
+  DashboardSnapshot _data = const DashboardSnapshot();
+  List<DashboardOutletOption> _outlets = const [];
+  bool _loading = false;
+  bool _clockBusy = false;
+  final Set<String> _pendingLeaveIds = {};
+  int _loadGeneration = 0;
+  String? _loadedRid;
+  String? _dataRid;
+  DashboardRole? _loadedRole;
+  bool _loadedInitialized = false;
 
-  // Dashboard Stats (live from Supabase + offline cache/mirrors)
-  double _todayRevenue = 0;
-  int _totalOrders = 0;
-  int _activeTables = 0;
-  int _totalTables = 0;
-  int _kitchenPending = 0;
-
-  List<Map<String, dynamic>> _recentOrders = [];
-  List<FlSpot> _liveTodaySpots = const [FlSpot(9, 0), FlSpot(23, 0)];
-  String? _loadedRestaurantId;
+  DashboardRole _resolveRole(AccessController access) {
+    if (widget.overrideRoleForTest != null) {
+      return widget.overrideRoleForTest!;
+    }
+    return DashboardAggregators.resolveRole(
+      isOwnerOrAdmin: access.isOwnerOrAdmin,
+      isManager: access.isManager,
+      hasDashboardView: access.hasPermission('dashboard.view'),
+    );
+  }
 
   @override
   void initState() {
     super.initState();
-    _loadedRestaurantId = AccessController().restaurantId;
-    AccessController().addListener(_handleAccessChanged);
-    _loadDashboardData();
+    if (widget.overrideSnapshotForTest != null) {
+      _data = widget.overrideSnapshotForTest!;
+      _dataRid = AccessController().restaurantId;
+    } else {
+      AccessController().addListener(_onAccessChanged);
+      ConnectivityService().wakeRevision.addListener(_onWake);
+      _loadAll();
+    }
   }
 
   @override
   void dispose() {
-    AccessController().removeListener(_handleAccessChanged);
+    if (widget.overrideSnapshotForTest == null) {
+      AccessController().removeListener(_onAccessChanged);
+      ConnectivityService().wakeRevision.removeListener(_onWake);
+    }
     super.dispose();
   }
 
-  void _handleAccessChanged() {
+  void _onAccessChanged() {
     if (!mounted) return;
-    final nextRid = AccessController().restaurantId;
-    if (nextRid != null && nextRid.isNotEmpty && nextRid != _loadedRestaurantId) {
-      _loadedRestaurantId = nextRid;
-      _loadDashboardData();
+    final access = AccessController();
+    final rid = access.restaurantId;
+    final role = _resolveRole(access);
+    if (rid != _loadedRid) {
+      _loadGeneration++;
+      setState(() {
+        _data = const DashboardSnapshot();
+        _dataRid = null;
+        if (rid == null || rid.isEmpty) {
+          _outlets = const [];
+          _loading = false;
+        }
+        _loadedRid = rid;
+        _loadedRole = role;
+      });
+      if (rid != null && rid.isNotEmpty) {
+        _loadAll();
+      }
+      return;
+    }
+    if (role != _loadedRole || (access.isInitialized && !_loadedInitialized)) {
+      _loadAll();
     } else {
       setState(() {});
     }
   }
 
-  Future<void> _loadDashboardData() async {
-    setState(() => _isLoading = true);
-
-    final restaurantId = AccessController().restaurantId;
-    if (restaurantId != null && restaurantId.isNotEmpty) {
-      final now = DateTime.now();
-      final startTodayUtc =
-          DateTime(now.year, now.month, now.day).toUtc().toIso8601String();
-      List<Map<String, dynamic>> todayOrders = [];
-      List<Map<String, dynamic>> tables = [];
-      List<Map<String, dynamic>> tickets = [];
-
-      var ordersOk = false;
-      var tablesOk = false;
-      var ticketsOk = false;
-      Object? firstError;
-
-      if (ConnectivityService().isOnline.value) {
-
-        await Future.wait<void>([
-          () async {
-            try {
-              final res = await SupabaseConfig.runRead(
-                () => SupabaseConfig.client
-                    .from('orders')
-                    .select(
-                      'id, order_number, customer_name, status, total, created_at, order_type, source',
-                    )
-                    .eq('restaurant_id', restaurantId)
-                    .gte('created_at', startTodayUtc)
-                    .order('created_at', ascending: false),
-              );
-              todayOrders = List<Map<String, dynamic>>.from(res);
-              ordersOk = true;
-              // Use dedicated snapshot key so trimmed dashboard rows never overwrite full POS/Orders cache
-              unawaited(
-                OfflineSyncManager()
-                    .saveSnapshot('dashboard_orders', restaurantId, todayOrders)
-                    .catchError((Object e) {
-                  debugPrint('[DashboardScreen] orders cache note: $e');
-                }),
-              );
-            } catch (e) {
-              firstError ??= e;
-            }
-          }(),
-          () async {
-            try {
-              final res = await SupabaseConfig.runRead(
-                () => SupabaseConfig.client
-                    .from('restaurant_tables')
-                    .select('id, name, status')
-                    .eq('restaurant_id', restaurantId),
-              );
-              tables = List<Map<String, dynamic>>.from(res);
-              tablesOk = true;
-              unawaited(
-                OfflineSyncManager()
-                    .saveSnapshot('dashboard_tables', restaurantId, tables)
-                    .catchError((Object e) {
-                  debugPrint('[DashboardScreen] tables cache note: $e');
-                }),
-              );
-            } catch (e) {
-              firstError ??= e;
-            }
-          }(),
-          () async {
-            try {
-              final res = await SupabaseConfig.runRead(
-                () => SupabaseConfig.client
-                    .from('kitchen_orders')
-                    .select('id, status')
-                    .eq('restaurant_id', restaurantId)
-                    .inFilter(
-                      'status',
-                      ['new', 'pending', 'cooking', 'preparing'],
-                    ),
-              );
-              tickets = List<Map<String, dynamic>>.from(res);
-              ticketsOk = true;
-              unawaited(
-                OfflineSyncManager()
-                    .saveSnapshot(
-                      'dashboard_kitchen_orders',
-                      restaurantId,
-                      tickets,
-                    )
-                    .catchError((Object e) {
-                  debugPrint('[DashboardScreen] tickets cache note: $e');
-                }),
-              );
-            } catch (e) {
-              firstError ??= e;
-            }
-          }(),
-        ]);
-
-        if (ordersOk || tablesOk || ticketsOk) {
-          ConnectivityService().reportNetworkSuccess();
-        } else if (firstError != null) {
-          debugPrint('[DashboardScreen] Supabase fetch fallback: $firstError');
-          if (SupabaseConfig.isTransientNetworkError(firstError!)) {
-            ConnectivityService().reportNetworkFailure();
-          }
-        }
-      }
-
-      // Fall back to cache ONLY when a read failed/ran offline; a successful empty response is authoritative
-      await Future.wait<void>([
-        () async {
-          if (!ordersOk) {
-            todayOrders = await OfflineSyncManager()
-                .loadSnapshot('dashboard_orders', restaurantId);
-            if (todayOrders.isEmpty) {
-              todayOrders = await OfflineSyncManager()
-                  .loadSnapshot('orders', restaurantId);
-            }
-          }
-          todayOrders = await OfflineSyncManager().mergeWithMirrors(
-            'orders',
-            restaurantId,
-            todayOrders,
-          );
-        }(),
-        () async {
-          if (!tablesOk) {
-            tables = await OfflineSyncManager()
-                .loadSnapshot('dashboard_tables', restaurantId);
-            if (tables.isEmpty) {
-              tables = await OfflineSyncManager()
-                  .loadSnapshot('restaurant_tables', restaurantId);
-            }
-          }
-        }(),
-        () async {
-          if (!ticketsOk) {
-            tickets = await OfflineSyncManager()
-                .loadSnapshot('dashboard_kitchen_orders', restaurantId);
-            if (tickets.isEmpty) {
-              tickets = await OfflineSyncManager()
-                  .loadSnapshot('kitchen_orders', restaurantId);
-            }
-          }
-          tickets = await OfflineSyncManager().mergeWithMirrors(
-            'kitchen_orders',
-            restaurantId,
-            tickets,
-          );
-        }(),
-      ]);
-
-      final validRevenueOrders = todayOrders.where((o) {
-        final s = (o['status'] ?? '').toString().toLowerCase();
-        final type = (o['order_type'] ?? '').toString().toLowerCase();
-        return s != 'cancelled' && type != 'nc' && type != 'non-chargeable';
-      }).toList();
-
-      final computedTotal = validRevenueOrders.fold<double>(0.0, (acc, item) {
-        final t = item['total'];
-        return acc +
-            ((t is num)
-                ? t.toDouble()
-                : double.tryParse(t?.toString() ?? '0') ?? 0.0);
-      });
-
-      // Build live cumulative hourly curve (9 AM -> 11 PM)
-      final sortedAsc = List<Map<String, dynamic>>.from(validRevenueOrders)
-        ..sort((a, b) => (a['created_at'] ?? '')
-            .toString()
-            .compareTo((b['created_at'] ?? '').toString()));
-      final spots = <FlSpot>[];
-      double running = 0;
-      for (final h in [9, 11, 13, 15, 17, 19, 21, 23]) {
-        for (final o in sortedAsc) {
-          final dt = DateTime.tryParse(o['created_at']?.toString() ?? '')
-              ?.toLocal();
-          if (dt != null && dt.hour <= h && dt.hour > h - 2) {
-            final t = o['total'];
-            running += (t is num) ? t.toDouble() : 0.0;
-          }
-        }
-        spots.add(FlSpot(h.toDouble(), running));
-      }
-
-      if (mounted) {
-        setState(() {
-          _recentOrders = todayOrders.take(6).toList();
-          _todayRevenue = computedTotal;
-          _totalOrders = todayOrders.length;
-          _totalTables = tables.length;
-          _activeTables = tables
-              .where((t) =>
-                  (t['status'] ?? '').toString().toLowerCase() == 'occupied')
-              .length;
-          _kitchenPending = tickets
-              .where((k) {
-                final st = (k['status'] ?? '').toString().toLowerCase();
-                return st == 'new' ||
-                    st == 'pending' ||
-                    st == 'cooking' ||
-                    st == 'preparing';
-              })
-              .length;
-          _liveTodaySpots = spots;
-          _isLoading = false;
-        });
-        return;
-      }
-    }
-
-    if (_recentOrders.isEmpty && kDebugMode) {
-      _todayRevenue = 48250;
-      _totalOrders = 128;
-      _activeTables = 8;
-      _totalTables = 12;
-      _kitchenPending = 5;
-      _recentOrders = [
-        {
-          'id': 'TB-2041',
-          'customer_name': 'Aarav Patel',
-          'order_type': 'dine_in',
-          'source': 'T-01',
-          'total': 840,
-          'status': 'preparing',
-          'created_at': DateTime.now()
-              .subtract(const Duration(minutes: 6))
-              .toIso8601String(),
-        },
-        {
-          'id': 'TB-2040',
-          'customer_name': 'Pooja Sharma',
-          'order_type': 'dine_in',
-          'source': 'T-03',
-          'total': 1850,
-          'status': 'billed',
-          'created_at': DateTime.now()
-              .subtract(const Duration(minutes: 18))
-              .toIso8601String(),
-        },
-        {
-          'id': 'TB-2039',
-          'customer_name': 'Rohan Gupta',
-          'order_type': 'takeaway',
-          'source': 'Counter #2',
-          'total': 620,
-          'status': 'ready',
-          'created_at': DateTime.now()
-              .subtract(const Duration(minutes: 25))
-              .toIso8601String(),
-        },
-      ];
-    }
-
+  void _onWake() {
     if (mounted) {
-      setState(() => _isLoading = false);
+      unawaited(_loadAll(silent: true));
     }
   }
 
-  List<FlSpot> _getChartSpots() {
-    if (_chartPeriod == 'today' && _liveTodaySpots.isNotEmpty) {
-      return _liveTodaySpots;
+  Future<void> _loadAll({bool silent = false}) async {
+    final access = AccessController();
+    final rid = access.restaurantId;
+    if (rid == null || rid.isEmpty) {
+      _loadGeneration++;
+      if (mounted) {
+        setState(() {
+          _data = const DashboardSnapshot();
+          _dataRid = null;
+          _outlets = const [];
+          _loadedRid = null;
+          _loading = false;
+        });
+      }
+      return;
     }
-    switch (_chartPeriod) {
-      case 'yesterday':
-        return const [
-          FlSpot(9, 3200),
-          FlSpot(11, 7500),
-          FlSpot(13, 16800),
-          FlSpot(15, 21500),
-          FlSpot(17, 26000),
-          FlSpot(19, 36200),
-          FlSpot(21, 41800),
-          FlSpot(23, 44100),
-        ];
-      case '7d':
-        return [
-          const FlSpot(1, 38000),
-          const FlSpot(2, 42100),
-          const FlSpot(3, 40500),
-          const FlSpot(4, 49200),
-          const FlSpot(5, 54300),
-          const FlSpot(6, 61000),
-          FlSpot(7, _todayRevenue > 0 ? _todayRevenue : 48250),
-        ];
-      case 'today':
-      default:
-        return _liveTodaySpots;
+    final role = _resolveRole(access);
+    final period = _period;
+    final gen = ++_loadGeneration;
+    final outletChanged = rid != _loadedRid;
+    _loadedRid = rid;
+    _loadedRole = role;
+    _loadedInitialized = access.isInitialized;
+
+    if (mounted && (!silent || outletChanged)) {
+      setState(() {
+        if (outletChanged) {
+          _data = const DashboardSnapshot();
+          _dataRid = null;
+        }
+        _loading = true;
+      });
     }
+    try {
+      final results = await Future.wait<dynamic>([
+        _service.fetchDashboard(
+          restaurantId: rid,
+          period: period,
+          role: role,
+        ),
+        if (role == DashboardRole.owner) _service.fetchAccessibleOutlets(),
+      ]);
+      if (!mounted ||
+          gen != _loadGeneration ||
+          AccessController().restaurantId != rid ||
+          _period != period) {
+        return;
+      }
+      setState(() {
+        _data = results[0] as DashboardSnapshot;
+        _dataRid = rid;
+        if (results.length > 1) {
+          _outlets = results[1] as List<DashboardOutletOption>;
+        }
+        _loading = false;
+      });
+    } catch (e) {
+      debugPrint('[DashboardScreen] load error: $e');
+      if (mounted && gen == _loadGeneration) {
+        setState(() {
+          // Restore retained snapshot period so retrying the failed period isn't blocked.
+          if (_dataRid == rid) {
+            _period = _data.period;
+          }
+          _loading = false;
+        });
+        _toast('Could not load dashboard for selected period', isError: true);
+      }
+    }
+  }
+
+  Future<void> _changePeriod(DashboardPeriod p) async {
+    if (_period == p) return;
+    setState(() => _period = p);
+    if (widget.overrideSnapshotForTest == null) {
+      await _loadAll();
+    }
+  }
+
+  Future<void> _switchOutlet(DashboardOutletOption outlet) async {
+    final access = AccessController();
+    if (outlet.id == access.restaurantId) return;
+    if (!_outlets.any((o) => o.id == outlet.id)) return;
+    _loadGeneration++;
+    setState(() {
+      _data = const DashboardSnapshot();
+      _dataRid = null;
+      _loading = true;
+    });
+    try {
+      await access.switchRestaurant(outlet.id, restaurantName: outlet.name);
+      await _loadAll();
+    } catch (e) {
+      debugPrint('[DashboardScreen] switchOutlet error: $e');
+      if (mounted) {
+        setState(() => _loading = false);
+        _toast('Could not switch outlet: $e', isError: true);
+      }
+    }
+  }
+
+  bool _isSnapshotCurrentForActiveOutlet() {
+    final rid = AccessController().restaurantId;
+    return rid != null && rid.isNotEmpty && _dataRid == rid && !_loading;
+  }
+
+  Future<void> _toggleClock() async {
+    if (_clockBusy || !_isSnapshotCurrentForActiveOutlet()) return;
+    final access = AccessController();
+    final rid = access.restaurantId;
+    final staffId = _data.myStaffId;
+    if (rid == null || rid.isEmpty || staffId == null || staffId.isEmpty) {
+      return;
+    }
+    setState(() => _clockBusy = true);
+    try {
+      if (_data.isClockedIn) {
+        await _service.clockOut(_data.myOpenClockId!);
+        _toast('Checked out ✓');
+      } else {
+        await _service.clockIn(rid, staffId);
+        _toast('Clocked in ✓');
+      }
+      await _loadAll(silent: true);
+    } catch (e) {
+      _toast('Attendance update failed: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _clockBusy = false);
+    }
+  }
+
+  Future<void> _decideLeave(String leaveId, bool approve) async {
+    if (!_isSnapshotCurrentForActiveOutlet() ||
+        !AccessController().isOwnerOrAdmin ||
+        leaveId.isEmpty ||
+        _pendingLeaveIds.contains(leaveId)) {
+      return;
+    }
+    setState(() => _pendingLeaveIds.add(leaveId));
+    try {
+      await _service.decideLeave(
+        leaveId: leaveId,
+        approve: approve,
+        managerUserId: AccessController().userId,
+      );
+      _toast(approve ? 'Leave approved ✓' : 'Leave declined');
+      await _loadAll(silent: true);
+    } catch (e) {
+      _toast('Could not update leave: $e', isError: true);
+    } finally {
+      if (mounted) {
+        setState(() => _pendingLeaveIds.remove(leaveId));
+      }
+    }
+  }
+
+  Future<void> _openApplyLeaveDialog() async {
+    if (!_isSnapshotCurrentForActiveOutlet()) return;
+    final rid = AccessController().restaurantId;
+    final staffId = _data.myStaffId;
+    if (rid == null || rid.isEmpty || staffId == null || staffId.isEmpty) {
+      return;
+    }
+    final reasonCtrl = TextEditingController();
+    var leaveType = 'casual';
+    var startDate = DateTime.now().add(const Duration(days: 1));
+    var endDate = startDate;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text(
+            'Request Leave',
+            style: GoogleFonts.poppins(fontWeight: FontWeight.w700),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              DropdownButtonFormField<String>(
+                initialValue: leaveType,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Leave Type'),
+                items: const [
+                  DropdownMenuItem(value: 'casual', child: Text('Casual Leave')),
+                  DropdownMenuItem(value: 'sick', child: Text('Sick Leave')),
+                  DropdownMenuItem(value: 'personal', child: Text('Personal')),
+                ],
+                onChanged: (v) {
+                  if (v != null) setDlg(() => leaveType = v);
+                },
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final picked = await showDatePicker(
+                    context: ctx,
+                    initialDate: startDate,
+                    firstDate: DateTime.now(),
+                    lastDate: DateTime.now().add(const Duration(days: 90)),
+                  );
+                  if (picked != null) {
+                    setDlg(() {
+                      startDate = picked;
+                      endDate = picked;
+                    });
+                  }
+                },
+                icon: const Icon(Icons.calendar_today, size: 15),
+                label: Text(
+                  'Date: ${startDate.day}/${startDate.month}/${startDate.year}',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: reasonCtrl,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: 'Reason (optional)',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Submit'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final reasonText = reasonCtrl.text.trim();
+    reasonCtrl.dispose();
+
+    if (confirmed == true) {
+      try {
+        await _service.submitLeaveRequest(
+          restaurantId: rid,
+          staffId: staffId,
+          leaveType: leaveType,
+          startDate: startDate,
+          endDate: endDate,
+          reason: reasonText,
+        );
+        _toast('Leave request sent ✓');
+      } catch (e) {
+        _toast('Failed to submit leave: $e', isError: true);
+      }
+    }
+  }
+
+  void _toast(String msg, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          backgroundColor:
+              isError ? AppColors.destructive : AppColors.available,
+          content: Text(msg),
+        ),
+      );
   }
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bg = isDark ? AppColors.bgDark : AppColors.bgLight;
-    final cardBg = isDark ? AppColors.cardDark : AppColors.cardLight;
-    final text = isDark ? AppColors.textDark : AppColors.textLight;
-    final textMuted = isDark
-        ? AppColors.textMutedDark
-        : AppColors.textMutedLight;
-    final border = isDark ? AppColors.borderDark : AppColors.borderLight;
+    return ListenableBuilder(
+      listenable: AccessController(),
+      builder: (context, _) {
+        final access = AccessController();
+        final role = _resolveRole(access);
+        final outletLabel = (access.restaurantName != null &&
+                access.restaurantName!.trim().isNotEmpty)
+            ? access.restaurantName!.trim()
+            : 'My Restaurant';
+        final displayName = DashboardAggregators.cleanGreetingName(
+          fullName: access.serverName,
+          email: access.userEmail,
+        );
 
-    return Scaffold(
-      backgroundColor: bg,
-      body: SafeArea(
-        child: RefreshIndicator(
-          onRefresh: _loadDashboardData,
-          color: AppColors.primary,
-          child: CustomScrollView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            slivers: [
-              if (_isLoading)
-                const SliverToBoxAdapter(
-                  child: LinearProgressIndicator(
-                    minHeight: 2,
-                    color: AppColors.primary,
-                  ),
-                ),
-              // Hero Greeting Banner (matches React mobile dashboard)
-              SliverToBoxAdapter(
-                child: Container(
-                  margin: const EdgeInsets.fromLTRB(12, 10, 12, 8),
-                  padding: const EdgeInsets.fromLTRB(18, 18, 16, 16),
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [
-                        Color(0xFF1E3A8A),
-                        Color(0xFF2563EB),
-                        Color(0xFF4F46E5),
-                      ],
-                    ),
-                    borderRadius: BorderRadius.circular(22),
-                    boxShadow: [
-                      BoxShadow(
-                        color: const Color(0xFF2563EB).withValues(alpha: 0.28),
-                        blurRadius: 16,
-                        offset: const Offset(0, 6),
-                      ),
-                    ],
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Container(
-                            width: 40,
-                            height: 40,
-                            decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.16),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: const Icon(
-                              LucideIcons.sparkles,
-                              size: 20,
-                              color: Colors.white,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  () {
-                                    final h = DateTime.now().hour;
-                                    final greet = h < 12
-                                        ? 'Good morning'
-                                        : (h < 17
-                                            ? 'Good afternoon'
-                                            : 'Good evening');
-                                    final rawName =
-                                        (AccessController().serverName ?? '')
-                                            .trim();
-                                    return rawName.isNotEmpty
-                                        ? '$greet, ${rawName.split(' ').first}!'
-                                        : '$greet!';
-                                  }(),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: GoogleFonts.poppins(
-                                    fontSize: 19,
-                                    fontWeight: FontWeight.w700,
-                                    color: Colors.white,
-                                    height: 1.2,
-                                  ),
-                                ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  '${AccessController().restaurantName ?? 'SwadeshiPOS'} • ${DateFormat('d MMM yyyy').format(DateTime.now())}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: GoogleFonts.inter(
-                                    fontSize: 12.5,
-                                    color: Colors.white.withValues(alpha: 0.88),
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Container(
-                            width: 38,
-                            height: 38,
-                            decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.16),
-                              borderRadius: BorderRadius.circular(11),
-                              border: Border.all(
-                                color: Colors.white.withValues(alpha: 0.2),
-                              ),
-                            ),
-                            child: IconButton(
-                              padding: EdgeInsets.zero,
-                              icon: const Icon(
-                                LucideIcons.bell,
-                                size: 18,
-                                color: Colors.white,
-                              ),
-                              onPressed: () {},
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 14),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(20),
-                              border: Border.all(
-                                color: Colors.white.withValues(alpha: 0.22),
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 7,
-                                  height: 7,
-                                  decoration: const BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: Color(0xFF34D399),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  'Systems Online',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(20),
-                              border: Border.all(
-                                color: Colors.white.withValues(alpha: 0.22),
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(
-                                  LucideIcons.layoutGrid,
-                                  size: 12,
-                                  color: Colors.white,
-                                ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  '$_activeTables / $_totalTables Tables Active',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+        final canInventory = access.hasSubscriptionAccess('inventory') &&
+            access.hasPermission('inventory.view');
+        final canSecurity = access.isOwnerOrAdmin ||
+            access.hasPermission('audit.view') ||
+            access.hasPermission('security.view');
+        final canTables = access.hasSubscriptionAccess('tables') &&
+            access.hasPermission('tables.view');
+        final canStaff = access.hasSubscriptionAccess('staff') &&
+            access.hasPermission('staff.view');
+        final canExpenses = access.hasSubscriptionAccess('expenses') &&
+            access.hasPermission('financial.view');
+        final canOrders = access.hasSubscriptionAccess('orders') &&
+            access.hasPermission('orders.view');
+        // Matches `staff_leave_requests` RLS UPDATE policy (`user_is_admin_or_owner`).
+        final canApproveLeaves = access.isOwnerOrAdmin;
 
-              // Quick Action Buttons
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: _buildQuickActionBtn(
-                          title: 'New Order',
-                          subtitle: 'Fast POS',
-                          icon: LucideIcons.plusCircle,
-                          gradient: AppGradients.qsrPos,
-                          onTap: widget.onNavigateToPos,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _buildQuickActionBtn(
-                          title: 'View Kitchen',
-                          subtitle: '$_kitchenPending Tickets',
-                          icon: LucideIcons.chefHat,
-                          gradient: AppGradients.kitchen,
-                          onTap: widget.onNavigateToKitchen,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _buildQuickActionBtn(
-                          title: 'Check Tables',
-                          subtitle: '$_activeTables Active',
-                          icon: LucideIcons.grid,
-                          gradient: AppGradients.orders,
-                          onTap: widget.onNavigateToCheckTables,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-
-              // Quick Stats Row (Responsive: 2 cols mobile, 4 cols tablet/desktop)
-              SliverPadding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                sliver: SliverGrid(
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: ResponsiveBreakpoints.gridColumns(
-                      MediaQuery.sizeOf(context).width,
-                      minTileWidth: 165,
-                      minColumns: 2,
-                      maxColumns: 4,
-                    ),
-                    mainAxisSpacing: 10,
-                    crossAxisSpacing: 10,
-                    childAspectRatio:
-                        ResponsiveBreakpoints.isMobile(context) ? 1.08 : 1.35,
-                  ),
-                  delegate: SliverChildListDelegate([
-                    _buildStatCard(
-                      title: "Today's Revenue",
-                      value: currencyFormatter.format(_todayRevenue),
-                      trend: '+14.8%',
-                      isPositiveTrend: true,
-                      icon: LucideIcons.indianRupee,
-                      accentColor: AppColors.primary,
-                    ),
-                    _buildStatCard(
-                      title: 'Total Orders',
-                      value: '$_totalOrders',
-                      trend: '+9.2%',
-                      isPositiveTrend: true,
-                      icon: LucideIcons.shoppingBag,
-                      accentColor: const Color(0xFFF59E0B),
-                    ),
-                    _buildStatCard(
-                      title: 'Active Tables',
-                      value: '$_activeTables / $_totalTables',
-                      subtitle: _totalTables > 0
-                          ? '${((_activeTables / _totalTables) * 100).round()}% Occupancy'
-                          : 'No tables',
-                      icon: LucideIcons.layoutGrid,
-                      accentColor: AppColors.occupied,
-                    ),
-                    _buildStatCard(
-                      title: 'Kitchen Pending',
-                      value: '$_kitchenPending Tickets',
-                      subtitle: 'Avg Prep: 14 mins',
-                      icon: LucideIcons.flame,
-                      accentColor: AppColors.destructive,
-                    ),
-                  ]),
-                ),
-              ),
-
-              // Live Revenue Line Chart Section
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 20, 16, 16),
-                  child: Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: cardBg,
-                      borderRadius: BorderRadius.circular(22),
-                      border: Border.all(color: border),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withOpacity(0.03),
-                          blurRadius: 12,
-                          offset: const Offset(0, 4),
-                        ),
-                      ],
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // Chart Header (Responsive Wrap allows title and period tabs to stack or wrap on narrow viewports)
-                        Wrap(
-                          alignment: WrapAlignment.spaceBetween,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Revenue Velocity',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: GoogleFonts.poppins(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w700,
-                                    color: text,
-                                  ),
-                                ),
-                                Text(
-                                  'Sample cumulative earnings',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: GoogleFonts.inter(
-                                    fontSize: 11.5,
-                                    color: textMuted,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            // Filter Pills
-                            Container(
-                              padding: const EdgeInsets.all(2),
-                              decoration: BoxDecoration(
-                                color: isDark
-                                    ? const Color(0xFF131D2E)
-                                    : const Color(0xFFF1F5F9),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  _buildPeriodTab('Today', 'today'),
-                                  _buildPeriodTab('Yday', 'yesterday'),
-                                  _buildPeriodTab('7D', '7d'),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 20),
-
-                        // Line Chart
-                        SizedBox(
-                          height: 190,
-                          child: LineChart(
-                            LineChartData(
-                              gridData: FlGridData(
-                                show: true,
-                                drawVerticalLine: false,
-                                horizontalInterval: 15000,
-                                getDrawingHorizontalLine: (value) => FlLine(
-                                  color: border.withOpacity(0.6),
-                                  strokeWidth: 1,
-                                  dashArray: [4, 4],
-                                ),
-                              ),
-                              titlesData: FlTitlesData(
-                                show: true,
-                                rightTitles: const AxisTitles(
-                                  sideTitles: SideTitles(showTitles: false),
-                                ),
-                                topTitles: const AxisTitles(
-                                  sideTitles: SideTitles(showTitles: false),
-                                ),
-                                leftTitles: AxisTitles(
-                                  sideTitles: SideTitles(
-                                    showTitles: true,
-                                    reservedSize: 38,
-                                    interval: 20000,
-                                    getTitlesWidget: (value, meta) {
-                                      if (value == 0) return const SizedBox();
-                                      return Text(
-                                        '${(value / 1000).toInt()}k',
-                                        style: GoogleFonts.inter(
-                                          color: textMuted,
-                                          fontSize: 10.5,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                ),
-                                bottomTitles: AxisTitles(
-                                  sideTitles: SideTitles(
-                                    showTitles: true,
-                                    reservedSize: 26,
-                                    getTitlesWidget: (value, meta) {
-                                      if (_chartPeriod == '7d') {
-                                        const days = [
-                                          'Mon',
-                                          'Tue',
-                                          'Wed',
-                                          'Thu',
-                                          'Fri',
-                                          'Sat',
-                                          'Sun',
-                                        ];
-                                        final idx = (value.toInt() - 1).clamp(
-                                          0,
-                                          6,
-                                        );
-                                        return Padding(
-                                          padding: const EdgeInsets.only(
-                                            top: 6,
-                                          ),
-                                          child: Text(
-                                            days[idx],
-                                            style: GoogleFonts.inter(
-                                              color: textMuted,
-                                              fontSize: 10.5,
-                                              fontWeight: FontWeight.w500,
-                                            ),
-                                          ),
-                                        );
-                                      }
-
-                                      String label = '';
-                                      if (value == 9) label = '9 AM';
-                                      if (value == 13) label = '1 PM';
-                                      if (value == 17) label = '5 PM';
-                                      if (value == 21) label = '9 PM';
-
-                                      if (label.isEmpty) {
-                                        return const SizedBox();
-                                      }
-
-                                      return Padding(
-                                        padding: const EdgeInsets.only(top: 6),
-                                        child: Text(
-                                          label,
-                                          style: GoogleFonts.inter(
-                                            color: textMuted,
-                                            fontSize: 10.5,
-                                            fontWeight: FontWeight.w500,
-                                          ),
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                ),
-                              ),
-                              borderData: FlBorderData(show: false),
-                              minX: _chartPeriod == '7d' ? 1 : 9,
-                              maxX: _chartPeriod == '7d' ? 7 : 23,
-                              minY: 0,
-                              maxY: _chartPeriod == '7d' ? 65000 : 52000,
-                              lineTouchData: LineTouchData(
-                                touchTooltipData: LineTouchTooltipData(
-                                  getTooltipColor: (_) => cardBg,
-                                  getTooltipItems: (touchedSpots) {
-                                    return touchedSpots.map((spot) {
-                                      return LineTooltipItem(
-                                        currencyFormatter.format(spot.y),
-                                        GoogleFonts.poppins(
-                                          color: AppColors.primary,
-                                          fontWeight: FontWeight.w700,
-                                          fontSize: 12,
-                                        ),
-                                      );
-                                    }).toList();
-                                  },
-                                ),
-                              ),
-                              lineBarsData: [
-                                LineChartBarData(
-                                  spots: _getChartSpots(),
-                                  isCurved: true,
-                                  curveSmoothness: 0.35,
-                                  barWidth: 3.2,
-                                  color: AppColors.primary,
-                                  isStrokeCapRound: true,
-                                  dotData: FlDotData(
-                                    show: true,
-                                    getDotPainter:
-                                        (spot, percent, barData, index) {
-                                          return FlDotCirclePainter(
-                                            radius:
-                                                index ==
-                                                    barData.spots.length - 1
-                                                ? 5
-                                                : 0,
-                                            color: AppColors.primary,
-                                            strokeWidth: 2.5,
-                                            strokeColor: Colors.white,
-                                          );
-                                        },
-                                  ),
-                                  belowBarData: BarAreaData(
-                                    show: true,
-                                    gradient: LinearGradient(
-                                      begin: Alignment.topCenter,
-                                      end: Alignment.bottomCenter,
-                                      colors: [
-                                        AppColors.primary.withOpacity(0.28),
-                                        AppColors.primary.withOpacity(0.0),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-
-              // Recent Orders Section Header
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Recent Orders',
-                        style: GoogleFonts.poppins(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
-                          color: text,
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: widget.onNavigateToPos,
-                        style: TextButton.styleFrom(
-                          padding: EdgeInsets.zero,
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        child: Text(
-                          'View All',
-                          style: GoogleFonts.inter(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: AppColors.primary,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-
-              // Recent Orders List
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                sliver: SliverList(
-                  delegate: SliverChildBuilderDelegate((context, index) {
-                    final order = _recentOrders[index];
-                    return _buildRecentOrderTile(order);
-                  }, childCount: _recentOrders.length),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildQuickActionBtn({
-    required String title,
-    required String subtitle,
-    required IconData icon,
-    required LinearGradient gradient,
-    VoidCallback? onTap,
-  }) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 10),
-        decoration: BoxDecoration(
-          gradient: gradient,
-          borderRadius: BorderRadius.circular(16),
-          boxShadow: [
-            BoxShadow(
-              color: gradient.colors.first.withOpacity(0.3),
-              blurRadius: 8,
-              offset: const Offset(0, 3),
-            ),
-          ],
-        ),
-        child: Column(
-          children: [
-            Icon(icon, color: Colors.white, size: 22),
-            const SizedBox(height: 6),
-            Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: GoogleFonts.poppins(
-                color: Colors.white,
-                fontWeight: FontWeight.w700,
-                fontSize: 12.5,
-              ),
-            ),
-            Text(
-              subtitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: GoogleFonts.inter(
-                color: Colors.white.withOpacity(0.85),
-                fontSize: 10.5,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildStatCard({
-    required String title,
-    required String value,
-    String? trend,
-    bool isPositiveTrend = true,
-    String? subtitle,
-    required IconData icon,
-    required Color accentColor,
-  }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? AppColors.cardDark : AppColors.cardLight;
-    final text = isDark ? AppColors.textDark : AppColors.textLight;
-    final textMuted = isDark
-        ? AppColors.textMutedDark
-        : AppColors.textMutedLight;
-    final border = isDark ? AppColors.borderDark : AppColors.borderLight;
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: border),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.02),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.inter(
-                    fontSize: 11.5,
-                    color: textMuted,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Container(
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  color: accentColor.withOpacity(0.12),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Icon(icon, size: 14, color: accentColor),
-              ),
-            ],
-          ),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  value,
-                  maxLines: 1,
-                  style: GoogleFonts.poppins(
-                    fontSize: 16.5,
-                    fontWeight: FontWeight.w700,
-                    color: text,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 2),
-              if (trend != null)
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        isPositiveTrend
-                            ? LucideIcons.trendingUp
-                            : LucideIcons.trendingDown,
-                        size: 12,
-                        color: isPositiveTrend
-                            ? AppColors.available
-                            : AppColors.destructive,
-                      ),
-                      const SizedBox(width: 3),
-                      Text(
-                        '$trend vs yday',
-                        maxLines: 1,
-                        style: GoogleFonts.inter(
-                          fontSize: 10,
-                          color: isPositiveTrend
-                              ? AppColors.available
-                              : AppColors.destructive,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                )
-              else if (subtitle != null)
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    subtitle,
-                    maxLines: 1,
-                    style: GoogleFonts.inter(
-                      fontSize: 10.5,
-                      color: textMuted,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPeriodTab(String label, String period) {
-    final isSelected = _chartPeriod == period;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
-    return GestureDetector(
-      onTap: () => setState(() => _chartPeriod = period),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        decoration: BoxDecoration(
-          color: isSelected
-              ? (isDark ? AppColors.cardDark : Colors.white)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
-          boxShadow: isSelected
-              ? [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.08),
-                    blurRadius: 4,
-                  ),
-                ]
-              : null,
-        ),
-        child: Text(
-          label,
-          style: GoogleFonts.inter(
-            fontSize: 11.5,
-            fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-            color: isSelected ? AppColors.primary : Colors.grey,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildRecentOrderTile(Map<String, dynamic> order) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? AppColors.cardDark : AppColors.cardLight;
-    final text = isDark ? AppColors.textDark : AppColors.textLight;
-    final textMuted = isDark
-        ? AppColors.textMutedDark
-        : AppColors.textMutedLight;
-    final border = isDark ? AppColors.borderDark : AppColors.borderLight;
-
-    final status = (order['status'] ?? 'pending').toString().toLowerCase();
-    Color statusColor;
-    String statusLabel;
-
-    switch (status) {
-      case 'completed':
-      case 'paid':
-        statusColor = AppColors.available;
-        statusLabel = 'Completed';
-        break;
-      case 'preparing':
-      case 'cooking':
-        statusColor = AppColors.occupied;
-        statusLabel = 'Preparing';
-        break;
-      case 'ready':
-      case 'served':
-      case 'billed':
-        statusColor = AppColors.billed;
-        statusLabel = 'Ready / Billed';
-        break;
-      case 'cancelled':
-        statusColor = AppColors.destructive;
-        statusLabel = 'Cancelled';
-        break;
-      default:
-        statusColor = AppColors.reserved;
-        statusLabel = 'Pending';
-    }
-
-    final total = (order['total'] is num)
-        ? (order['total'] as num).toDouble()
-        : double.tryParse(order['total']?.toString() ?? '0') ?? 0.0;
-
-    final customer = order['customer_name'] ?? 'Walk-in Guest';
-    final location = OrderPayloadHelper.resolveOrderLocation(order);
-    final rawId = order['id']?.toString() ?? '';
-    final orderNum = order['order_number']?.toString().trim();
-    final shortId = (orderNum != null && orderNum.isNotEmpty)
-        ? '#$orderNum'
-        : (rawId.length > 8 ? '#${rawId.substring(0, 8)}' : '#$rawId');
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: border),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: statusColor.withOpacity(0.12),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Icon(
-              order['order_type'] == 'takeaway'
-                  ? LucideIcons.shoppingBag
-                  : LucideIcons.utensils,
-              size: 18,
-              color: statusColor,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+        return Scaffold(
+          backgroundColor: context.bgColor,
+          body: SafeArea(
+            child: RefreshIndicator(
+              onRefresh: () async {
+                if (widget.overrideSnapshotForTest != null) return;
+                await _loadAll();
+              },
+              child: SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Flexible(
-                      child: Text(
-                        shortId,
-                        style: GoogleFonts.poppins(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: text,
+                    if (_loading && _data.billCount == 0 && _data.totalTables == 0)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: LinearProgressIndicator(
+                          minHeight: 2.5,
+                          borderRadius: BorderRadius.circular(999),
+                          color: AppColors.primary,
+                          backgroundColor: context.surfaceMutedColor,
                         ),
-                        overflow: TextOverflow.ellipsis,
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text('•', style: TextStyle(color: textMuted)),
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        location,
-                        style: GoogleFonts.inter(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: textMuted,
+                    switch (role) {
+                      DashboardRole.owner => OwnerDashboardView(
+                          data: _data,
+                          displayName: displayName,
+                          outletLabel: outletLabel,
+                          selectedOutletId: access.restaurantId,
+                          outlets: _outlets,
+                          onSelectOutlet: _switchOutlet,
+                          onPeriodChanged: _changePeriod,
+                          clockBusy: _clockBusy,
+                          onToggleClock: _toggleClock,
+                          onDecideLeave: canApproveLeaves ? _decideLeave : null,
+                          pendingLeaveIds: _pendingLeaveIds,
+                          onOpenInventory: canInventory
+                              ? () => Navigator.pushNamed(context, '/inventory')
+                              : null,
+                          onOpenSecurity: canSecurity
+                              ? () => Navigator.pushNamed(context, '/security')
+                              : null,
+                          onOpenTables: canTables
+                              ? (widget.onNavigateToCheckTables ??
+                                  () => Navigator.pushNamed(context, '/tables'))
+                              : null,
+                          onOpenStaff: canStaff
+                              ? () => Navigator.pushNamed(context, '/staff')
+                              : null,
+                          onOpenExpenses: canExpenses
+                              ? () => Navigator.pushNamed(context, '/expenses')
+                              : null,
+                          onOpenOrders:
+                              canOrders ? widget.onNavigateToOrders : null,
                         ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
+                      DashboardRole.manager => ManagerDashboardView(
+                          data: _data,
+                          displayName: displayName,
+                          outletLabel: outletLabel,
+                          clockBusy: _clockBusy,
+                          onToggleClock: _toggleClock,
+                          onDecideLeave: canApproveLeaves ? _decideLeave : null,
+                          onOpenTables: canTables
+                              ? (widget.onNavigateToCheckTables ??
+                                  () => Navigator.pushNamed(context, '/tables'))
+                              : null,
+                          onOpenInventory: canInventory
+                              ? () => Navigator.pushNamed(context, '/inventory')
+                              : null,
+                          onOpenExpenses: canExpenses
+                              ? () => Navigator.pushNamed(context, '/expenses')
+                              : null,
+                          onOpenSecurity: canSecurity
+                              ? () => Navigator.pushNamed(context, '/security')
+                              : null,
+                        ),
+                      DashboardRole.staff => StaffDashboardView(
+                          data: _data,
+                          displayName: displayName,
+                          outletLabel: outletLabel,
+                          roleLabel: access.roleName ?? 'Staff',
+                          clockBusy: _clockBusy,
+                          onToggleClock: _toggleClock,
+                          onApplyLeave: _openApplyLeaveDialog,
+                          onOpenTables: canTables
+                              ? (widget.onNavigateToCheckTables ??
+                                  () => Navigator.pushNamed(context, '/tables'))
+                              : null,
+                        ),
+                    },
                   ],
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  customer,
-                  style: GoogleFonts.inter(fontSize: 12.5, color: textMuted),
-                  overflow: TextOverflow.ellipsis,
-                  maxLines: 1,
-                ),
-              ],
+              ),
             ),
           ),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                currencyFormatter.format(total),
-                style: GoogleFonts.poppins(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                  color: text,
-                ),
-              ),
-              const SizedBox(height: 3),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                decoration: BoxDecoration(
-                  color: statusColor.withOpacity(0.12),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  statusLabel,
-                  style: GoogleFonts.inter(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                    color: statusColor,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

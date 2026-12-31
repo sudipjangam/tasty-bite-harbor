@@ -342,6 +342,8 @@ class _MainNavigationShellState extends State<MainNavigationShell>
       children: [
         DashboardScreen(
           onNavigateToPos: () => setState(() => _currentTab = ShellTab.pos),
+          onNavigateToOrders: () =>
+              setState(() => _currentTab = ShellTab.orders),
           onNavigateToKitchen: () =>
               setState(() => _currentTab = ShellTab.kitchen),
           onNavigateToCheckTables: () => Navigator.pushNamed(context, '/tables'),

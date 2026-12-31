@@ -16,6 +16,8 @@ class AccessController extends ChangeNotifier {
   String? _restaurantPhone;
   String? _restaurantGstin;
   String? _serverName;
+  String? _roleName;
+  String? _userEmail;
   String? _restaurantUpiVpa = 'swadeshisolutions@upi';
 
   final Set<String> _permissions = {};
@@ -31,7 +33,23 @@ class AccessController extends ChangeNotifier {
   String? get restaurantPhone => _restaurantPhone;
   String? get restaurantGstin => _restaurantGstin;
   String? get serverName => _serverName;
+  String? get roleName => _roleName;
+  String? get userEmail => _userEmail;
   String? get restaurantUpiVpa => _restaurantUpiVpa;
+
+  /// True for Owner / Admin / Superadmin roles (matches Web full-access logic).
+  bool get isOwnerOrAdmin {
+    if (_isSuperAdmin || _isAdmin) return true;
+    final r = (_roleName ?? '').toLowerCase().trim();
+    return r == 'owner' || r == 'admin' || r == 'superadmin';
+  }
+
+  /// True for Manager role (when not already owner/admin).
+  bool get isManager {
+    if (isOwnerOrAdmin) return false;
+    final r = (_roleName ?? '').toLowerCase().trim();
+    return r == 'manager' || r == 'store_manager' || r == 'floor_manager';
+  }
 
   void updateRestaurantDetails({String? name, String? upiVpa, String? address, String? phone, String? gstin, String? server}) {
     if (name != null) _restaurantName = name;
@@ -57,6 +75,8 @@ class AccessController extends ChangeNotifier {
     _restaurantPhone = null;
     _restaurantGstin = null;
     _serverName = null;
+    _roleName = null;
+    _userEmail = null;
     _restaurantUpiVpa = null;
     _userId = userId;
     _restaurantId = restaurantId;
@@ -73,12 +93,24 @@ class AccessController extends ChangeNotifier {
             .maybeSingle();
 
         if (profile != null) {
-          final sName = profile['full_name'] ?? profile['name'] ?? profile['display_name'];
-          if (sName != null && sName.toString().isNotEmpty) {
-            _serverName = sName.toString();
+          final sName = profile['full_name'] ??
+              profile['name'] ??
+              profile['display_name'] ??
+              [profile['first_name'], profile['last_name']]
+                  .where((e) => e != null && e.toString().trim().isNotEmpty)
+                  .join(' ');
+          if (sName.toString().trim().isNotEmpty) {
+            _serverName = sName.toString().trim();
+          }
+          final pEmail = profile['email']?.toString().trim();
+          if (pEmail != null && pEmail.isNotEmpty) {
+            _userEmail = pEmail;
           }
 
-          final roleName = (profile['role_name_text'] ?? profile['role'] ?? profile['roles']?['name'] ?? '').toString().toLowerCase();
+          final roleName = (profile['role_name_text'] ?? profile['role'] ?? profile['roles']?['name'] ?? '').toString().toLowerCase().trim();
+          if (roleName.isNotEmpty) {
+            _roleName = roleName;
+          }
           if (roleName == 'superadmin') {
             _isSuperAdmin = true;
             _isAdmin = true;
@@ -291,6 +323,8 @@ class AccessController extends ChangeNotifier {
     _restaurantPhone = null;
     _restaurantGstin = null;
     _serverName = null;
+    _roleName = null;
+    _userEmail = null;
     _restaurantUpiVpa = null;
     _permissions.clear();
     _subscriptionComponents.clear();
