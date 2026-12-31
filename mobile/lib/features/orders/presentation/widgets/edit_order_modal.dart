@@ -529,25 +529,19 @@ class _EditOrderModalState extends State<EditOrderModal> {
     var savedOnline = false;
     if (ConnectivityService().isOnline.value) {
       try {
-        // Parallelize orders + kitchen_orders updates (kitchen error stays non-fatal)
-        Future<void> syncKitchen() async {
-          try {
-            await SupabaseConfig.client
-                .from('kitchen_orders')
-                .update(kitchenPayload)
-                .eq('order_id', orderId);
-          } catch (ke) {
-            debugPrint('[EditOrderModal] kitchen_orders sync note: $ke');
-          }
+        // Update parent order first to avoid lock-order deadlocks with bidirectional triggers
+        await SupabaseConfig.client
+            .from('orders')
+            .update(orderPayload)
+            .eq('id', orderId);
+        try {
+          await SupabaseConfig.client
+              .from('kitchen_orders')
+              .update(kitchenPayload)
+              .eq('order_id', orderId);
+        } catch (ke) {
+          debugPrint('[EditOrderModal] kitchen_orders sync note: $ke');
         }
-
-        await Future.wait<void>([
-          SupabaseConfig.client
-              .from('orders')
-              .update(orderPayload)
-              .eq('id', orderId),
-          syncKitchen(),
-        ]);
         ConnectivityService().reportNetworkSuccess();
         savedOnline = true;
       } catch (e) {

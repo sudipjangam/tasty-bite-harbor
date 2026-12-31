@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -763,39 +762,37 @@ Future<void> openBillPreviewAndSettle(
             duration: Duration(seconds: 2),
           ),
         );
-      unawaited(
-        WhatsAppBillService.sendOrderBill(
+      try {
+        final ok = await WhatsAppBillService.sendOrderBill(
           phone: mobile,
           total: total,
           customerName: name.isNotEmpty ? name : currentCustomerName,
           orderId: existingOrderId,
-        ).then((ok) {
-          if (!context.mounted) return;
-          ScaffoldMessenger.of(context)
-            ..hideCurrentSnackBar()
-            ..showSnackBar(
-              SnackBar(
-                content: Text(
-                  ok
-                      ? 'Bill sent on WhatsApp ✓'
-                      : 'Could not send WhatsApp bill. Check connection or number.',
-                ),
-                backgroundColor:
-                    ok ? AppColors.available : AppColors.destructive,
+        );
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                ok
+                    ? 'Bill sent on WhatsApp ✓'
+                    : 'Could not send WhatsApp bill. Check connection or number.',
               ),
-            );
-        }).catchError((Object e) {
-          if (!context.mounted) return;
-          ScaffoldMessenger.of(context)
-            ..hideCurrentSnackBar()
-            ..showSnackBar(
-              SnackBar(
-                content: Text('WhatsApp send failed: $e'),
-                backgroundColor: AppColors.destructive,
-              ),
-            );
-        }),
-      );
+              backgroundColor: ok ? AppColors.available : AppColors.destructive,
+            ),
+          );
+      } catch (e) {
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text('WhatsApp send failed: $e'),
+              backgroundColor: AppColors.destructive,
+            ),
+          );
+      }
     },
     onProceedToPayment: () {
       if (!context.mounted) return;

@@ -918,6 +918,20 @@ class _PaymentDialogState extends State<PaymentDialog> {
           promoCode: isNc ? null : _promoCode,
           loyaltyPointsRedeemed: isNc ? 0 : _loyaltyPointsRedeemed,
           autoSendWhatsApp: shouldAutoWa,
+          onLoyaltyEarned: (earned) {
+            if (!mounted || earned <= 0) return;
+            setState(() {
+              _loyaltyPointsEarned = earned;
+              _finalDetails['loyaltyPointsEarned'] = earned;
+            });
+          },
+          onWhatsAppResult: (sent) {
+            if (!mounted) return;
+            setState(() {
+              _whatsappSent = _whatsappSent || sent;
+              _finalDetails['whatsappSent'] = _whatsappSent;
+            });
+          },
         );
 
         if (!result.success) {

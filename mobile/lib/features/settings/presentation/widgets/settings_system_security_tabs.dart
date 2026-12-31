@@ -4,7 +4,9 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:lucide_icons/lucide_icons.dart';
+import '../../../../core/access/access_controller.dart';
 import '../../../../core/hardware/thermal_printer_service.dart';
+import '../../../../core/security/manager_pin_helper.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/theme/theme_controller.dart';
 import '../../data/settings_service.dart';
@@ -39,6 +41,9 @@ class _SystemTabViewState extends State<SystemTabView> {
   int _paperWidth = 32;
   bool _isBtConnected = false;
   String? _connectedBtName;
+  List<BluetoothDeviceInfo> _btDevices = [];
+  bool _loadingBtDevices = false;
+  String? _connectingBtAddr;
   bool _deliveryEnabled = false;
   bool _testingPrint = false;
   bool _savingSys = false;
@@ -69,6 +74,7 @@ class _SystemTabViewState extends State<SystemTabView> {
     _syncSystemProps();
     final ps = ThermalPrinterService();
     await ps.initPreferences();
+    if (!mounted) return;
     _ipCtrl.text = ps.configuredLanIp ?? '192.168.1.100';
     var btConn = false;
     if (ps.isBluetoothSupported) {
@@ -84,6 +90,71 @@ class _SystemTabViewState extends State<SystemTabView> {
       _isBtConnected = btConn;
       _connectedBtName = ps.connectedBtName;
     });
+  }
+
+  Future<void> _scanBondedBtDevices() async {
+    final ps = ThermalPrinterService();
+    if (!ps.isBluetoothSupported || _loadingBtDevices) return;
+    setState(() => _loadingBtDevices = true);
+    try {
+      final list = await ps.getBondedBluetoothDevices(requestPermission: true);
+      if (!mounted) return;
+      setState(() => _btDevices = list);
+      if (list.isEmpty) {
+        _toast('No paired Bluetooth printers found. Pair in Android Settings first.', isError: true);
+      }
+    } catch (e) {
+      _toast('Bluetooth scan failed: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _loadingBtDevices = false);
+    }
+  }
+
+  Future<void> _connectBtDevice(BluetoothDeviceInfo device) async {
+    final ps = ThermalPrinterService();
+    if (_connectingBtAddr != null) return;
+    setState(() => _connectingBtAddr = device.address);
+    try {
+      final ok = await ps.connectBluetooth(
+        device.address,
+        deviceName: device.name,
+      );
+      if (!mounted) return;
+      setState(() {
+        _isBtConnected = ok;
+        _connectedBtName = ok ? device.name : null;
+        if (ok) _transport = ps.activeTransport;
+      });
+      _toast(
+        ok ? 'Connected to ${device.name} ✓' : 'Failed to connect to ${device.name}',
+        isError: !ok,
+      );
+    } finally {
+      if (mounted) setState(() => _connectingBtAddr = null);
+    }
+  }
+
+  Future<void> _disconnectBtDevice() async {
+    if (_connectingBtAddr != null) return;
+    final ps = ThermalPrinterService();
+    final ok = await ps.disconnectBluetooth();
+    if (!ok) {
+      final stillConn = await ps.isBluetoothConnected();
+      if (!mounted) return;
+      setState(() {
+        _isBtConnected = stillConn;
+        _connectedBtName = stillConn ? ps.connectedBtName : null;
+      });
+      _toast('Failed to disconnect Bluetooth printer', isError: true);
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _isBtConnected = false;
+      _connectedBtName = null;
+      _transport = ps.activeTransport;
+    });
+    _toast('Bluetooth printer disconnected');
   }
 
   @override
@@ -280,18 +351,134 @@ class _SystemTabViewState extends State<SystemTabView> {
               ],
               if (_transport == PrinterTransport.bluetooth &&
                   ps.isBluetoothSupported)
-                SettingsInfoTile(
-                  icon: LucideIcons.bluetooth,
-                  label: 'Bluetooth Status',
-                  value: _isBtConnected
-                      ? 'Connected: ${_connectedBtName ?? "Printer"}'
-                      : 'Not connected — pair in Android Settings',
-                  accent: _isBtConnected
-                      ? const Color(0xFF059669)
-                      : const Color(0xFF64748B),
-                  bgTint: _isBtConnected
-                      ? const Color(0xFFECFDF5)
-                      : const Color(0xFFF8FAFC),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SettingsInfoTile(
+                      icon: LucideIcons.bluetooth,
+                      label: 'Bluetooth Status',
+                      value: _isBtConnected
+                          ? 'Connected: ${_connectedBtName ?? "Printer"}'
+                          : 'Not connected — select paired printer below',
+                      accent: _isBtConnected
+                          ? const Color(0xFF059669)
+                          : const Color(0xFF64748B),
+                      bgTint: _isBtConnected
+                          ? const Color(0xFFECFDF5)
+                          : const Color(0xFFF8FAFC),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed:
+                              _loadingBtDevices ? null : _scanBondedBtDevices,
+                          icon: _loadingBtDevices
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child:
+                                      CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(LucideIcons.refreshCw, size: 14),
+                          label: Text(
+                            _loadingBtDevices
+                                ? 'Scanning...'
+                                : 'Load Paired Printers',
+                          ),
+                        ),
+                        if (_isBtConnected)
+                          TextButton.icon(
+                            onPressed: _connectingBtAddr != null
+                                ? null
+                                : _disconnectBtDevice,
+                            icon: const Icon(LucideIcons.unlink, size: 14),
+                            label: const Text('Disconnect'),
+                          ),
+                      ],
+                    ),
+                    if (_btDevices.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      ..._btDevices.map((d) {
+                        final isBusy = _connectingBtAddr == d.address;
+                        final anyConnecting = _connectingBtAddr != null;
+                        final activeAddr = ps.connectedBtAddress;
+                        final isActive = _isBtConnected &&
+                            activeAddr != null &&
+                            activeAddr.isNotEmpty &&
+                            d.address == activeAddr;
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 6),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isActive
+                                ? const Color(0xFFECFDF5)
+                                : context.cardColor,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: isActive
+                                  ? const Color(0xFF10B981)
+                                  : context.borderColor,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(LucideIcons.printer, size: 15),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      d.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: GoogleFonts.inter(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    Text(
+                                      d.address,
+                                      style: GoogleFonts.inter(
+                                        fontSize: 10.5,
+                                        color: context.mutedTextColor,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              ElevatedButton(
+                                onPressed: anyConnecting
+                                    ? null
+                                    : () => _connectBtDevice(d),
+                                style: ElevatedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 6,
+                                  ),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                child: Text(
+                                  isBusy
+                                      ? '...'
+                                      : (isActive ? 'Connected' : 'Connect'),
+                                  style: const TextStyle(fontSize: 11.5),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                    ],
+                  ],
                 )
               else
                 TextField(
@@ -726,6 +913,7 @@ class _SecurityTabViewState extends State<SecurityTabView> {
   bool _alertOwner = true;
   bool _savingPin = false;
   bool _savingPhone = false;
+  bool _savingSecurityToggle = false;
   bool _bioSupported = false;
   bool _bioEnabled = false;
 
@@ -787,7 +975,13 @@ class _SecurityTabViewState extends State<SecurityTabView> {
     );
   }
 
+  bool get _canAdminSecurity => AccessController().isAdmin;
+
   Future<void> _updatePin() async {
+    if (!_canAdminSecurity) {
+      _toast('Only owners/admins can update Manager PIN.', isError: true);
+      return;
+    }
     final pin = _pinCtrl.text.trim();
     if (pin.length < 4 || pin.length > 6) {
       _toast('Enter a 4–6 digit PIN.', isError: true);
@@ -796,9 +990,26 @@ class _SecurityTabViewState extends State<SecurityTabView> {
     setState(() => _savingPin = true);
     try {
       await widget.service.setManagerPin(widget.restaurantId, pin);
-      _pinCtrl.clear();
+      // Keep offline cancellation PIN cache synchronized without hiding server success
+      var cacheOk = true;
+      try {
+        await ManagerPinHelper.cachePin(
+          restaurantId: widget.restaurantId,
+          pin: pin,
+        );
+      } catch (cacheErr) {
+        cacheOk = false;
+        debugPrint('[SecurityTab] Offline PIN cache sync failed: $cacheErr');
+      }
       widget.onSaved();
-      _toast('Manager Cancel PIN updated ✓');
+      if (!mounted) return;
+      _pinCtrl.clear();
+      _toast(
+        cacheOk
+            ? 'Manager Cancel PIN updated ✓'
+            : 'PIN updated on server, but offline cache sync failed.',
+        isError: !cacheOk,
+      );
     } catch (e) {
       _toast('PIN update failed: $e', isError: true);
     } finally {
@@ -807,8 +1018,16 @@ class _SecurityTabViewState extends State<SecurityTabView> {
   }
 
   Future<void> _toggleSetting(String field, bool value) async {
-    if (widget.restaurantId.isEmpty) return;
+    if (!_canAdminSecurity) {
+      _toast('Only owners/admins can change cancellation policy.', isError: true);
+      return;
+    }
+    if (widget.restaurantId.isEmpty || _savingSecurityToggle) return;
+    final prevValue = field == 'require_manager_pin_for_cancel'
+        ? _requirePin
+        : _alertOwner;
     setState(() {
+      _savingSecurityToggle = true;
       if (field == 'require_manager_pin_for_cancel') {
         _requirePin = value;
       } else {
@@ -821,11 +1040,26 @@ class _SecurityTabViewState extends State<SecurityTabView> {
       widget.onSaved();
       _toast('Security preference updated ✓');
     } catch (e) {
+      if (mounted) {
+        setState(() {
+          if (field == 'require_manager_pin_for_cancel') {
+            _requirePin = prevValue;
+          } else {
+            _alertOwner = prevValue;
+          }
+        });
+      }
       _toast('Update failed: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _savingSecurityToggle = false);
     }
   }
 
   Future<void> _savePhone() async {
+    if (!_canAdminSecurity) {
+      _toast('Only owners/admins can change alert phone.', isError: true);
+      return;
+    }
     if (widget.restaurantId.isEmpty) return;
     setState(() => _savingPhone = true);
     try {
@@ -876,6 +1110,26 @@ class _SecurityTabViewState extends State<SecurityTabView> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (!_canAdminSecurity) ...[
+                Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF3C7),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFFCD34D)),
+                  ),
+                  child: Text(
+                    'Owner / Admin only — security controls are read-only for staff.',
+                    style: GoogleFonts.inter(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: const Color(0xFF92400E),
+                    ),
+                  ),
+                ),
+              ],
               Text(
                 'Manager Authorization PIN (4–6 digits)',
                 style: GoogleFonts.inter(
@@ -884,6 +1138,7 @@ class _SecurityTabViewState extends State<SecurityTabView> {
               const SizedBox(height: 6),
               TextField(
                 controller: _pinCtrl,
+                enabled: _canAdminSecurity,
                 obscureText: true,
                 keyboardType: TextInputType.number,
                 maxLength: 6,
@@ -895,7 +1150,7 @@ class _SecurityTabViewState extends State<SecurityTabView> {
               ),
               const SizedBox(height: 8),
               ElevatedButton(
-                onPressed: _savingPin ? null : _updatePin,
+                onPressed: (!_canAdminSecurity || _savingPin) ? null : _updatePin,
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFFDC2626),
                   foregroundColor: Colors.white,
@@ -919,8 +1174,10 @@ class _SecurityTabViewState extends State<SecurityTabView> {
                 subtitle: 'Prevent cashiers from voiding bills on their own',
                 value: _requirePin,
                 activeColor: const Color(0xFFDC2626),
-                onChanged: (v) =>
-                    _toggleSetting('require_manager_pin_for_cancel', v),
+                onChanged: (!_canAdminSecurity || _savingSecurityToggle)
+                    ? (_) {}
+                    : (v) =>
+                        _toggleSetting('require_manager_pin_for_cancel', v),
               ),
               const SizedBox(height: 8),
               SettingsSwitchTile(
@@ -929,7 +1186,9 @@ class _SecurityTabViewState extends State<SecurityTabView> {
                 subtitle: 'Instant push & WhatsApp alerts on cancel attempts',
                 value: _alertOwner,
                 activeColor: const Color(0xFFDC2626),
-                onChanged: (v) => _toggleSetting('alert_owner_on_cancel', v),
+                onChanged: (!_canAdminSecurity || _savingSecurityToggle)
+                    ? (_) {}
+                    : (v) => _toggleSetting('alert_owner_on_cancel', v),
               ),
               const SizedBox(height: 12),
               Text(
@@ -940,6 +1199,7 @@ class _SecurityTabViewState extends State<SecurityTabView> {
               const SizedBox(height: 6),
               TextField(
                 controller: _ownerPhoneCtrl,
+                enabled: _canAdminSecurity,
                 keyboardType: TextInputType.phone,
                 decoration: settingsInputDecoration(
                   context,
@@ -949,7 +1209,9 @@ class _SecurityTabViewState extends State<SecurityTabView> {
               ),
               const SizedBox(height: 8),
               OutlinedButton.icon(
-                onPressed: _savingPhone ? null : _savePhone,
+                onPressed: (!_canAdminSecurity || _savingPhone)
+                    ? null
+                    : _savePhone,
                 icon: const Icon(LucideIcons.save, size: 15),
                 label: const Text('Save Phone'),
                 style: OutlinedButton.styleFrom(

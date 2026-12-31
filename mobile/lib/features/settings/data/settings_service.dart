@@ -148,11 +148,11 @@ class SettingsService {
         try {
           final rows = await SupabaseConfig.client
               .from('qr_codes')
-              .select('id, is_active, scan_count')
+              .select('id, is_active, qr_scan_count')
               .eq('restaurant_id', rid);
           for (final q in List<Map<String, dynamic>>.from(rows)) {
             if (q['is_active'] == true) activeQr++;
-            totalScans += (q['scan_count'] as num?)?.toInt() ?? 0;
+            totalScans += (q['qr_scan_count'] as num?)?.toInt() ?? 0;
           }
         } catch (e) {
           debugPrint('[SettingsService] qr_codes note: $e');
@@ -247,14 +247,24 @@ class SettingsService {
     String rid,
     Map<String, dynamic> patch,
   ) async {
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final upiId = patch['upi_id']?.toString().trim();
+    // Write payment_settings first so a failure never leaves restaurants.upi_id diverged.
+    // (Full multi-table atomicity requires a transactional Postgres RPC.)
     await SupabaseConfig.client.from('payment_settings').upsert(
       {
         'restaurant_id': rid,
         ...patch,
-        'updated_at': DateTime.now().toUtc().toIso8601String(),
+        'updated_at': nowIso,
       },
       onConflict: 'restaurant_id',
     );
+    if (upiId != null && upiId.isNotEmpty) {
+      await SupabaseConfig.client
+          .from('restaurants')
+          .update({'upi_id': upiId})
+          .eq('id', rid);
+    }
   }
 
   Future<void> upsertScheduledReport(

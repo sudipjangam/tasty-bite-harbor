@@ -678,12 +678,13 @@ class _ManagerPinCancelDialogState extends State<ManagerPinCancelDialog> {
 
     if (!_isLocalOnlyOrder && !offlineNow && ConnectivityService().isOnline.value) {
       try {
-        // Parallelize soft-cancel updates across orders, kitchen_orders & pos_transactions
+        // Update parent order first so dependent rows are never cancelled if parent fails
+        await SupabaseConfig.client
+            .from('orders')
+            .update(orderUpdatePayload)
+            .eq('id', orderId);
+
         await Future.wait<void>([
-          SupabaseConfig.client
-              .from('orders')
-              .update(orderUpdatePayload)
-              .eq('id', orderId),
           SupabaseConfig.client.from('kitchen_orders').update({
             'status': 'cancelled',
             'bumped_at': nowIso,
@@ -748,27 +749,36 @@ class _ManagerPinCancelDialogState extends State<ManagerPinCancelDialog> {
       ]);
     }
 
-    // Fire audit log + owner notification in background so dialog closes immediately
-    unawaited(
-      _logBillCancellationAndNotify(
+    // Persist audit record (or offline queue entry) before acknowledging cancel.
+    // Catch storage/queue errors after committed cancel so _submitting clears cleanly.
+    var auditWarning = false;
+    try {
+      await _logBillCancellationAndNotify(
         attemptStatus: 'approved',
         approvedByRole: approvedByRole,
         reason: reason,
         isOffline: !cancelledOnline,
-      ).catchError((Object e) {
-        debugPrint('[ManagerPinCancelDialog] bg cancel log note: $e');
-      }),
-    );
+      );
+    } catch (e) {
+      auditWarning = true;
+      debugPrint('[ManagerPinCancelDialog] Post-cancel audit error: $e');
+    }
+
+    if (mounted) {
+      setState(() => _submitting = false);
+    }
 
     final toastTitle = _requirePin
         ? 'Bill Cancelled (PIN Approved)'
         : 'Bill Cancelled (No PIN Policy)';
     widget.onNotifyToast?.call(
       toastTitle,
-      cancelledOnline
-          ? 'Bill cancelled and owner notified.'
-          : 'Cancellation queued offline.',
-      false,
+      auditWarning
+          ? 'Bill cancelled, but audit log failed to save locally — check logs.'
+          : (cancelledOnline
+              ? 'Bill cancelled and owner notified.'
+              : 'Cancellation queued offline.'),
+      auditWarning,
     );
     widget.onCancelled?.call();
 

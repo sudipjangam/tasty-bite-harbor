@@ -754,16 +754,15 @@ class _OrdersScreenState extends State<OrdersScreen> {
         } else if (newStatus == 'pending' || newStatus == 'new') {
           koUpdate['bumped_at'] = null;
         }
-        await Future.wait<void>([
-          SupabaseConfig.client
-              .from('orders')
-              .update({'status': newStatus, 'updated_at': nowIso})
-              .eq('id', orderId),
-          SupabaseConfig.client
-              .from('kitchen_orders')
-              .update(koUpdate)
-              .eq('order_id', orderId),
-        ]);
+        // Update parent order first to avoid lock-order deadlocks with bidirectional triggers
+        await SupabaseConfig.client
+            .from('orders')
+            .update({'status': newStatus, 'updated_at': nowIso})
+            .eq('id', orderId);
+        await SupabaseConfig.client
+            .from('kitchen_orders')
+            .update(koUpdate)
+            .eq('order_id', orderId);
         ConnectivityService().reportNetworkSuccess();
         onlineOk = true;
       } catch (e) {
@@ -826,16 +825,15 @@ class _OrdersScreenState extends State<OrdersScreen> {
 
     if (ConnectivityService().isOnline.value) {
       try {
-        await Future.wait<void>([
-          SupabaseConfig.client
-              .from('orders')
-              .update({'priority': priority, 'updated_at': nowIso})
-              .eq('id', orderId),
-          SupabaseConfig.client
-              .from('kitchen_orders')
-              .update({'priority': priority})
-              .eq('order_id', orderId),
-        ]);
+        // Update parent order first to avoid lock-order deadlocks with bidirectional triggers
+        await SupabaseConfig.client
+            .from('orders')
+            .update({'priority': priority, 'updated_at': nowIso})
+            .eq('id', orderId);
+        await SupabaseConfig.client
+            .from('kitchen_orders')
+            .update({'priority': priority})
+            .eq('order_id', orderId);
         ConnectivityService().reportNetworkSuccess();
         onlineOk = true;
       } catch (e) {

@@ -672,6 +672,67 @@ class _RestaurantTabViewState extends State<RestaurantTabView> {
                   bgTint: const Color(0xFFF0FDF4),
                   onChanged: (v) => setState(() => _sendWhatsapp = v),
                 ),
+                if (_sendWhatsapp) ...[
+                  const SizedBox(height: 10),
+                  ..._phones.asMap().entries.map((e) => Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                e.value,
+                                style: GoogleFonts.inter(fontSize: 12.5),
+                              ),
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () =>
+                                  setState(() => _phones.removeAt(e.key)),
+                              icon: const Icon(
+                                LucideIcons.trash2,
+                                size: 15,
+                                color: Color(0xFFEF4444),
+                              ),
+                            ),
+                          ],
+                        ),
+                      )),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _phoneAddCtrl,
+                          keyboardType: TextInputType.phone,
+                          decoration: settingsInputDecoration(
+                            context,
+                            hint: '9876543210',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton.filled(
+                        onPressed: () {
+                          final raw = _phoneAddCtrl.text.trim();
+                          final hasPlus = raw.startsWith('+');
+                          final digits = raw.replaceAll(RegExp(r'\D'), '');
+                          final normalized = hasPlus ? '+$digits' : digits;
+                          if (digits.length >= 10 &&
+                              digits.length <= 15 &&
+                              !_phones.contains(normalized)) {
+                            setState(() {
+                              _phones.add(normalized);
+                              _phoneAddCtrl.clear();
+                            });
+                          }
+                        },
+                        style: IconButton.styleFrom(
+                          backgroundColor: const Color(0xFF16A34A),
+                        ),
+                        icon: const Icon(LucideIcons.plus, size: 17),
+                      ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 8),
                 SettingsSwitchTile(
                   icon: LucideIcons.mail,

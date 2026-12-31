@@ -250,55 +250,74 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
       var serverKoFetchSucceeded = false;
 
       if (ConnectivityService().isOnline.value) {
-        try {
-          // Parallelize restaurant_tables and kitchen_orders fetches (saves 1 full RTT)
-          final results = await Future.wait<dynamic>([
-            SupabaseConfig.runRead(
-              () => SupabaseConfig.client
-                  .from('restaurant_tables')
-                  .select()
-                  .eq('restaurant_id', rid)
-                  .order('name'),
-            ),
-            SupabaseConfig.runRead(
-              () => SupabaseConfig.client
-                  .from('kitchen_orders')
-                  .select(
-                    'id, order_id, source, table_number, customer_name, customer_phone, status, priority, created_at, items, nc_reason',
-                  )
-                  .eq('restaurant_id', rid)
-                  .inFilter(
-                    'status',
-                    ['new', 'pending', 'preparing', 'cooking', 'ready', 'held'],
-                  ),
-            ),
-          ]);
-          tableRows = List<Map<String, dynamic>>.from(results[0] as List);
-          final rawTickets = List<Map<String, dynamic>>.from(results[1] as List);
-          final closedOrderIds = await _fetchClosedParentOrderIds(rawTickets);
-          activeTickets = rawTickets.where((ko) {
-            final oid = ko['order_id']?.toString().trim() ?? '';
-            return oid.isEmpty || !closedOrderIds.contains(oid);
-          }).toList();
-          serverKoFetchSucceeded = true;
+        // Fetch restaurant_tables and kitchen_orders in parallel, preserving each result independently
+        Object? tableError;
+        Object? koError;
+        var tableFetchSucceeded = false;
+        List<Map<String, dynamic>> rawTickets = [];
 
-          await Future.wait<void>([
-            OfflineSyncManager().saveSnapshot(
-              'restaurant_tables',
-              rid,
-              tableRows,
-            ),
-            OfflineSyncManager().saveSnapshot(
-              'kitchen_orders',
-              rid,
-              activeTickets,
-            ),
-          ]);
+        await Future.wait<void>([
+          () async {
+            try {
+              final res = await SupabaseConfig.runRead(
+                () => SupabaseConfig.client
+                    .from('restaurant_tables')
+                    .select()
+                    .eq('restaurant_id', rid)
+                    .order('name'),
+              );
+              tableRows = List<Map<String, dynamic>>.from(res);
+              tableFetchSucceeded = true;
+              await OfflineSyncManager().saveSnapshot(
+                'restaurant_tables',
+                rid,
+                tableRows,
+              );
+            } catch (e) {
+              tableError = e;
+            }
+          }(),
+          () async {
+            try {
+              final koRes = await SupabaseConfig.runRead(
+                () => SupabaseConfig.client
+                    .from('kitchen_orders')
+                    .select(
+                      'id, order_id, source, table_number, customer_name, customer_phone, status, priority, created_at, items, nc_reason',
+                    )
+                    .eq('restaurant_id', rid)
+                    .inFilter(
+                      'status',
+                      ['new', 'pending', 'preparing', 'cooking', 'ready', 'held'],
+                    ),
+              );
+              rawTickets = List<Map<String, dynamic>>.from(koRes);
+              final closedOrderIds = await _fetchClosedParentOrderIds(rawTickets);
+              activeTickets = rawTickets.where((ko) {
+                final oid = ko['order_id']?.toString().trim() ?? '';
+                return oid.isEmpty || !closedOrderIds.contains(oid);
+              }).toList();
+              serverKoFetchSucceeded = true;
+              await OfflineSyncManager().saveSnapshot(
+                'kitchen_orders',
+                rid,
+                activeTickets,
+              );
+            } catch (e) {
+              koError = e;
+            }
+          }(),
+        ]);
+
+        if (tableFetchSucceeded || serverKoFetchSucceeded) {
           ConnectivityService().reportNetworkSuccess();
-        } catch (e) {
-          loadError = e;
-          debugPrint('[QuickServePosScreen] Tables DB query note: $e');
-          if (SupabaseConfig.isTransientNetworkError(e)) {
+        }
+        loadError = tableError ?? koError;
+        if (loadError != null) {
+          debugPrint('[QuickServePosScreen] Tables DB query note: $loadError');
+          if (!tableFetchSucceeded &&
+              !serverKoFetchSucceeded &&
+              SupabaseConfig.isTransientNetworkError(loadError)) {
             ConnectivityService().reportNetworkFailure();
           }
         }
@@ -1099,6 +1118,10 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
               if (t['id']?.toString() != tableId) return t;
               final next = Map<String, dynamic>.from(t);
               next['status'] = 'available';
+              next['cardStatus'] = QsrTableCardStatus.available;
+              next['pendingCount'] = 0;
+              next['hasReadyOrder'] = false;
+              next['elapsedMinutes'] = null;
               next['activeOrder'] = null;
               next['total'] = 0.0;
               next['itemCount'] = 0;
@@ -1530,6 +1553,10 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
               if (t['id']?.toString() != tableId) return t;
               final next = Map<String, dynamic>.from(t);
               next['status'] = 'available';
+              next['cardStatus'] = QsrTableCardStatus.available;
+              next['pendingCount'] = 0;
+              next['hasReadyOrder'] = false;
+              next['elapsedMinutes'] = null;
               next['activeOrder'] = null;
               next['total'] = 0.0;
               next['itemCount'] = 0;

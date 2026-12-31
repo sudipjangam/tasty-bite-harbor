@@ -1335,6 +1335,18 @@ class _CartDrawerState extends State<CartDrawer> {
         taxAmount: state.gstAmount,
         total: _orderMode == 'nc' ? 0.0 : state.grandTotal,
         printKot: true,
+        onKotPrintResult: (ok) {
+          if (!mounted || ok) return;
+          messenger
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              const SnackBar(
+                content: Text('Order sent to Kitchen — KOT printer offline'),
+                backgroundColor: Color(0xFFEAB308),
+                duration: Duration(seconds: 2),
+              ),
+            );
+        },
       );
 
       if (!mounted) return;
@@ -1368,21 +1380,23 @@ class _CartDrawerState extends State<CartDrawer> {
         messenger.showSnackBar(
           SnackBar(
             content: Text(
-              result.kotPrinted
-                  ? 'KOT printed & queued offline (will sync automatically) ✓'
+              result.kotPrintQueued
+                  ? 'Order queued offline — sending KOT to printer...'
                   : 'Order queued offline (will sync when online) ✓',
             ),
             backgroundColor: const Color(0xFFD97706),
             duration: const Duration(seconds: 2),
           ),
         );
-      } else if (result.kotPrinted) {
+      } else if (result.kotPrinted || result.kotPrintQueued) {
         messenger.showSnackBar(
           SnackBar(
             content: Text(
               result.isAddition
                   ? 'Addition sent to Kitchen! (Round #${result.roundNumber}) ✓'
-                  : 'Order sent to Kitchen! KOT printed ✓',
+                  : (result.kotPrinted
+                      ? 'Order sent to Kitchen! KOT printed ✓'
+                      : 'Order sent to Kitchen! Printing KOT...'),
             ),
             backgroundColor: const Color(0xFF16A34A),
             duration: const Duration(seconds: 2),

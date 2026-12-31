@@ -182,6 +182,7 @@ class KitchenSendResult {
   final bool isAddition;
   final List<Map<String, dynamic>> itemsToPrint;
   final bool kotPrinted;
+  final bool kotPrintQueued;
   final String? error;
 
   const KitchenSendResult({
@@ -195,6 +196,7 @@ class KitchenSendResult {
     this.isAddition = false,
     this.itemsToPrint = const [],
     this.kotPrinted = false,
+    this.kotPrintQueued = false,
     this.error,
   });
 }
@@ -210,6 +212,7 @@ class OrderSettlementResult {
   final int loyaltyPointsEarned;
   final int loyaltyPointsRedeemed;
   final bool whatsappSent;
+  final bool whatsappQueued;
   final String? error;
 
   const OrderSettlementResult({
@@ -223,6 +226,7 @@ class OrderSettlementResult {
     this.loyaltyPointsEarned = 0,
     this.loyaltyPointsRedeemed = 0,
     this.whatsappSent = false,
+    this.whatsappQueued = false,
     this.error,
   });
 }
@@ -622,6 +626,7 @@ class QsrOrderCheckoutService {
     double total = 0.0,
     String priority = 'normal',
     bool printKot = true,
+    void Function(bool ok)? onKotPrintResult,
   }) async {
     if (items.isEmpty) {
       return const KitchenSendResult(
@@ -905,8 +910,9 @@ class QsrOrderCheckoutService {
       ]);
     }
 
-    // Fire KOT printing in background so offline/sleeping printers NEVER stall UI
-    bool kotPrinted = false;
+    // Fire KOT printing in background so offline/sleeping printers NEVER stall UI.
+    // Keep kotPrinted false until confirmed via onKotPrintResult; track dispatch via kotPrintQueued.
+    bool kotPrintQueued = false;
     if (printKot && itemsToPrint.isNotEmpty) {
       try {
         final kotBytes = ThermalPrinterService().buildKOTBytes(
@@ -917,10 +923,14 @@ class QsrOrderCheckoutService {
           items: itemsToPrint,
           isAddition: isAddition,
         );
-        ThermalPrinterService().printBufferBackground(bytes: kotBytes);
-        kotPrinted = true;
+        kotPrintQueued = true;
+        ThermalPrinterService().printBufferBackground(
+          bytes: kotBytes,
+          onDone: onKotPrintResult,
+        );
       } catch (e) {
         debugPrint('[QsrCheckout] KOT print skipped: $e');
+        onKotPrintResult?.call(false);
       }
     }
 
@@ -933,7 +943,8 @@ class QsrOrderCheckoutService {
       roundNumber: roundNumber,
       isAddition: isAddition,
       itemsToPrint: itemsToPrint,
-      kotPrinted: kotPrinted,
+      kotPrinted: false,
+      kotPrintQueued: kotPrintQueued,
     );
   }
 
@@ -1018,6 +1029,8 @@ class QsrOrderCheckoutService {
     String? promoCode,
     int loyaltyPointsRedeemed = 0,
     bool autoSendWhatsApp = false,
+    void Function(int earned)? onLoyaltyEarned,
+    void Function(bool sent)? onWhatsAppResult,
   }) async {
     final normPay = paymentMethod.trim().toLowerCase();
     final isNc = normPay == 'nc' ||
@@ -1225,40 +1238,47 @@ class QsrOrderCheckoutService {
             _invokeDeductInventory(kitchenOrderId!);
           }
 
-          if (loyaltyPointsRedeemed > 0 &&
+          // Run redemption THEN earning sequentially inside one background task
+          // so _earnLoyaltyPoints never reads a stale pre-redemption balance.
+          final shouldRedeem = loyaltyPointsRedeemed > 0 &&
               customerId != null &&
-              customerId.isNotEmpty) {
-            unawaited(
-              _redeemLoyaltyPoints(
-                restaurantId: restaurantId,
-                txnId: txnId,
-                orderId: orderId,
-                customerId: customerId,
-                customerPhone: cleanPhone,
-                points: loyaltyPointsRedeemed,
-                discountRupees: loyaltyDiscountAmount,
-                userId: access.userId,
-              ).catchError((Object e) {
-                debugPrint('[QsrCheckout] bg loyalty redeem note: $e');
-              }),
-            );
-          }
-
-          if (savedTotal > 0 && cleanPhone.isNotEmpty) {
-            unawaited(
-              _earnLoyaltyPoints(
-                restaurantId: restaurantId,
-                orderId: orderId,
-                customerId: customerId,
-                customerPhone: cleanPhone,
-                customerName: effectiveCustomerName,
-                orderTotal: savedTotal,
-                userId: access.userId,
-              ).catchError((Object e) {
-                debugPrint('[QsrCheckout] bg loyalty earn note: $e');
-                return 0;
-              }),
-            );
+              customerId.isNotEmpty;
+          final shouldEarn = savedTotal > 0 && cleanPhone.isNotEmpty;
+          if (shouldRedeem || shouldEarn) {
+            unawaited(() async {
+              if (shouldRedeem) {
+                try {
+                  await _redeemLoyaltyPoints(
+                    restaurantId: restaurantId,
+                    txnId: txnId,
+                    orderId: orderId,
+                    customerId: customerId,
+                    customerPhone: cleanPhone,
+                    points: loyaltyPointsRedeemed,
+                    discountRupees: loyaltyDiscountAmount,
+                    userId: access.userId,
+                  );
+                } catch (e) {
+                  debugPrint('[QsrCheckout] bg loyalty redeem note: $e');
+                }
+              }
+              if (shouldEarn) {
+                try {
+                  final earned = await _earnLoyaltyPoints(
+                    restaurantId: restaurantId,
+                    orderId: orderId,
+                    customerId: customerId,
+                    customerPhone: cleanPhone,
+                    customerName: effectiveCustomerName,
+                    orderTotal: savedTotal,
+                    userId: access.userId,
+                  );
+                  if (earned > 0) onLoyaltyEarned?.call(earned);
+                } catch (e) {
+                  debugPrint('[QsrCheckout] bg loyalty earn note: $e');
+                }
+              }
+            }());
           }
 
           if (promoId != null && promoId.isNotEmpty) {
@@ -1369,20 +1389,25 @@ class QsrOrderCheckoutService {
       await Future.wait<void>(offlineWrites);
     }
 
-    // Fire WhatsApp bill in background so UI never waits on edge function latency
-    bool whatsappSent = false;
+    // Fire WhatsApp bill in background so UI never waits on edge function latency.
+    // Keep whatsappSent false until provider confirms via onWhatsAppResult.
+    bool whatsappQueued = false;
     if (autoSendWhatsApp &&
         cleanPhone.length >= 10 &&
         ConnectivityService().isOnline.value) {
-      whatsappSent = true;
+      whatsappQueued = true;
       unawaited(
         WhatsAppBillService.sendOrderBill(
           phone: cleanPhone,
           total: savedTotal,
           customerName: effectiveCustomerName,
           orderId: orderId,
-        ).catchError((Object e) {
+        ).then((ok) {
+          onWhatsAppResult?.call(ok);
+          return ok;
+        }).catchError((Object e) {
           debugPrint('[QsrCheckout] bg WhatsApp bill note: $e');
+          onWhatsAppResult?.call(false);
           return false;
         }),
       );
@@ -1398,7 +1423,8 @@ class QsrOrderCheckoutService {
       finalTotal: savedTotal,
       loyaltyPointsEarned: loyaltyEarned,
       loyaltyPointsRedeemed: loyaltyPointsRedeemed,
-      whatsappSent: whatsappSent,
+      whatsappSent: false,
+      whatsappQueued: whatsappQueued,
     );
   }
 
