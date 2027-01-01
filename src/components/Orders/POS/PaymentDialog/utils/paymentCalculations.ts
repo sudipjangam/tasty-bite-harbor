@@ -1,5 +1,6 @@
 import type { OrderItem } from "@/types/orders";
 import type { AppliedPromotion } from "../types";
+import { calculateBillTax, type GstRegistrationType } from "@/utils/gstConfig";
 
 export interface CalculateOrderTotalsOptions {
   orderItems: (OrderItem & { customPrice?: number })[];
@@ -11,6 +12,7 @@ export interface CalculateOrderTotalsOptions {
   isAutoRoundOff?: boolean;
   gstPercent?: number; // e.g. 5 for 5% GST
   isTaxInclusive?: boolean;
+  registrationType?: GstRegistrationType;
   customTotalOverride?: number | null;
   isNonChargeable?: boolean;
 }
@@ -42,6 +44,7 @@ export function calculateOrderTotals({
   isAutoRoundOff = true,
   gstPercent = 5,
   isTaxInclusive = true,
+  registrationType,
   customTotalOverride = null,
   isNonChargeable = false,
 }: CalculateOrderTotalsOptions): CalculatedTotals {
@@ -104,21 +107,24 @@ export function calculateOrderTotals({
   // 6. Net taxable amount
   const netTaxableAmount = Math.max(0, subtotal - totalDiscountAmount);
 
-  // 7. Taxes (GST - CGST / SGST)
-  let taxAmount = 0;
-  if (gstPercent > 0 && netTaxableAmount > 0) {
-    if (isTaxInclusive) {
-      const taxableBase = netTaxableAmount / (1 + gstPercent / 100);
-      taxAmount = netTaxableAmount - taxableBase;
-    } else {
-      taxAmount = (netTaxableAmount * gstPercent) / 100;
-    }
-  }
-  const cgstAmount = taxAmount / 2;
-  const sgstAmount = taxAmount / 2;
+  // 7. Taxes (GST - CGST / SGST) via shared calculateBillTax
+  const effectiveRegistrationType: GstRegistrationType =
+    registrationType ?? (gstPercent > 0 ? "regular" : "none");
+  const effectiveGstPercent =
+    effectiveRegistrationType === "regular" && gstPercent > 0 ? gstPercent : 0;
+
+  const billTax = calculateBillTax({
+    amount: netTaxableAmount,
+    rate: effectiveGstPercent,
+    inclusive: isTaxInclusive,
+    registrationType: effectiveRegistrationType,
+  });
+  const taxAmount = billTax.tax;
+  const cgstAmount = billTax.cgst;
+  const sgstAmount = billTax.sgst;
 
   // 8. Raw total before round-off & tip
-  const baseOrderTotal = isTaxInclusive ? netTaxableAmount : netTaxableAmount + taxAmount;
+  const baseOrderTotal = billTax.total;
   const rawTotalWithTip = baseOrderTotal + Math.max(0, tipAmount);
 
   // 9. Round-off calculation
@@ -146,7 +152,7 @@ export function calculateOrderTotals({
     loyaltyDiscountAmount,
     totalDiscountAmount,
     netTaxableAmount,
-    gstPercent,
+    gstPercent: effectiveGstPercent,
     taxAmount,
     cgstAmount,
     sgstAmount,

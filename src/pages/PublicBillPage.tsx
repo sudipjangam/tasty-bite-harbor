@@ -1,7 +1,51 @@
 import { useParams } from "react-router-dom";
 import { useState, useEffect, useRef } from "react";
 import { decodeBillData, type BillFormatParams } from "@/utils/billFormatter";
+import {
+  COMPOSITION_DECLARATION,
+  type GstRegistrationType,
+  getDocumentTitle,
+  isMeaningfulGstin,
+} from "@/utils/gstConfig";
 import { supabase } from "@/integrations/supabase/client";
+
+function getBillGstMeta(data: BillFormatParams) {
+  const cgst = Number(data.cgst) || 0;
+  const sgst = Number(data.sgst) || 0;
+  const hasRestaurantGstin = isMeaningfulGstin(data.gstin);
+  const mode: GstRegistrationType =
+    data.gstRegistrationType ??
+    (hasRestaurantGstin && cgst + sgst > 0 ? "regular" : "none");
+  const docTitle = data.documentTitle || getDocumentTitle(mode);
+  const showGstin = mode !== "none" && hasRestaurantGstin;
+  const showBuyerGstin =
+    mode === "regular" && isMeaningfulGstin(data.buyerGstin);
+  const showTax =
+    mode === "regular" && !data.isNonChargeable && (cgst > 0 || sgst > 0);
+  const halfRate =
+    data.gstRate !== undefined &&
+    Number.isFinite(data.gstRate) &&
+    data.gstRate > 0
+      ? Number((data.gstRate / 2).toFixed(2))
+      : null;
+  const cgstLabel = halfRate !== null ? `CGST (${halfRate}%)` : "CGST";
+  const sgstLabel = halfRate !== null ? `SGST (${halfRate}%)` : "SGST";
+  return {
+    mode,
+    docTitle,
+    showGstin,
+    showBuyerGstin,
+    showTax,
+    cgst,
+    sgst,
+    cgstLabel,
+    sgstLabel,
+    restaurantGstin: showGstin ? data.gstin!.trim().toUpperCase() : undefined,
+    buyerGstin: showBuyerGstin
+      ? data.buyerGstin!.trim().toUpperCase()
+      : undefined,
+  };
+}
 import { Button } from "@/components/ui/button";
 import {
   Download,
@@ -68,9 +112,14 @@ const PublicBillPage = () => {
 
   const handleCopyBill = async () => {
     if (!billData) return;
+    const gstMeta = getBillGstMeta(billData);
     const lines: string[] = [];
+    lines.push(gstMeta.docTitle);
     lines.push(`Bill from ${billData.restaurantName}`);
+    if (gstMeta.restaurantGstin) lines.push(`GSTIN: ${gstMeta.restaurantGstin}`);
+    if (gstMeta.mode === "composition") lines.push(COMPOSITION_DECLARATION);
     if (billData.orderDate) lines.push(`Date: ${billData.orderDate}`);
+    if (gstMeta.buyerGstin) lines.push(`Buyer GSTIN: ${gstMeta.buyerGstin}`);
     lines.push("---");
     billData.items.forEach((item) => {
       lines.push(
@@ -88,6 +137,12 @@ const PublicBillPage = () => {
       } else {
         lines.push(`Discount: -${currencySymbol}${billData.discount.toFixed(2)}`);
       }
+    }
+    if (gstMeta.showTax && gstMeta.cgst > 0) {
+      lines.push(`${gstMeta.cgstLabel}: ${currencySymbol}${gstMeta.cgst.toFixed(2)}`);
+    }
+    if (gstMeta.showTax && gstMeta.sgst > 0) {
+      lines.push(`${gstMeta.sgstLabel}: ${currencySymbol}${gstMeta.sgst.toFixed(2)}`);
     }
     lines.push(
       `Total: ${currencySymbol}${billData.total.toFixed(2)}${billData.isNonChargeable ? " (Non-Chargeable)" : ""}`,
@@ -169,12 +224,27 @@ const PublicBillPage = () => {
       });
       y += 5;
     }
-    if (billData.gstin) {
+    const gstMeta = getBillGstMeta(billData);
+    if (gstMeta.restaurantGstin) {
       doc.setFontSize(8);
-      doc.text(`GSTIN: ${billData.gstin}`, pageWidth / 2, y, {
+      doc.text(`GSTIN: ${gstMeta.restaurantGstin}`, pageWidth / 2, y, {
         align: "center",
       });
       y += 5;
+    }
+    doc.setFontSize(9);
+    doc.setFont("helvetica", "bold");
+    doc.text(gstMeta.docTitle, pageWidth / 2, y, { align: "center" });
+    doc.setFont("helvetica", "normal");
+    y += 5;
+    if (gstMeta.mode === "composition") {
+      doc.setFontSize(7);
+      const declLines = doc.splitTextToSize(
+        COMPOSITION_DECLARATION,
+        pageWidth - margin * 2,
+      );
+      doc.text(declLines, pageWidth / 2, y, { align: "center" });
+      y += declLines.length * 4;
     }
 
     // Divider
@@ -211,6 +281,10 @@ const PublicBillPage = () => {
     }
     if (billData.customerPhone) {
       doc.text(`Phone: ${billData.customerPhone}`, margin, y);
+      y += 5;
+    }
+    if (gstMeta.buyerGstin) {
+      doc.text(`Buyer GSTIN: ${gstMeta.buyerGstin}`, margin, y);
       y += 5;
     }
 
@@ -287,6 +361,26 @@ const PublicBillPage = () => {
         );
         y += 5;
       }
+    }
+
+    // Tax breakdown
+    if (gstMeta.showTax && gstMeta.cgst > 0) {
+      doc.text(
+        `${gstMeta.cgstLabel}: ${pdfCurrency}${gstMeta.cgst.toFixed(2)}`,
+        pageWidth - margin,
+        y,
+        { align: "right" },
+      );
+      y += 5;
+    }
+    if (gstMeta.showTax && gstMeta.sgst > 0) {
+      doc.text(
+        `${gstMeta.sgstLabel}: ${pdfCurrency}${gstMeta.sgst.toFixed(2)}`,
+        pageWidth - margin,
+        y,
+        { align: "right" },
+      );
+      y += 5;
     }
 
     // Total
@@ -395,12 +489,14 @@ const PublicBillPage = () => {
     : null;
 
   // Check if we have any order info data to show the grid
+  const gstMeta = getBillGstMeta(billData);
   const hasOrderInfo =
     billData.orderNumber ||
     orderTypeLabel ||
     billData.orderDate ||
     billData.total;
-  const hasCustomerInfo = billData.customerName || billData.customerPhone;
+  const hasCustomerInfo =
+    billData.customerName || billData.customerPhone || gstMeta.buyerGstin;
   const totalItems = billData.items.reduce(
     (sum, item) => sum + item.quantity,
     0,
@@ -462,9 +558,17 @@ const PublicBillPage = () => {
                     📍 {billData.restaurantAddress}
                   </p>
                 )}
-                {billData.gstin && (
-                  <p className="text-white/60 text-[10px] mt-1.5 font-mono bg-white/10 px-3 py-0.5 rounded-full inline-block">
-                    GSTIN: {billData.gstin}
+                {gstMeta.restaurantGstin && (
+                  <p className="text-white/70 text-[10px] mt-1.5 font-mono bg-white/10 px-3 py-0.5 rounded-full inline-block">
+                    GSTIN: {gstMeta.restaurantGstin}
+                  </p>
+                )}
+                <p className="text-white/95 text-[11px] font-semibold tracking-widest uppercase mt-2">
+                  {gstMeta.docTitle}
+                </p>
+                {gstMeta.mode === "composition" && (
+                  <p className="text-white/80 text-[10px] mt-1 max-w-xs mx-auto leading-snug">
+                    {COMPOSITION_DECLARATION}
                   </p>
                 )}
               </div>
@@ -549,7 +653,7 @@ const PublicBillPage = () => {
                   <p className="text-[10px] uppercase tracking-wider text-gray-500 font-medium mb-1.5">
                     Customer Details
                   </p>
-                  <div className="flex items-center gap-4">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                     {billData.customerName && (
                       <div className="flex items-center gap-2">
                         <User className="w-3.5 h-3.5 text-blue-400/70" />
@@ -565,6 +669,11 @@ const PublicBillPage = () => {
                           {billData.customerPhone}
                         </span>
                       </div>
+                    )}
+                    {gstMeta.buyerGstin && (
+                      <span className="text-xs font-mono text-amber-300/90">
+                        Buyer GSTIN: {gstMeta.buyerGstin}
+                      </span>
                     )}
                   </div>
                 </div>
@@ -677,6 +786,26 @@ const PublicBillPage = () => {
                       </span>
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* Tax breakdown */}
+              {gstMeta.showTax && gstMeta.cgst > 0 && (
+                <div className="flex justify-between text-sm">
+                  <span className="text-gray-400">{gstMeta.cgstLabel}</span>
+                  <span className="text-gray-300 tabular-nums">
+                    {currencySymbol}
+                    {gstMeta.cgst.toFixed(2)}
+                  </span>
+                </div>
+              )}
+              {gstMeta.showTax && gstMeta.sgst > 0 && (
+                <div className="flex justify-between text-sm">
+                  <span className="text-gray-400">{gstMeta.sgstLabel}</span>
+                  <span className="text-gray-300 tabular-nums">
+                    {currencySymbol}
+                    {gstMeta.sgst.toFixed(2)}
+                  </span>
                 </div>
               )}
 

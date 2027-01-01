@@ -1,10 +1,58 @@
 import 'package:flutter/foundation.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../network/supabase_config.dart';
 
 class AccessController extends ChangeNotifier {
   static final AccessController _instance = AccessController._internal();
   factory AccessController() => _instance;
   AccessController._internal();
+
+  static const _defaultGstRate = 5.0;
+  static const _defaultStateCode = '27-Maharashtra';
+  static const Map<String, String> _gstStateCodes = {
+    '01': '01-Jammu and Kashmir',
+    '02': '02-Himachal Pradesh',
+    '03': '03-Punjab',
+    '04': '04-Chandigarh',
+    '05': '05-Uttarakhand',
+    '06': '06-Haryana',
+    '07': '07-Delhi',
+    '08': '08-Rajasthan',
+    '09': '09-Uttar Pradesh',
+    '10': '10-Bihar',
+    '11': '11-Sikkim',
+    '12': '12-Arunachal Pradesh',
+    '13': '13-Nagaland',
+    '14': '14-Manipur',
+    '15': '15-Mizoram',
+    '16': '16-Tripura',
+    '17': '17-Meghalaya',
+    '18': '18-Assam',
+    '19': '19-West Bengal',
+    '20': '20-Jharkhand',
+    '21': '21-Odisha',
+    '22': '22-Chhattisgarh',
+    '23': '23-Madhya Pradesh',
+    '24': '24-Gujarat',
+    '26': '26-Dadra and Nagar Haveli and Daman and Diu',
+    '27': '27-Maharashtra',
+    '29': '29-Karnataka',
+    '30': '30-Goa',
+    '31': '31-Lakshadweep',
+    '32': '32-Kerala',
+    '33': '33-Tamil Nadu',
+    '34': '34-Puducherry',
+    '35': '35-Andaman and Nicobar Islands',
+    '36': '36-Telangana',
+    '37': '37-Andhra Pradesh',
+    '38': '38-Ladakh',
+  };
+
+  static String? _deriveStateCodeFromGstin(String? gstin) {
+    final cleaned = (gstin ?? '').trim();
+    if (cleaned.length < 2) return null;
+    return _gstStateCodes[cleaned.substring(0, 2)];
+  }
 
   bool _initialized = false;
   bool _isAdmin = false;
@@ -15,6 +63,11 @@ class AccessController extends ChangeNotifier {
   String? _restaurantAddress;
   String? _restaurantPhone;
   String? _restaurantGstin;
+  String _gstRegistrationType = 'none';
+  double _defaultGstRateValue = _defaultGstRate;
+  bool _pricesIncludeTax = true;
+  String _stateCode = _defaultStateCode;
+  bool _showBuyerGstinOnPos = false;
   String? _serverName;
   String? _roleName;
   String? _userEmail;
@@ -32,6 +85,13 @@ class AccessController extends ChangeNotifier {
   String? get restaurantAddress => _restaurantAddress;
   String? get restaurantPhone => _restaurantPhone;
   String? get restaurantGstin => _restaurantGstin;
+  String get gstRegistrationType => _gstRegistrationType;
+  double get defaultGstRate => _defaultGstRateValue;
+  bool get pricesIncludeTax => _pricesIncludeTax;
+  String get stateCode => _stateCode;
+  bool get showBuyerGstinOnPos => _showBuyerGstinOnPos;
+  double get effectiveGstPercent =>
+      _gstRegistrationType == 'regular' ? _defaultGstRateValue : 0.0;
   String? get serverName => _serverName;
   String? get roleName => _roleName;
   String? get userEmail => _userEmail;
@@ -51,6 +111,44 @@ class AccessController extends ChangeNotifier {
     return r == 'manager' || r == 'store_manager' || r == 'floor_manager';
   }
 
+  static bool _isMeaningfulGstin(String? value) {
+    final v = (value ?? '').trim().toLowerCase();
+    return v.isNotEmpty &&
+        v != 'not set' &&
+        v != 'n/a' &&
+        v != 'na' &&
+        v != 'none' &&
+        v != '-';
+  }
+
+  static String _normalizeGstRegistrationType(dynamic raw, String? gstin) {
+    final v = (raw ?? '').toString().trim().toLowerCase();
+    if (v == 'none' || v == 'composition' || v == 'regular') return v;
+    return _isMeaningfulGstin(gstin) ? 'regular' : 'none';
+  }
+
+  static bool _isMissingColumnError(Object error) {
+    if (error is PostgrestException) {
+      if (error.code == '42703' || error.code == 'PGRST204') return true;
+      final msg = '${error.message} ${error.details ?? ''}'.toLowerCase();
+      return msg.contains('does not exist') || msg.contains('could not find');
+    }
+    final s = error.toString().toLowerCase();
+    return s.contains('42703') ||
+        s.contains('pgrst204') ||
+        s.contains('does not exist') ||
+        (s.contains('could not find') && s.contains('column'));
+  }
+
+  void _resetGstFields() {
+    _restaurantGstin = null;
+    _gstRegistrationType = 'none';
+    _defaultGstRateValue = _defaultGstRate;
+    _pricesIncludeTax = true;
+    _stateCode = _defaultStateCode;
+    _showBuyerGstinOnPos = false;
+  }
+
   void updateRestaurantDetails({String? name, String? upiVpa, String? address, String? phone, String? gstin, String? server}) {
     if (name != null) _restaurantName = name;
     if (upiVpa != null) _restaurantUpiVpa = upiVpa;
@@ -58,6 +156,37 @@ class AccessController extends ChangeNotifier {
     if (phone != null) _restaurantPhone = phone;
     if (gstin != null) _restaurantGstin = gstin;
     if (server != null) _serverName = server;
+    notifyListeners();
+  }
+
+  void updateGstSettings({
+    String? gstin,
+    String? registrationType,
+    double? defaultGstRate,
+    bool? pricesIncludeTax,
+    String? stateCode,
+    bool? showBuyerGstinOnPos,
+  }) {
+    if (gstin != null) {
+      final cleaned = gstin.trim().toUpperCase();
+      _restaurantGstin = cleaned.isEmpty ? null : cleaned;
+    }
+    if (registrationType != null) {
+      final norm = registrationType.trim().toLowerCase();
+      if (norm == 'none' || norm == 'composition' || norm == 'regular') {
+        _gstRegistrationType = norm;
+      }
+    }
+    if (defaultGstRate != null && defaultGstRate >= 0) {
+      _defaultGstRateValue = defaultGstRate;
+    }
+    if (pricesIncludeTax != null) _pricesIncludeTax = pricesIncludeTax;
+    if (stateCode != null && stateCode.trim().isNotEmpty) {
+      _stateCode = stateCode.trim();
+    }
+    if (showBuyerGstinOnPos != null) {
+      _showBuyerGstinOnPos = showBuyerGstinOnPos;
+    }
     notifyListeners();
   }
 
@@ -73,7 +202,7 @@ class AccessController extends ChangeNotifier {
     _restaurantName = null;
     _restaurantAddress = null;
     _restaurantPhone = null;
-    _restaurantGstin = null;
+    _resetGstFields();
     _serverName = null;
     _roleName = null;
     _userEmail = null;
@@ -134,15 +263,34 @@ class AccessController extends ChangeNotifier {
         debugPrint('[AccessController] Profile query note: $e');
       }
 
-      // 2. Fetch Restaurant Name, Address, Phone, GSTIN & UPI VPA
+      // 2. Fetch Restaurant Name, Address, Phone, GST settings & UPI VPA
       try {
-        var restQuery = SupabaseConfig.client
-            .from('restaurants')
-            .select('id, name, upi_id, address, phone, gstin');
-
         Map<String, dynamic>? rest;
         if (_restaurantId != null && _restaurantId!.isNotEmpty) {
-          rest = await restQuery.eq('id', _restaurantId!).maybeSingle();
+          try {
+            rest = await SupabaseConfig.client
+                .from('restaurants')
+                .select(
+                  'id, name, upi_id, address, phone, gstin, '
+                  'gst_registration_type, default_gst_rate, prices_include_tax, '
+                  'state_code, show_buyer_gstin_on_pos',
+                )
+                .eq('id', _restaurantId!)
+                .maybeSingle();
+          } catch (e) {
+            if (_isMissingColumnError(e)) {
+              debugPrint(
+                '[AccessController] GST settings columns missing, falling back to legacy select',
+              );
+              rest = await SupabaseConfig.client
+                  .from('restaurants')
+                  .select('id, name, upi_id, address, phone, gstin')
+                  .eq('id', _restaurantId!)
+                  .maybeSingle();
+            } else {
+              rethrow;
+            }
+          }
         }
 
         if (rest != null) {
@@ -155,7 +303,32 @@ class AccessController extends ChangeNotifier {
           final addr = rest['address']?.toString().trim() ?? '';
           _restaurantAddress = addr.isNotEmpty ? addr : null;
           _restaurantPhone = rest['phone']?.toString();
-          _restaurantGstin = rest['gstin']?.toString();
+          final rawGstin = rest['gstin']?.toString().trim();
+          _restaurantGstin =
+              (rawGstin != null && rawGstin.isNotEmpty) ? rawGstin : null;
+          _gstRegistrationType = _normalizeGstRegistrationType(
+            rest['gst_registration_type'],
+            _restaurantGstin,
+          );
+          final parsedRate = rest['default_gst_rate'] is num
+              ? (rest['default_gst_rate'] as num).toDouble()
+              : double.tryParse(rest['default_gst_rate']?.toString() ?? '');
+          if (parsedRate != null && parsedRate >= 0) {
+            _defaultGstRateValue = parsedRate;
+          }
+          if (rest['prices_include_tax'] is bool) {
+            _pricesIncludeTax = rest['prices_include_tax'] as bool;
+          }
+          final rawState = rest['state_code']?.toString().trim() ?? '';
+          if (rawState.isNotEmpty) {
+            _stateCode = rawState;
+          } else {
+            _stateCode =
+                _deriveStateCodeFromGstin(_restaurantGstin) ?? _defaultStateCode;
+          }
+          if (rest['show_buyer_gstin_on_pos'] is bool) {
+            _showBuyerGstinOnPos = rest['show_buyer_gstin_on_pos'] as bool;
+          }
         }
       } catch (e) {
         debugPrint('[AccessController] Restaurant query note: $e');
@@ -321,7 +494,7 @@ class AccessController extends ChangeNotifier {
     _restaurantName = null;
     _restaurantAddress = null;
     _restaurantPhone = null;
-    _restaurantGstin = null;
+    _resetGstFields();
     _serverName = null;
     _roleName = null;
     _userEmail = null;

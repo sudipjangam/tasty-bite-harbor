@@ -343,6 +343,14 @@ class QsrOrderCheckoutService {
     }).toList();
   }
 
+  static bool _isMissingColumnError(Object err) {
+    final msg = err.toString().toLowerCase();
+    return msg.contains('42703') ||
+        msg.contains('pgrst204') ||
+        msg.contains('does not exist') ||
+        (msg.contains('could not find') && msg.contains('column'));
+  }
+
   static bool _isNetworkError(Object err) {
     final msg = err.toString().toLowerCase();
     return msg.contains('socketexception') ||
@@ -1011,6 +1019,10 @@ class QsrOrderCheckoutService {
     double manualDiscountAmount = 0.0,
     double loyaltyDiscountAmount = 0.0,
     double taxAmount = 0.0,
+    double? gstRate,
+    String? gstRegistrationType,
+    bool? pricesIncludeTax,
+    String? buyerGstin,
     double tipAmount = 0.0,
     double roundOffAmount = 0.0,
     double customAdjustmentAmount = 0.0,
@@ -1071,6 +1083,12 @@ class QsrOrderCheckoutService {
     final parsedOrderNum = int.tryParse(billNumber ?? '') ??
         await OfflineSyncManager().nextOfflineOrderNumber(restaurantId);
     final savedTotal = isNc ? 0.0 : finalTotal;
+    final cleanGstReg = (gstRegistrationType ?? '').trim().toLowerCase();
+    final hasValidGstReg = cleanGstReg == 'none' ||
+        cleanGstReg == 'composition' ||
+        cleanGstReg == 'regular';
+    final cleanBuyerGstin = (buyerGstin ?? '').trim().toUpperCase();
+    final savedTaxAmount = isNc ? 0.0 : taxAmount;
 
     final kitchenItems = buildRichKitchenItems(items);
     final orderItemStrings = _buildOrderItemStrings(items);
@@ -1093,6 +1111,21 @@ class QsrOrderCheckoutService {
       if (splitPayments != null && splitPayments.isNotEmpty)
         'split_payments': splitPayments,
       'discount_amount': isNc ? subtotal : discountAmount,
+      'tax_amount': savedTaxAmount,
+      if (hasValidGstReg) 'gst_registration_type': cleanGstReg,
+      if (isNc)
+        'gst_rate': 0.0
+      else if (hasValidGstReg)
+        'gst_rate': cleanGstReg == 'regular' ? (gstRate ?? 0.0) : 0.0
+      else
+        'gst_rate': ?gstRate,
+      'prices_include_tax': ?pricesIncludeTax,
+      if (!isNc &&
+          cleanBuyerGstin.isNotEmpty &&
+          (!hasValidGstReg || cleanGstReg == 'regular'))
+        'buyer_gstin': cleanBuyerGstin
+      else if (existingOrderId != null && existingOrderId.isNotEmpty)
+        'buyer_gstin': null,
       'total': savedTotal,
       'items': orderItemStrings,
       'kitchen_items': kitchenItems,
@@ -1134,7 +1167,26 @@ class QsrOrderCheckoutService {
         if (existingOrderId == null || existingOrderId.isEmpty) {
           orderToSave['created_at'] = nowIso;
         }
-        await client.from('orders').upsert(orderToSave, onConflict: 'id');
+        try {
+          await client.from('orders').upsert(orderToSave, onConflict: 'id');
+        } catch (upsertErr) {
+          if (!_isMissingColumnError(upsertErr)) rethrow;
+          final withoutNewGstCols = Map<String, dynamic>.from(orderToSave)
+            ..remove('gst_rate')
+            ..remove('gst_registration_type')
+            ..remove('prices_include_tax')
+            ..remove('buyer_gstin');
+          try {
+            await client
+                .from('orders')
+                .upsert(withoutNewGstCols, onConflict: 'id');
+          } catch (retryErr) {
+            if (!_isMissingColumnError(retryErr)) rethrow;
+            final withoutTaxCol = Map<String, dynamic>.from(withoutNewGstCols)
+              ..remove('tax_amount');
+            await client.from('orders').upsert(withoutTaxCol, onConflict: 'id');
+          }
+        }
 
         // 2. Parallelize pos_transactions, kitchen_orders completion & table release
         Future<void> completeKitchenOrder() async {

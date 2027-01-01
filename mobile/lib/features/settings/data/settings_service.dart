@@ -245,6 +245,38 @@ class SettingsService {
         .eq('id', rid);
   }
 
+  Future<void> updateRestaurantGstSettings(
+    String rid, {
+    required String? gstin,
+    required String registrationType,
+    required double defaultGstRate,
+    required bool pricesIncludeTax,
+    required String stateCode,
+    required bool showBuyerGstinOnPos,
+  }) async {
+    final cleanedGstin = (gstin ?? '').trim().toUpperCase();
+    try {
+      await SupabaseConfig.client
+          .from('restaurants')
+          .update({
+            'gstin': cleanedGstin.isEmpty ? null : cleanedGstin,
+            'gst_registration_type': registrationType,
+            'default_gst_rate': defaultGstRate,
+            'prices_include_tax': pricesIncludeTax,
+            'state_code': stateCode,
+            'show_buyer_gstin_on_pos': showBuyerGstinOnPos,
+          })
+          .eq('id', rid);
+    } on PostgrestException catch (e) {
+      if (e.code == '42703' || e.code == 'PGRST204') {
+        throw Exception(
+          'GST settings columns not found in database yet. Apply migration 20270101000003_gst_registration_settings.sql first.',
+        );
+      }
+      rethrow;
+    }
+  }
+
   Future<void> upsertRestaurantSettings(
     String rid,
     Map<String, dynamic> patch,

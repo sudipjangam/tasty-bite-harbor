@@ -2628,6 +2628,7 @@ export type Database = {
           invoice_number: string
           is_b2b: boolean | null
           notes: string | null
+          order_id: string | null
           paid_amount: number
           payment_terms: string | null
           place_of_supply: string | null
@@ -2653,6 +2654,7 @@ export type Database = {
           invoice_number: string
           is_b2b?: boolean | null
           notes?: string | null
+          order_id?: string | null
           paid_amount?: number
           payment_terms?: string | null
           place_of_supply?: string | null
@@ -2678,6 +2680,7 @@ export type Database = {
           invoice_number?: string
           is_b2b?: boolean | null
           notes?: string | null
+          order_id?: string | null
           paid_amount?: number
           payment_terms?: string | null
           place_of_supply?: string | null
@@ -2688,7 +2691,15 @@ export type Database = {
           total_amount?: number
           updated_at?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "invoices_order_id_fkey"
+            columns: ["order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       journal_entries: {
         Row: {
@@ -3685,6 +3696,7 @@ export type Database = {
           approved_by: string | null
           attendant: string | null
           bumped_at: string | null
+          buyer_gstin: string | null
           completed_at: string | null
           created_at: string
           Customer_MobileNumber: string | null
@@ -3704,6 +3716,8 @@ export type Database = {
           entity_name: string | null
           estimated_delivery_time: string | null
           estimated_prep_time: number | null
+          gst_rate: number | null
+          gst_registration_type: string | null
           id: string
           is_qr_order: boolean | null
           item_completion_status: boolean[] | null
@@ -3717,6 +3731,7 @@ export type Database = {
           payment_intent_id: string | null
           payment_method: string | null
           payment_status: string | null
+          prices_include_tax: boolean | null
           priority: string | null
           promotion_code: string | null
           promotion_name: string | null
@@ -3733,6 +3748,7 @@ export type Database = {
           station: string | null
           status: string
           table_id: string | null
+          tax_amount: number | null
           total: number
           updated_at: string
         }
@@ -3741,6 +3757,7 @@ export type Database = {
           approved_by?: string | null
           attendant?: string | null
           bumped_at?: string | null
+          buyer_gstin?: string | null
           completed_at?: string | null
           created_at?: string
           Customer_MobileNumber?: string | null
@@ -3760,6 +3777,8 @@ export type Database = {
           entity_name?: string | null
           estimated_delivery_time?: string | null
           estimated_prep_time?: number | null
+          gst_rate?: number | null
+          gst_registration_type?: string | null
           id?: string
           is_qr_order?: boolean | null
           item_completion_status?: boolean[] | null
@@ -3773,6 +3792,7 @@ export type Database = {
           payment_intent_id?: string | null
           payment_method?: string | null
           payment_status?: string | null
+          prices_include_tax?: boolean | null
           priority?: string | null
           promotion_code?: string | null
           promotion_name?: string | null
@@ -3789,6 +3809,7 @@ export type Database = {
           station?: string | null
           status?: string
           table_id?: string | null
+          tax_amount?: number | null
           total: number
           updated_at?: string
         }
@@ -3797,6 +3818,7 @@ export type Database = {
           approved_by?: string | null
           attendant?: string | null
           bumped_at?: string | null
+          buyer_gstin?: string | null
           completed_at?: string | null
           created_at?: string
           Customer_MobileNumber?: string | null
@@ -3816,6 +3838,8 @@ export type Database = {
           entity_name?: string | null
           estimated_delivery_time?: string | null
           estimated_prep_time?: number | null
+          gst_rate?: number | null
+          gst_registration_type?: string | null
           id?: string
           is_qr_order?: boolean | null
           item_completion_status?: boolean[] | null
@@ -3829,6 +3853,7 @@ export type Database = {
           payment_intent_id?: string | null
           payment_method?: string | null
           payment_status?: string | null
+          prices_include_tax?: boolean | null
           priority?: string | null
           promotion_code?: string | null
           promotion_name?: string | null
@@ -3845,6 +3870,7 @@ export type Database = {
           station?: string | null
           status?: string
           table_id?: string | null
+          tax_amount?: number | null
           total?: number
           updated_at?: string
         }
@@ -5898,12 +5924,14 @@ export type Database = {
           cuisine_types: string[] | null
           current_location: string | null
           current_location_link: string | null
+          default_gst_rate: number
           delivery_radius_km: number | null
           description: string | null
           email: string | null
           emergency_contact_name: string | null
           emergency_contact_phone: string | null
           established_date: string | null
+          gst_registration_type: string
           gstin: string | null
           id: string
           ifsc_code: string | null
@@ -5925,14 +5953,17 @@ export type Database = {
           pan_number: string | null
           payment_gateway_enabled: boolean | null
           phone: string | null
+          prices_include_tax: boolean
           qr_ordering_enabled: boolean | null
           qr_payment_required: boolean | null
           qr_service_charge_percent: number | null
           rating: number | null
           registration_number: string | null
           seating_capacity: number | null
+          show_buyer_gstin_on_pos: boolean
           slug: string | null
           social_media: Json | null
+          state_code: string
           total_reviews: number | null
           updated_at: string
           upi_id: string | null
@@ -5952,12 +5983,14 @@ export type Database = {
           cuisine_types?: string[] | null
           current_location?: string | null
           current_location_link?: string | null
+          default_gst_rate?: number
           delivery_radius_km?: number | null
           description?: string | null
           email?: string | null
           emergency_contact_name?: string | null
           emergency_contact_phone?: string | null
           established_date?: string | null
+          gst_registration_type?: string
           gstin?: string | null
           id?: string
           ifsc_code?: string | null
@@ -5979,14 +6012,17 @@ export type Database = {
           pan_number?: string | null
           payment_gateway_enabled?: boolean | null
           phone?: string | null
+          prices_include_tax?: boolean
           qr_ordering_enabled?: boolean | null
           qr_payment_required?: boolean | null
           qr_service_charge_percent?: number | null
           rating?: number | null
           registration_number?: string | null
           seating_capacity?: number | null
+          show_buyer_gstin_on_pos?: boolean
           slug?: string | null
           social_media?: Json | null
+          state_code?: string
           total_reviews?: number | null
           updated_at?: string
           upi_id?: string | null
@@ -6006,12 +6042,14 @@ export type Database = {
           cuisine_types?: string[] | null
           current_location?: string | null
           current_location_link?: string | null
+          default_gst_rate?: number
           delivery_radius_km?: number | null
           description?: string | null
           email?: string | null
           emergency_contact_name?: string | null
           emergency_contact_phone?: string | null
           established_date?: string | null
+          gst_registration_type?: string
           gstin?: string | null
           id?: string
           ifsc_code?: string | null
@@ -6033,14 +6071,17 @@ export type Database = {
           pan_number?: string | null
           payment_gateway_enabled?: boolean | null
           phone?: string | null
+          prices_include_tax?: boolean
           qr_ordering_enabled?: boolean | null
           qr_payment_required?: boolean | null
           qr_service_charge_percent?: number | null
           rating?: number | null
           registration_number?: string | null
           seating_capacity?: number | null
+          show_buyer_gstin_on_pos?: boolean
           slug?: string | null
           social_media?: Json | null
+          state_code?: string
           total_reviews?: number | null
           updated_at?: string
           upi_id?: string | null

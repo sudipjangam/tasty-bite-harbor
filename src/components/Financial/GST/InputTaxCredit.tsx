@@ -1,181 +1,194 @@
 import React from 'react';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { CurrencyDisplay } from "@/components/ui/currency-display";
-import { ShoppingCart, Info, ArrowDownLeft, ArrowUpRight, Minus } from "lucide-react";
-import { GSTReportPeriod } from '@/hooks/useGSTData';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
+import {
+  ShoppingCart,
+  Info,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Minus,
+  AlertTriangle,
+} from 'lucide-react';
+import { GSTReportPeriod, useGSTData } from '@/hooks/useGSTData';
 
 interface InputTaxCreditProps {
   period: GSTReportPeriod;
 }
 
 export const InputTaxCredit: React.FC<InputTaxCreditProps> = ({ period }) => {
+  const { data: gstData } = useGSTData(period);
+  const itcAllowed = gstData?.itcAllowed ?? false;
+  const regType = gstData?.gstConfig.registrationType ?? 'none';
+  const rate = gstData?.gstConfig.defaultGstRate ?? 5;
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Header */}
       <div className="flex items-center gap-3">
-        <div className="p-3 bg-gradient-to-r from-emerald-500 to-green-500 rounded-xl">
-          <ShoppingCart className="h-6 w-6 text-white" />
+        <div className="p-2.5 bg-gradient-to-br from-[#0f2547] to-[#1e3a8a] rounded-xl shrink-0">
+          <ShoppingCart className="h-5 w-5 text-white" />
         </div>
         <div>
-          <h3 className="text-xl font-bold">Input Tax Credit (ITC)</h3>
-          <p className="text-muted-foreground">Track GST paid on purchases for credit</p>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h3 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
+              Input Tax Credit (ITC)
+            </h3>
+            <Badge
+              variant="outline"
+              className={`whitespace-nowrap shrink-0 text-[11px] font-semibold ${
+                itcAllowed
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                  : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+              }`}
+            >
+              {itcAllowed ? 'Eligible @ 18%' : `Blocked @ ${rate}%`}
+            </Badge>
+          </div>
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+            Track GST paid on supplier purchases for credit (Box 4(A)(5))
+          </p>
         </div>
       </div>
 
-      {/* Phase 2 Notice */}
-      <Card className="border-2 border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/20">
-        <CardContent className="pt-6">
-          <div className="flex items-start gap-4">
-            <div className="p-3 bg-blue-100 dark:bg-blue-800 rounded-xl">
-              <Info className="h-6 w-6 text-blue-600 dark:text-blue-300" />
-            </div>
-            <div>
-              <h4 className="font-semibold text-blue-800 dark:text-blue-200 mb-2">
-                Coming in Phase 2
-              </h4>
-              <p className="text-blue-700 dark:text-blue-300 mb-4">
-                Input Tax Credit tracking requires purchase invoice data with supplier GSTIN. 
-                This feature will be enabled after adding purchase management integration.
-              </p>
-              <div className="space-y-2">
-                <h5 className="font-medium text-blue-800 dark:text-blue-200">What you'll get:</h5>
-                <ul className="space-y-1 text-sm text-blue-700 dark:text-blue-300">
-                  <li className="flex items-center gap-2">
-                    <Badge variant="outline" className="text-xs">Track</Badge>
-                    ITC available from purchase invoices
-                  </li>
-                  <li className="flex items-center gap-2">
-                    <Badge variant="outline" className="text-xs">Match</Badge>
-                    GSTR-2B reconciliation
-                  </li>
-                  <li className="flex items-center gap-2">
-                    <Badge variant="outline" className="text-xs">Offset</Badge>
-                    Auto-calculate net tax liability after ITC
-                  </li>
-                </ul>
+      {/* Prominent 5%-no-ITC or Non-GST / Composition Notice */}
+      {!itcAllowed ? (
+        <Card className="border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30">
+          <CardContent className="p-4 sm:p-5">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 bg-amber-100 dark:bg-amber-900/50 rounded-xl shrink-0">
+                <AlertTriangle className="h-5 w-5 text-amber-700 dark:text-amber-400" />
+              </div>
+              <div className="space-y-1">
+                <h4 className="font-bold text-sm text-amber-900 dark:text-amber-200">
+                  {regType === 'regular'
+                    ? `No ITC Available at ${rate}% Restaurant Rate`
+                    : regType === 'composition'
+                      ? 'No ITC Under Composition Scheme'
+                      : 'ITC Not Applicable for Non-GST Cafes'}
+                </h4>
+                <p className="text-xs sm:text-sm text-amber-800 dark:text-amber-300 leading-relaxed">
+                  {regType === 'regular'
+                    ? 'Under Section 9(1) / Notification 11/2017 (CGST Rate), restaurants charging 5% GST cannot claim Input Tax Credit on raw materials, packaging, or rent. Only businesses charging 18% GST (e.g. outdoor catering or specified hotel premises) can claim ITC.'
+                    : regType === 'composition'
+                      ? 'Composition restaurants pay a flat 5% on quarterly turnover (CMP-08: 2.5% CGST + 2.5% SGST) and cannot claim Input Tax Credit on purchases.'
+                      : 'Unregistered businesses do not charge GST and cannot claim Input Tax Credit.'}
+                </p>
               </div>
             </div>
-          </div>
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+      ) : (
+        <Card className="border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30">
+          <CardContent className="p-4 sm:p-5">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 bg-blue-100 dark:bg-blue-900/50 rounded-xl shrink-0">
+                <Info className="h-5 w-5 text-[#1e3a8a] dark:text-blue-300" />
+              </div>
+              <div className="space-y-1.5">
+                <h4 className="font-bold text-sm text-[#1e3a8a] dark:text-blue-200">
+                  Eligible Under 18% Slab — Supplier Bill Sync Pending
+                </h4>
+                <p className="text-xs sm:text-sm text-slate-700 dark:text-blue-200/90">
+                  Your restaurant is set to <strong>18% GST</strong>, so ITC is allowed on
+                  eligible business purchases matching GSTR-2B. Automated supplier GST
+                  invoice reconciliation is coming soon; verify your GSTR-2B total directly
+                  on <strong>gst.gov.in</strong> before filling Box <strong>4(A)(5)</strong>.
+                </p>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
-      {/* ITC Summary Preview */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <Card className="bg-gradient-to-br from-green-50 to-emerald-50 dark:from-green-900/20 dark:to-emerald-900/20 border-green-200 dark:border-green-800">
-          <CardContent className="pt-6">
-            <div className="flex items-center gap-3 mb-4">
-              <ArrowDownLeft className="h-8 w-8 text-green-600" />
+      {/* ITC Summary */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <Card className="bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 border-t-[3px] border-t-emerald-600 shadow-sm">
+          <CardContent className="p-4">
+            <div className="flex items-center gap-3">
+              <ArrowDownLeft className="h-7 w-7 text-emerald-600 shrink-0" />
               <div>
-                <p className="text-sm text-muted-foreground">ITC Available</p>
-                <p className="text-2xl font-bold text-green-700 dark:text-green-300">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  ITC Available (4(A)(5))
+                </p>
+                <p className="text-2xl font-bold tabular-nums text-emerald-700 dark:text-emerald-300">
                   ₹0.00
                 </p>
               </div>
             </div>
-            <p className="text-xs text-muted-foreground">
-              From purchase invoices
-            </p>
           </CardContent>
         </Card>
 
-        <Card className="bg-gradient-to-br from-red-50 to-orange-50 dark:from-red-900/20 dark:to-orange-900/20 border-red-200 dark:border-red-800">
-          <CardContent className="pt-6">
-            <div className="flex items-center gap-3 mb-4">
-              <ArrowUpRight className="h-8 w-8 text-red-600" />
+        <Card className="bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 border-t-[3px] border-t-[#ea580c] shadow-sm">
+          <CardContent className="p-4">
+            <div className="flex items-center gap-3">
+              <ArrowUpRight className="h-7 w-7 text-[#ea580c] shrink-0" />
               <div>
-                <p className="text-sm text-muted-foreground">ITC Utilized</p>
-                <p className="text-2xl font-bold text-red-700 dark:text-red-300">
+                <p className="text-xs text-slate-500 dark:text-slate-400">ITC Utilized</p>
+                <p className="text-2xl font-bold tabular-nums text-[#ea580c] dark:text-orange-400">
                   ₹0.00
                 </p>
               </div>
             </div>
-            <p className="text-xs text-muted-foreground">
-              Against output tax
-            </p>
           </CardContent>
         </Card>
 
-        <Card className="bg-gradient-to-br from-blue-50 to-indigo-50 dark:from-blue-900/20 dark:to-indigo-900/20 border-blue-200 dark:border-blue-800">
-          <CardContent className="pt-6">
-            <div className="flex items-center gap-3 mb-4">
-              <Minus className="h-8 w-8 text-blue-600" />
+        <Card className="bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 border-t-[3px] border-t-[#1e3a8a] shadow-sm">
+          <CardContent className="p-4">
+            <div className="flex items-center gap-3">
+              <Minus className="h-7 w-7 text-[#1e3a8a] dark:text-blue-400 shrink-0" />
               <div>
-                <p className="text-sm text-muted-foreground">Balance ITC</p>
-                <p className="text-2xl font-bold text-blue-700 dark:text-blue-300">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Balance ITC</p>
+                <p className="text-2xl font-bold tabular-nums text-[#1e3a8a] dark:text-blue-300">
                   ₹0.00
                 </p>
               </div>
             </div>
-            <p className="text-xs text-muted-foreground">
-              Carry forward
-            </p>
           </CardContent>
         </Card>
       </div>
 
       {/* ITC Rules Reference */}
-      <Card>
+      <Card className="bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 shadow-sm">
         <CardHeader>
-          <CardTitle>ITC Eligibility Rules</CardTitle>
-          <CardDescription>Quick reference for claiming Input Tax Credit</CardDescription>
+          <CardTitle className="text-base font-bold text-slate-900 dark:text-white">
+            ITC Eligibility Rules
+          </CardTitle>
+          <CardDescription>
+            Quick reference for claiming Input Tax Credit (18% slab only)
+          </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-xs sm:text-sm">
             <div>
-              <h5 className="font-semibold text-green-700 dark:text-green-300 mb-3 flex items-center gap-2">
-                <Badge className="bg-green-500">✓</Badge>
-                Eligible for ITC
+              <h5 className="font-bold text-emerald-700 dark:text-emerald-300 mb-3 flex items-center gap-2">
+                <Badge className="bg-emerald-600 text-white">✓</Badge>
+                Eligible for ITC (18% rate)
               </h5>
-              <ul className="space-y-2 text-sm">
-                <li className="flex items-start gap-2">
-                  <span className="text-green-500 mt-1">•</span>
-                  Raw materials and ingredients
-                </li>
-                <li className="flex items-start gap-2">
-                  <span className="text-green-500 mt-1">•</span>
-                  Kitchen equipment and machinery
-                </li>
-                <li className="flex items-start gap-2">
-                  <span className="text-green-500 mt-1">•</span>
-                  POS systems and IT equipment
-                </li>
-                <li className="flex items-start gap-2">
-                  <span className="text-green-500 mt-1">•</span>
-                  Furniture and fixtures
-                </li>
-                <li className="flex items-start gap-2">
-                  <span className="text-green-500 mt-1">•</span>
-                  Professional services (accounting, legal)
-                </li>
+              <ul className="space-y-2 text-slate-700 dark:text-slate-300">
+                <li>• Raw materials and ingredients</li>
+                <li>• Kitchen equipment and machinery</li>
+                <li>• POS systems and IT equipment</li>
+                <li>• Furniture and fixtures</li>
+                <li>• Professional services (accounting, legal)</li>
               </ul>
             </div>
             <div>
-              <h5 className="font-semibold text-red-700 dark:text-red-300 mb-3 flex items-center gap-2">
+              <h5 className="font-bold text-red-700 dark:text-red-300 mb-3 flex items-center gap-2">
                 <Badge variant="destructive">✗</Badge>
                 Not Eligible for ITC
               </h5>
-              <ul className="space-y-2 text-sm">
-                <li className="flex items-start gap-2">
-                  <span className="text-red-500 mt-1">•</span>
-                  Motor vehicles (except for specified use)
-                </li>
-                <li className="flex items-start gap-2">
-                  <span className="text-red-500 mt-1">•</span>
-                  Food and beverages for personal consumption
-                </li>
-                <li className="flex items-start gap-2">
-                  <span className="text-red-500 mt-1">•</span>
-                  Membership of clubs/fitness centers
-                </li>
-                <li className="flex items-start gap-2">
-                  <span className="text-red-500 mt-1">•</span>
-                  Works contract for construction
-                </li>
-                <li className="flex items-start gap-2">
-                  <span className="text-red-500 mt-1">•</span>
-                  Goods stolen or lost
-                </li>
+              <ul className="space-y-2 text-slate-700 dark:text-slate-300">
+                <li>• All purchases under 5% restaurant GST slab</li>
+                <li>• Motor vehicles (except specified use)</li>
+                <li>• Food &amp; beverages for personal consumption</li>
+                <li>• Club / fitness memberships</li>
+                <li>• Goods stolen or lost</li>
               </ul>
             </div>
           </div>
@@ -183,36 +196,27 @@ export const InputTaxCredit: React.FC<InputTaxCreditProps> = ({ period }) => {
       </Card>
 
       {/* ITC Conditions */}
-      <Card className="bg-amber-50 dark:bg-amber-900/20 border-amber-200 dark:border-amber-800">
-        <CardContent className="pt-6">
-          <h4 className="font-semibold text-amber-800 dark:text-amber-200 mb-3">
+      <Card className="bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800">
+        <CardContent className="p-4 sm:p-5">
+          <h4 className="font-bold text-sm text-amber-900 dark:text-amber-200 mb-3">
             Conditions for Claiming ITC
           </h4>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm text-amber-700 dark:text-amber-300">
-            <div className="flex items-start gap-2">
-              <Badge variant="outline" className="shrink-0 mt-0.5">1</Badge>
-              <span>Supplier must have filed GSTR-1</span>
-            </div>
-            <div className="flex items-start gap-2">
-              <Badge variant="outline" className="shrink-0 mt-0.5">2</Badge>
-              <span>Invoice must be reflected in GSTR-2B</span>
-            </div>
-            <div className="flex items-start gap-2">
-              <Badge variant="outline" className="shrink-0 mt-0.5">3</Badge>
-              <span>Goods/services must be received</span>
-            </div>
-            <div className="flex items-start gap-2">
-              <Badge variant="outline" className="shrink-0 mt-0.5">4</Badge>
-              <span>Tax invoice must be available</span>
-            </div>
-            <div className="flex items-start gap-2">
-              <Badge variant="outline" className="shrink-0 mt-0.5">5</Badge>
-              <span>Payment to supplier within 180 days</span>
-            </div>
-            <div className="flex items-start gap-2">
-              <Badge variant="outline" className="shrink-0 mt-0.5">6</Badge>
-              <span>GSTR-3B must be filed</span>
-            </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs sm:text-sm text-amber-800 dark:text-amber-300">
+            {[
+              'Supplier must have filed GSTR-1',
+              'Invoice must appear in GSTR-2B',
+              'Goods/services must be received',
+              'Valid tax invoice must be available',
+              'Supplier paid within 180 days',
+              'GSTR-3B must be filed on time',
+            ].map((text, idx) => (
+              <div key={idx} className="flex items-start gap-2">
+                <Badge variant="outline" className="shrink-0 mt-0.5 whitespace-nowrap">
+                  {idx + 1}
+                </Badge>
+                <span>{text}</span>
+              </div>
+            ))}
           </div>
         </CardContent>
       </Card>

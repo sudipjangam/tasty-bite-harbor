@@ -30,6 +30,14 @@ import { supabase } from "@/integrations/supabase/client";
 import { thermalPrinterService } from "@/services/thermalPrinterService";
 import { nativePrinterBridge } from "@/services/nativePrinterBridge";
 import { resolveInvoiceTemplate } from "@/utils/resolveInvoiceTemplate";
+import {
+  type GstRegistrationType,
+  calculateBillTax,
+  deriveGstConfigFromRestaurant,
+  getDocumentTitle,
+  isMeaningfulGstin,
+  isValidGstin,
+} from "@/utils/gstConfig";
 import { enqueueWrite } from "@/utils/syncManager";
 import {
   cachePaymentSettings,
@@ -265,6 +273,67 @@ const PrinterQuickConnectModal: React.FC<PrinterModalProps> = ({ onConnected, on
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 
+const OPTIONAL_ORDER_GST_COLUMNS = [
+  "tax_amount",
+  "gst_rate",
+  "prices_include_tax",
+  "gst_registration_type",
+  "buyer_gstin",
+] as const;
+
+const isMissingOrderGstColError = (err: any) =>
+  err?.code === "42703" ||
+  err?.code === "PGRST204" ||
+  /column|schema cache/i.test(String(err?.message || ""));
+
+const stripOptionalOrderGstColumns = (payload: Record<string, any>) => {
+  const next = { ...payload };
+  for (const col of OPTIONAL_ORDER_GST_COLUMNS) delete next[col];
+  return next;
+};
+
+const hasOptionalOrderGstColumns = (payload: Record<string, any>) =>
+  OPTIONAL_ORDER_GST_COLUMNS.some((col) =>
+    Object.prototype.hasOwnProperty.call(payload, col),
+  );
+
+const updateOrderWithGstFallback = async (
+  targetOrderId: string,
+  payload: Record<string, any>,
+) => {
+  const res = await supabase
+    .from("orders")
+    .update(payload)
+    .eq("id", targetOrderId);
+  if (
+    res.error &&
+    isMissingOrderGstColError(res.error) &&
+    hasOptionalOrderGstColumns(payload)
+  ) {
+    return await supabase
+      .from("orders")
+      .update(stripOptionalOrderGstColumns(payload))
+      .eq("id", targetOrderId);
+  }
+  return res;
+};
+
+const isGstMode = (value: unknown): value is GstRegistrationType =>
+  value === "none" || value === "composition" || value === "regular";
+
+const snapGstRate = (rawPct: number) => {
+  const nearest = [5, 12, 18, 28].find((s) => Math.abs(rawPct - s) <= 0.25);
+  return nearest ?? Math.round((rawPct + Number.EPSILON) * 100) / 100;
+};
+
+type ExtendedPaymentSuccessDetails = PaymentSuccessDetails & {
+  tax_amount?: number;
+  gst_rate?: number;
+  gst_registration_type?: GstRegistrationType;
+  prices_include_tax?: boolean;
+  buyer_gstin?: string | null;
+};
+
 const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
   isOpen,
   onClose,
@@ -308,6 +377,15 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
   const [customerMobile, setCustomerMobile] = useState(initialCustomerMobile);
   const [customerRecord, setCustomerRecord] = useState<CustomerRecord | null>(null);
   const [isLookingUp, setIsLookingUp] = useState(false);
+  const [buyerGstin, setBuyerGstin] = useState("");
+  const [loadedOrderGst, setLoadedOrderGst] = useState<{
+    tax_amount?: number | null;
+    gst_rate?: number | null;
+    prices_include_tax?: boolean | null;
+    gst_registration_type?: GstRegistrationType | null;
+    buyer_gstin?: string | null;
+  } | null>(null);
+  const buyerGstinDirtyRef = useRef(false);
 
   // ── Discount state ────────────────────────────────────────────────────────
   const [promoCode, setPromoCode] = useState("");
@@ -334,7 +412,7 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
   const [showPrinterModal, setShowPrinterModal] = useState(false);
   const [pendingPrintAfterConnect, setPendingPrintAfterConnect] = useState(false);
   const autoCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastPaymentDetailsRef = useRef<PaymentSuccessDetails | null>(null);
+  const lastPaymentDetailsRef = useRef<ExtendedPaymentSuccessDetails | null>(null);
   const hasPrintedRef = useRef<string | null>(null);
   // C-3: stable txnId for offline pos_transaction idempotency across retries
   const pendingOfflineTxnIdRef = useRef<{ key: string; attemptId: number; txnId: string } | null>(null);
@@ -387,10 +465,31 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
       if (offline && currentRestaurantId) {
         return (await getCachedRestaurant(currentRestaurantId)) || null;
       }
+      const fullSelect =
+        "id, name, address, phone, email, gstin, logo_url, upi_id, social_media, gst_registration_type, default_gst_rate, prices_include_tax, state_code, show_buyer_gstin_on_pos";
+      const legacySelect =
+        "id, name, address, phone, email, gstin, logo_url, upi_id, social_media";
+      const isMissingColErr = (err: any) =>
+        err?.code === "42703" ||
+        err?.code === "PGRST204" ||
+        /column|schema cache/i.test(String(err?.message || ""));
+      const fetchRestaurantById = async (id: string) => {
+        const { data, error } = await supabase
+          .from("restaurants")
+          .select(fullSelect)
+          .eq("id", id)
+          .maybeSingle();
+        if (!error) return { data, error: null };
+        if (!isMissingColErr(error)) return { data: null, error };
+        return await supabase
+          .from("restaurants")
+          .select(legacySelect)
+          .eq("id", id)
+          .maybeSingle();
+      };
       try {
         if (currentRestaurantId) {
-          const { data, error } = await supabase
-            .from("restaurants").select("*").eq("id", currentRestaurantId).maybeSingle();
+          const { data, error } = await fetchRestaurantById(currentRestaurantId);
           if (error) throw error;
           return data || (await getCachedRestaurant(currentRestaurantId)) || null;
         }
@@ -400,8 +499,7 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
         const { data: profile } = await supabase
           .from("profiles").select("restaurant_id").eq("id", user.id).maybeSingle();
         if (!profile?.restaurant_id) return null;
-        const { data } = await supabase
-          .from("restaurants").select("*").eq("id", profile.restaurant_id).maybeSingle();
+        const { data } = await fetchRestaurantById(profile.restaurant_id);
         return data;
       } catch {
         if (currentRestaurantId) {
@@ -424,10 +522,47 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
         localStorage.setItem("cached_restaurant_name", name);
         localStorage.setItem(`cached_restaurant_name_${targetId}`, name);
         if (restaurantInfo) {
+          const rAny = restaurantInfo as any;
           localStorage.setItem(`cached_restaurant_address_${targetId}`, restaurantInfo.address || "");
           localStorage.setItem(`cached_restaurant_phone_${targetId}`, restaurantInfo.phone || "");
           localStorage.setItem(`cached_restaurant_gstin_${targetId}`, restaurantInfo.gstin || "");
-          localStorage.setItem(`cached_restaurant_upi_id_${targetId}`, (restaurantInfo as any)?.upi_id || "");
+          localStorage.setItem(`cached_restaurant_upi_id_${targetId}`, rAny?.upi_id || "");
+          const hasKey = (k: string) => Object.prototype.hasOwnProperty.call(rAny, k);
+          if (hasKey("gst_registration_type")) {
+            if (rAny.gst_registration_type) {
+              localStorage.setItem(`cached_restaurant_gst_registration_type_${targetId}`, String(rAny.gst_registration_type));
+            } else if (rAny.gst_registration_type === null || rAny.gst_registration_type === "") {
+              localStorage.removeItem(`cached_restaurant_gst_registration_type_${targetId}`);
+            }
+          }
+          if (hasKey("default_gst_rate")) {
+            if (rAny.default_gst_rate !== undefined && rAny.default_gst_rate !== null) {
+              localStorage.setItem(`cached_restaurant_default_gst_rate_${targetId}`, String(rAny.default_gst_rate));
+            } else if (rAny.default_gst_rate === null) {
+              localStorage.removeItem(`cached_restaurant_default_gst_rate_${targetId}`);
+            }
+          }
+          if (hasKey("prices_include_tax")) {
+            if (typeof rAny.prices_include_tax === "boolean") {
+              localStorage.setItem(`cached_restaurant_prices_include_tax_${targetId}`, String(rAny.prices_include_tax));
+            } else if (rAny.prices_include_tax === null) {
+              localStorage.removeItem(`cached_restaurant_prices_include_tax_${targetId}`);
+            }
+          }
+          if (hasKey("state_code")) {
+            if (rAny.state_code) {
+              localStorage.setItem(`cached_restaurant_state_code_${targetId}`, String(rAny.state_code));
+            } else if (rAny.state_code === null || rAny.state_code === "") {
+              localStorage.removeItem(`cached_restaurant_state_code_${targetId}`);
+            }
+          }
+          if (hasKey("show_buyer_gstin_on_pos")) {
+            if (typeof rAny.show_buyer_gstin_on_pos === "boolean") {
+              localStorage.setItem(`cached_restaurant_show_buyer_gstin_on_pos_${targetId}`, String(rAny.show_buyer_gstin_on_pos));
+            } else if (rAny.show_buyer_gstin_on_pos === null) {
+              localStorage.removeItem(`cached_restaurant_show_buyer_gstin_on_pos_${targetId}`);
+            }
+          }
         }
       } catch {
         /* ignore storage quota errors */
@@ -695,17 +830,132 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
     [subtotal, promoDiscountAmt, manualDiscountPct, manualCash, loyaltyDiscount]
   );
 
+  const gstConfig = useMemo(() => {
+    const scope = activeRestaurantId || "";
+    const rAny = restaurantInfo as any;
+    let lsGstin: string | null = null;
+    let lsRegType: string | null = null;
+    let lsRate: string | null = null;
+    let lsPrices: boolean | null = null;
+    let lsState: string | null = null;
+    let lsShowBuyer = false;
+    if (scope) {
+      try {
+        lsGstin = localStorage.getItem(`cached_restaurant_gstin_${scope}`);
+        lsRegType = localStorage.getItem(`cached_restaurant_gst_registration_type_${scope}`);
+        lsRate = localStorage.getItem(`cached_restaurant_default_gst_rate_${scope}`);
+        const incRaw = localStorage.getItem(`cached_restaurant_prices_include_tax_${scope}`);
+        lsPrices = incRaw === "true" ? true : incRaw === "false" ? false : null;
+        lsState = localStorage.getItem(`cached_restaurant_state_code_${scope}`);
+        lsShowBuyer =
+          localStorage.getItem(`cached_restaurant_show_buyer_gstin_on_pos_${scope}`) === "true";
+      } catch {
+        /* ignore storage errors */
+      }
+    }
+    if (!rAny && !scope) return deriveGstConfigFromRestaurant(null);
+    const hasGstSchema =
+      Boolean(rAny) &&
+      Object.prototype.hasOwnProperty.call(rAny, "gst_registration_type") &&
+      rAny.gst_registration_type !== undefined;
+    return deriveGstConfigFromRestaurant({
+      gstin: hasGstSchema
+        ? rAny.gstin ?? null
+        : isMeaningfulGstin(rAny?.gstin)
+        ? rAny.gstin
+        : lsGstin ?? rAny?.gstin ?? null,
+      gst_registration_type:
+        rAny?.gst_registration_type !== undefined && rAny?.gst_registration_type !== null
+          ? rAny.gst_registration_type
+          : lsRegType,
+      default_gst_rate:
+        rAny?.default_gst_rate !== undefined && rAny?.default_gst_rate !== null
+          ? rAny.default_gst_rate
+          : lsRate,
+      prices_include_tax:
+        typeof rAny?.prices_include_tax === "boolean"
+          ? rAny.prices_include_tax
+          : lsPrices,
+      state_code:
+        rAny?.state_code !== undefined && rAny?.state_code !== null
+          ? rAny.state_code
+          : lsState,
+      show_buyer_gstin_on_pos:
+        typeof rAny?.show_buyer_gstin_on_pos === "boolean"
+          ? rAny.show_buyer_gstin_on_pos
+          : lsShowBuyer,
+    });
+  }, [restaurantInfo, activeRestaurantId]);
+
+  const isRegularGst = gstConfig.registrationType === "regular";
+  const hasVisibleGstin =
+    gstConfig.registrationType !== "none" && isMeaningfulGstin(gstConfig.gstin);
+  const documentTitle = getDocumentTitle(gstConfig.registrationType);
+  const trimmedBuyerGstin =
+    isRegularGst && gstConfig.showBuyerGstinOnPos
+      ? buyerGstin.trim().toUpperCase()
+      : "";
+  const buyerGstinInvalid =
+    trimmedBuyerGstin.length > 0 && !isValidGstin(trimmedBuyerGstin);
+  const validBuyerGstin =
+    trimmedBuyerGstin && !buyerGstinInvalid ? trimmedBuyerGstin : undefined;
+
   const isNcMode =
     isNonChargeable ||
     manualNcOverride ||
     orderType === "nc" ||
     orderType === "non-chargeable";
 
+  const billTax = useMemo(
+    () =>
+      calculateBillTax({
+        amount: isNcMode ? 0 : total,
+        rate: isRegularGst ? gstConfig.defaultGstRate : 0,
+        inclusive: gstConfig.pricesIncludeTax,
+        registrationType: isNcMode ? "none" : gstConfig.registrationType,
+      }),
+    [
+      isNcMode,
+      total,
+      isRegularGst,
+      gstConfig.defaultGstRate,
+      gstConfig.pricesIncludeTax,
+      gstConfig.registrationType,
+    ]
+  );
+
   const finalTotal = isNcMode
     ? 0
     : customTotalOverride !== null
     ? customTotalOverride
-    : total;
+    : billTax.total;
+
+  const activeBillTax = useMemo(() => {
+    if (isNcMode) {
+      return calculateBillTax({
+        amount: 0,
+        rate: 0,
+        inclusive: true,
+        registrationType: "none",
+      });
+    }
+    if (customTotalOverride !== null) {
+      return calculateBillTax({
+        amount: customTotalOverride,
+        rate: isRegularGst ? gstConfig.defaultGstRate : 0,
+        inclusive: true,
+        registrationType: gstConfig.registrationType,
+      });
+    }
+    return billTax;
+  }, [
+    isNcMode,
+    customTotalOverride,
+    isRegularGst,
+    gstConfig.defaultGstRate,
+    gstConfig.registrationType,
+    billTax,
+  ]);
 
   // ── Build UPI QR URL ──────────────────────────────────────────────────────
   const upiQrUrl = useMemo(() => {
@@ -765,6 +1015,34 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
         if (local) {
           if (local.orderType) setOrderType(local.orderType);
           applyLoadedCustomer(local.customerName, local.customerPhone);
+          const localAny = local as any;
+          if (!buyerGstinDirtyRef.current && (localAny.buyerGstin || localAny.buyer_gstin)) {
+            setBuyerGstin(String(localAny.buyerGstin || localAny.buyer_gstin).trim().toUpperCase());
+          }
+          if (
+            localAny.tax_amount !== undefined ||
+            localAny.gst_rate !== undefined ||
+            localAny.gst_registration_type !== undefined
+          ) {
+            setLoadedOrderGst({
+              tax_amount:
+                localAny.tax_amount !== undefined && localAny.tax_amount !== null
+                  ? Number(localAny.tax_amount)
+                  : null,
+              gst_rate:
+                localAny.gst_rate !== undefined && localAny.gst_rate !== null
+                  ? Number(localAny.gst_rate)
+                  : null,
+              prices_include_tax:
+                typeof localAny.prices_include_tax === "boolean"
+                  ? localAny.prices_include_tax
+                  : null,
+              gst_registration_type: isGstMode(localAny.gst_registration_type)
+                ? localAny.gst_registration_type
+                : null,
+              buyer_gstin: localAny.buyer_gstin || localAny.buyerGstin || null,
+            });
+          }
           if (!discountsDirtyRef.current && local.discount !== undefined) {
             if (local.discountType === "percentage") {
               setManualDiscountPct(local.discount);
@@ -797,21 +1075,56 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
           local?.orderId ||
           null;
         if (targetOrderId) {
-          const { data: order } = await supabase
+          const fullOrderSelect =
+            "order_type, nc_reason, customer_name, customer_phone, discount_percentage, discount_amount, promotion_code, promotion_name, tax_amount, gst_rate, prices_include_tax, gst_registration_type, buyer_gstin";
+          const legacyOrderSelect =
+            "order_type, nc_reason, customer_name, customer_phone, discount_percentage, discount_amount, promotion_code, promotion_name";
+          let { data: order, error: orderFetchErr } = await supabase
             .from("orders")
-            .select("order_type, nc_reason, customer_name, customer_phone, discount_percentage, discount_amount, promotion_code, promotion_name")
+            .select(fullOrderSelect)
             .eq("id", targetOrderId)
             .maybeSingle();
+          if (orderFetchErr && isMissingOrderGstColError(orderFetchErr)) {
+            ({ data: order } = await supabase
+              .from("orders")
+              .select(legacyOrderSelect)
+              .eq("id", targetOrderId)
+              .maybeSingle());
+          }
 
           if (!isCurrentLoad()) return;
           if (order) {
-            if ((order as any).order_type && !(ko as any)?.order_type) {
-              setOrderType((order as any).order_type);
+            const oAny = order as any;
+            if (oAny.order_type && !(ko as any)?.order_type) {
+              setOrderType(oAny.order_type);
             }
-            if ((order as any).nc_reason) {
-              setNcReason((prev) => prev || (order as any).nc_reason);
+            if (oAny.nc_reason) {
+              setNcReason((prev) => prev || oAny.nc_reason);
             }
-            applyLoadedCustomer((order as any).customer_name, (order as any).customer_phone);
+            applyLoadedCustomer(oAny.customer_name, oAny.customer_phone);
+            if (!buyerGstinDirtyRef.current && oAny.buyer_gstin) {
+              setBuyerGstin(String(oAny.buyer_gstin).trim().toUpperCase());
+            }
+            setLoadedOrderGst({
+              tax_amount:
+                oAny.tax_amount !== undefined && oAny.tax_amount !== null
+                  ? Number(oAny.tax_amount)
+                  : null,
+              gst_rate:
+                oAny.gst_rate !== undefined && oAny.gst_rate !== null
+                  ? Number(oAny.gst_rate)
+                  : null,
+              prices_include_tax:
+                typeof oAny.prices_include_tax === "boolean"
+                  ? oAny.prices_include_tax
+                  : null,
+              gst_registration_type: isGstMode(oAny.gst_registration_type)
+                ? oAny.gst_registration_type
+                : null,
+              buyer_gstin: oAny.buyer_gstin
+                ? String(oAny.buyer_gstin).trim().toUpperCase()
+                : null,
+            });
             // H-8 & H-9: Only hydrate discounts if user hasn't modified them mid-flow,
             // and never apply stored discount_percentage to BOTH appliedPromo and manualDiscountPct.
             if (!discountsDirtyRef.current) {
@@ -880,6 +1193,7 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
       prevOrderKeyRef.current = orderKey;
       customerNameDirtyRef.current = false;
       customerMobileDirtyRef.current = false;
+      buyerGstinDirtyRef.current = false;
       discountsDirtyRef.current = false;
       persistedByParentRef.current = false;
       pendingOfflineTxnIdRef.current = null;
@@ -894,6 +1208,8 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
       setStep("confirm");
       setCustomerName(initialCustomerName || "");
       setCustomerMobile(initialCustomerMobile || "");
+      setBuyerGstin("");
+      setLoadedOrderGst(null);
       setCustomerRecord(null);
       setPromoCode("");
       setAppliedPromo(null);
@@ -1047,6 +1363,18 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
   // ── Mark order as payment pending (when printing or sending bill before payment) ──
   const handleMarkPaymentPending = useCallback(async () => {
     if (!orderId || isSettledReprint) return;
+    const pendingTotal = isNcMode ? 0 : finalTotal;
+    const pendingTaxAmount = isNcMode ? 0 : isRegularGst ? activeBillTax.tax : 0;
+    const pendingGstRate = isNcMode ? 0 : isRegularGst ? gstConfig.defaultGstRate : 0;
+    const pendingRegType: GstRegistrationType = isNcMode
+      ? "none"
+      : gstConfig.registrationType;
+    const pendingBuyerGstin =
+      !isNcMode && isRegularGst ? (validBuyerGstin ?? null) : null;
+    const shouldWriteBuyerGstin =
+      !isNcMode &&
+      isRegularGst &&
+      (buyerGstinDirtyRef.current || Boolean(validBuyerGstin));
     const isOffline = !isOnline || (typeof navigator !== "undefined" && !navigator.onLine);
     if (isOffline) {
       const local = await getLocalOrderByAnyId(orderId);
@@ -1055,17 +1383,25 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
       );
       const targetOrderId =
         linkedOrderId || local?.orderId || (isDirectOrderId ? orderId : undefined);
+      const canUpdatePendingAmounts =
+        local?.paymentStatus !== "paid" && local?.paymentStatus !== "nc";
       const nextMirror =
-        local && local.paymentStatus !== "paid" && local.paymentStatus !== "nc"
+        local && canUpdatePendingAmounts
           ? {
               ...local,
               paymentStatus: "pending",
+              total: pendingTotal,
+              tax_amount: pendingTaxAmount,
+              gst_rate: pendingGstRate,
+              prices_include_tax: gstConfig.pricesIncludeTax,
+              gst_registration_type: pendingRegType,
+              ...(shouldWriteBuyerGstin && { buyer_gstin: pendingBuyerGstin }),
               ...(customerName.trim() && { customerName: customerName.trim() }),
               ...(customerMobile.trim() && { customerPhone: customerMobile.trim() }),
               updatedAt: new Date().toISOString(),
             }
           : null;
-      await commitLocalOrderAndWritesAtomic(nextMirror, [
+      await commitLocalOrderAndWritesAtomic(nextMirror as any, [
         {
           type: "order",
           operation: "update",
@@ -1074,11 +1410,16 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
             ...(!targetOrderId && !isDirectOrderId && {
               _resolveOrderIdFromKitchenOrderId: orderId,
             }),
-            ...(local?.paymentStatus !== "paid" &&
-              local?.paymentStatus !== "nc" && {
-                payment_status: "pending",
-                _preserveExistingPaidStatus: true,
-              }),
+            ...(canUpdatePendingAmounts && {
+              payment_status: "pending",
+              total: pendingTotal,
+              tax_amount: pendingTaxAmount,
+              gst_rate: pendingGstRate,
+              prices_include_tax: gstConfig.pricesIncludeTax,
+              gst_registration_type: pendingRegType,
+              _preserveExistingPaidStatus: true,
+            }),
+            ...(shouldWriteBuyerGstin && { buyer_gstin: pendingBuyerGstin }),
             ...(customerName.trim() && { customer_name: customerName.trim() }),
             ...(customerMobile.trim() && { customer_phone: customerMobile.trim() }),
           },
@@ -1115,18 +1456,24 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
       const isAlreadyPaid = existingOrder?.payment_status === "paid" || step === "success";
 
       const updatePayload: Record<string, any> = {
+        ...(shouldWriteBuyerGstin && { buyer_gstin: pendingBuyerGstin }),
         ...(customerName.trim() && { customer_name: customerName.trim() }),
         ...(customerMobile.trim() && { customer_phone: customerMobile.trim() }),
       };
 
       if (!isAlreadyPaid) {
         updatePayload.payment_status = "pending";
+        updatePayload.total = pendingTotal;
+        updatePayload.tax_amount = pendingTaxAmount;
+        updatePayload.gst_rate = pendingGstRate;
+        updatePayload.prices_include_tax = gstConfig.pricesIncludeTax;
+        updatePayload.gst_registration_type = pendingRegType;
       }
 
-      const { error: updateErr } = await supabase
-        .from("orders")
-        .update(updatePayload)
-        .eq("id", targetOrderId);
+      const { error: updateErr } = await updateOrderWithGstFallback(
+        targetOrderId,
+        updatePayload,
+      );
 
       if (updateErr) {
         console.error("[MobilePaymentDialog] handleMarkPaymentPending error:", updateErr);
@@ -1139,7 +1486,7 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
       console.warn("[MobilePaymentDialog] handleMarkPaymentPending error:", err);
       throw err;
     }
-  }, [orderId, linkedOrderId, isOnline, customerName, customerMobile, step, queryClient]);
+  }, [orderId, linkedOrderId, isSettledReprint, isOnline, customerName, customerMobile, step, isNcMode, isRegularGst, finalTotal, activeBillTax.tax, gstConfig.defaultGstRate, gstConfig.pricesIncludeTax, gstConfig.registrationType, validBuyerGstin, queryClient]);
 
   // ── Print bill ────────────────────────────────────────────────────────────
   const isPrintingRef = useRef(false);
@@ -1177,16 +1524,132 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
       const rName = restaurantInfo?.name || cachedName || "Restaurant";
       const rAddress = restaurantInfo?.address || cachedAddress || undefined;
       const rPhone = restaurantInfo?.phone || cachedPhone || undefined;
-      const rGstin = restaurantInfo?.gstin || cachedGstin || undefined;
+      const round2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
+      const rawGstin = gstConfig.gstin || cachedGstin || "";
       const upiId = (paymentSettings as any)?.upi_id || (restaurantInfo as any)?.upi_id || cachedUpiId || undefined;
+      let printMode: GstRegistrationType = isNcMode
+        ? "none"
+        : gstConfig.registrationType;
+      let printGstRate = printMode === "regular" ? gstConfig.defaultGstRate : 0;
+      let printBuyerGstin = validBuyerGstin;
+      let printTax = activeBillTax;
+
+      if (isNcMode) {
+        printTax = calculateBillTax({
+          amount: 0,
+          rate: 0,
+          inclusive: true,
+          registrationType: "none",
+        });
+      } else if (snapshot && snapshot.tax_amount !== undefined) {
+        printMode = isGstMode(snapshot.gst_registration_type)
+          ? snapshot.gst_registration_type
+          : snapshot.tax_amount > 0
+          ? "regular"
+          : gstConfig.registrationType;
+        printGstRate =
+          printMode === "regular"
+            ? snapshot.gst_rate ?? gstConfig.defaultGstRate
+            : 0;
+        const snapTax = printMode === "regular" ? Math.max(0, snapshot.tax_amount) : 0;
+        const snapCgst = round2(snapTax / 2);
+        const snapSgst = round2(Math.max(0, snapTax - snapCgst));
+        printTax = {
+          taxable: round2(Math.max(0, printTotal - snapTax)),
+          tax: snapTax,
+          cgst: snapCgst,
+          sgst: snapSgst,
+          total: printTotal,
+        };
+        printBuyerGstin =
+          printMode === "regular" && isMeaningfulGstin(snapshot.buyer_gstin)
+            ? snapshot.buyer_gstin!.trim().toUpperCase()
+            : validBuyerGstin;
+      } else if (isSettledReprint && loadedOrderGst) {
+        const savedTax =
+          loadedOrderGst.tax_amount !== null &&
+          loadedOrderGst.tax_amount !== undefined &&
+          Number.isFinite(loadedOrderGst.tax_amount)
+            ? Math.max(0, loadedOrderGst.tax_amount)
+            : null;
+        printMode = isGstMode(loadedOrderGst.gst_registration_type)
+          ? loadedOrderGst.gst_registration_type
+          : savedTax !== null && savedTax > 0
+          ? "regular"
+          : gstConfig.registrationType;
+        if (printMode === "regular") {
+          if (savedTax !== null) {
+            const savedCgst = round2(savedTax / 2);
+            const savedSgst = round2(Math.max(0, savedTax - savedCgst));
+            printGstRate =
+              loadedOrderGst.gst_rate && loadedOrderGst.gst_rate > 0
+                ? loadedOrderGst.gst_rate
+                : savedTax > 0 && printTotal - savedTax > 0
+                ? snapGstRate((savedTax / (printTotal - savedTax)) * 100)
+                : gstConfig.defaultGstRate;
+            printTax = {
+              taxable: round2(Math.max(0, printTotal - savedTax)),
+              tax: savedTax,
+              cgst: savedCgst,
+              sgst: savedSgst,
+              total: printTotal,
+            };
+          } else {
+            printGstRate =
+              loadedOrderGst.gst_rate && loadedOrderGst.gst_rate > 0
+                ? loadedOrderGst.gst_rate
+                : gstConfig.defaultGstRate;
+            printTax = calculateBillTax({
+              amount: printTotal,
+              rate: printGstRate,
+              inclusive: true,
+              registrationType: "regular",
+            });
+          }
+          printBuyerGstin =
+            validBuyerGstin ||
+            (isMeaningfulGstin(loadedOrderGst.buyer_gstin)
+              ? loadedOrderGst.buyer_gstin!.trim().toUpperCase()
+              : undefined);
+        } else {
+          printGstRate = 0;
+          printBuyerGstin = undefined;
+          printTax = calculateBillTax({
+            amount: printTotal,
+            rate: 0,
+            inclusive: true,
+            registrationType: printMode,
+          });
+        }
+      } else if (
+        (isSettledReprint && initialTotal !== undefined) ||
+        step === "success" ||
+        customTotalOverride !== null
+      ) {
+        printTax = calculateBillTax({
+          amount: printTotal,
+          rate: isRegularGst ? gstConfig.defaultGstRate : 0,
+          inclusive: true,
+          registrationType: gstConfig.registrationType,
+        });
+      }
+
+      const rGstin =
+        printMode !== "none" && isMeaningfulGstin(rawGstin)
+          ? rawGstin.trim().toUpperCase()
+          : undefined;
+      const printDocTitle = getDocumentTitle(printMode);
 
       const billSignature = JSON.stringify({
         items: printItems.map((i) => [i.name, i.quantity, getItemUnitPrice(i)]),
         subtotal: printSubtotal,
         discount: printDiscount,
+        cgst: printTax.cgst,
+        sgst: printTax.sgst,
         total: printTotal,
         customerName,
         customerMobile,
+        buyerGstin: printBuyerGstin || "",
         tableNumber,
       });
 
@@ -1196,6 +1659,10 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
         address: rAddress,
         phone: rPhone,
         gstin: rGstin,
+        documentTitle: printDocTitle,
+        gstRegistrationType: printMode,
+        gstRate: printMode === "regular" ? printGstRate : 0,
+        buyerGstin: printBuyerGstin,
         billNumber: `#${Date.now().toString().slice(-6)}`,
         date: new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }),
         time: new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
@@ -1208,8 +1675,8 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
           price: getItemUnitPrice(i),
         })),
         subtotal: printSubtotal,
-        cgst: 0,
-        sgst: 0,
+        cgst: printTax.cgst,
+        sgst: printTax.sgst,
         discount: printDiscount,
         netAmount: printTotal,
         currencySymbol,
@@ -1249,7 +1716,7 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
       setIsPrinting(false);
       toast({ title: "Print failed", description: err?.message, variant: "destructive" });
     }
-  }, [activeRestaurantId, restaurantInfo, paymentSettings, tableNumber, customerName, customerMobile, serverName, localItems, getItemUnitPrice, subtotal, totalDiscount, finalTotal, currencySymbol, step, handleMarkPaymentPending, onClose, toast]);
+  }, [activeRestaurantId, restaurantInfo, paymentSettings, tableNumber, customerName, customerMobile, serverName, localItems, getItemUnitPrice, subtotal, totalDiscount, finalTotal, currencySymbol, step, isNcMode, isSettledReprint, initialTotal, customTotalOverride, gstConfig, isRegularGst, activeBillTax, validBuyerGstin, loadedOrderGst, handleMarkPaymentPending, onClose, toast]);
 
   // ── After printer connects inline ─────────────────────────────────────────
   const handlePrinterConnected = useCallback(async () => {
@@ -1277,11 +1744,104 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
       const waSubtotal = snapshot?.subtotal ?? subtotal;
       const waDiscount = snapshot?.discountAmount ?? totalDiscount;
       const waTotal = snapshot?.total ?? finalTotal;
+      const round2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
+      let waMode: GstRegistrationType = isNcMode ? "none" : gstConfig.registrationType;
+      let waRate = waMode === "regular" ? gstConfig.defaultGstRate : 0;
+      let waBuyerGstin = validBuyerGstin;
+      let waTax = calculateBillTax({
+        amount: waTotal,
+        rate: waRate,
+        inclusive: true,
+        registrationType: waMode,
+      });
+      if (!isNcMode && snapshot && snapshot.tax_amount !== undefined) {
+        waMode = isGstMode(snapshot.gst_registration_type)
+          ? snapshot.gst_registration_type
+          : snapshot.tax_amount > 0
+          ? "regular"
+          : gstConfig.registrationType;
+        waRate = waMode === "regular" ? snapshot.gst_rate ?? gstConfig.defaultGstRate : 0;
+        const snapTax = waMode === "regular" ? Math.max(0, snapshot.tax_amount) : 0;
+        const snapCgst = round2(snapTax / 2);
+        waTax = {
+          taxable: round2(Math.max(0, waTotal - snapTax)),
+          tax: snapTax,
+          cgst: snapCgst,
+          sgst: round2(Math.max(0, snapTax - snapCgst)),
+          total: waTotal,
+        };
+        waBuyerGstin =
+          waMode === "regular" && isMeaningfulGstin(snapshot.buyer_gstin)
+            ? snapshot.buyer_gstin!.trim().toUpperCase()
+            : validBuyerGstin;
+      } else if (!isNcMode && isSettledReprint && loadedOrderGst) {
+        const savedTax =
+          loadedOrderGst.tax_amount !== null &&
+          loadedOrderGst.tax_amount !== undefined &&
+          Number.isFinite(loadedOrderGst.tax_amount)
+            ? Math.max(0, loadedOrderGst.tax_amount)
+            : null;
+        waMode = isGstMode(loadedOrderGst.gst_registration_type)
+          ? loadedOrderGst.gst_registration_type
+          : savedTax !== null && savedTax > 0
+          ? "regular"
+          : gstConfig.registrationType;
+        if (waMode === "regular" && savedTax !== null) {
+          const savedCgst = round2(savedTax / 2);
+          waRate =
+            loadedOrderGst.gst_rate && loadedOrderGst.gst_rate > 0
+              ? loadedOrderGst.gst_rate
+              : savedTax > 0 && waTotal - savedTax > 0
+              ? snapGstRate((savedTax / (waTotal - savedTax)) * 100)
+              : gstConfig.defaultGstRate;
+          waTax = {
+            taxable: round2(Math.max(0, waTotal - savedTax)),
+            tax: savedTax,
+            cgst: savedCgst,
+            sgst: round2(Math.max(0, savedTax - savedCgst)),
+            total: waTotal,
+          };
+          waBuyerGstin =
+            validBuyerGstin ||
+            (isMeaningfulGstin(loadedOrderGst.buyer_gstin)
+              ? loadedOrderGst.buyer_gstin!.trim().toUpperCase()
+              : undefined);
+        } else if (waMode === "regular") {
+          waRate =
+            loadedOrderGst.gst_rate && loadedOrderGst.gst_rate > 0
+              ? loadedOrderGst.gst_rate
+              : gstConfig.defaultGstRate;
+          waTax = calculateBillTax({
+            amount: waTotal,
+            rate: waRate,
+            inclusive: true,
+            registrationType: "regular",
+          });
+        } else {
+          waRate = 0;
+          waBuyerGstin = undefined;
+          waTax = calculateBillTax({
+            amount: waTotal,
+            rate: 0,
+            inclusive: true,
+            registrationType: waMode,
+          });
+        }
+      }
+      const waHasVisibleGstin =
+        waMode !== "none" && isMeaningfulGstin(gstConfig.gstin);
       const billUrl = await getBillUrl({
         restaurantId: restaurantInfo?.id,
         restaurantName: restaurantInfo?.name || "Restaurant",
         restaurantAddress: restaurantInfo?.address,
         restaurantPhone: restaurantInfo?.phone,
+        gstin: waHasVisibleGstin ? gstConfig.gstin : undefined,
+        documentTitle: getDocumentTitle(waMode),
+        gstRegistrationType: waMode,
+        gstRate: waMode === "regular" ? waRate : 0,
+        buyerGstin: waBuyerGstin,
+        cgst: waTax.cgst,
+        sgst: waTax.sgst,
         logoUrl: (restaurantInfo as any)?.logo_url || ((restaurantInfo as any)?.id ? localStorage.getItem(`restaurant_logo_url_${(restaurantInfo as any).id}`) : null) || undefined,
         items: waItems.map((i) => ({ name: i.name, quantity: i.quantity, price: getItemUnitPrice(i) })),
         subtotal: waSubtotal,
@@ -1291,7 +1851,7 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
         customerName: customerName || undefined,
         orderDate: new Date().toLocaleString("en-IN"),
         currencySymbol,
-      });
+      } as any);
 
       const billUrlSuffix = billUrl ? billUrl.split("/bill/").pop() ?? billUrl : undefined;
       const formattedAmount = `Rs.${waTotal.toFixed(2)}`;
@@ -1344,7 +1904,7 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
     } finally {
       setIsSendingWA(false);
     }
-  }, [customerMobile, customerName, restaurantInfo, localItems, getItemUnitPrice, subtotal, finalTotal, totalDiscount, tableNumber, currencySymbol, getBillUrl, handleMarkPaymentPending, toast]);
+  }, [customerMobile, customerName, restaurantInfo, localItems, getItemUnitPrice, subtotal, finalTotal, totalDiscount, tableNumber, currencySymbol, step, isNcMode, isSettledReprint, loadedOrderGst, gstConfig, isRegularGst, validBuyerGstin, getBillUrl, handleMarkPaymentPending, toast]);
 
   // ── Native share sheet ────────────────────────────────────────────────────
   const handleNativeShare = useCallback(async () => {
@@ -1406,6 +1966,16 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
         return;
       }
 
+      if (!effectiveIsNC && buyerGstinInvalid) {
+        toast({
+          title: "Invalid Buyer GSTIN",
+          description: "Enter a valid 15-character GSTIN or leave it blank.",
+          variant: "destructive",
+        });
+        setIsSaving(false);
+        return;
+      }
+
       const finalPaymentMethod = effectiveIsNC ? "nc" : paymentMethod;
       const finalPaymentStatus = effectiveIsNC
         ? "nc"
@@ -1413,6 +1983,22 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
         ? "pending"
         : "paid";
       const finalTotalAmount = effectiveIsNC ? 0 : finalTotal;
+      const finalTaxAmount = effectiveIsNC ? 0 : isRegularGst ? activeBillTax.tax : 0;
+      const effectiveGstRate = effectiveIsNC
+        ? 0
+        : isRegularGst
+        ? gstConfig.defaultGstRate
+        : 0;
+      const effectiveGstRegistrationType: GstRegistrationType = effectiveIsNC
+        ? "none"
+        : gstConfig.registrationType;
+      const effectivePricesIncludeTax = gstConfig.pricesIncludeTax;
+      const effectiveBuyerGstin =
+        !effectiveIsNC && isRegularGst ? (validBuyerGstin ?? null) : null;
+      const shouldPersistBuyerGstin =
+        !effectiveIsNC &&
+        isRegularGst &&
+        (buyerGstinDirtyRef.current || Boolean(validBuyerGstin));
 
       const effectiveDiscountPct = subtotal > 0 && totalDiscount > 0
         ? Math.round((totalDiscount / subtotal) * 100) : 0;
@@ -1451,11 +2037,16 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
         formatOrderItemString(i.quantity, i.name, getItemUnitPrice(i), i.notes),
       );
 
-      const resultDetails: PaymentSuccessDetails = {
+      const resultDetails: ExtendedPaymentSuccessDetails = {
         method: finalPaymentMethod,
         paymentStatus: finalPaymentStatus,
         total: finalTotalAmount,
         subtotal,
+        tax_amount: finalTaxAmount,
+        gst_rate: effectiveGstRate,
+        gst_registration_type: effectiveGstRegistrationType,
+        prices_include_tax: effectivePricesIncludeTax,
+        buyer_gstin: effectiveBuyerGstin,
         discountAmount: finalDiscountAmount,
         discountPercentage: finalDiscountPct,
         discountNotes: finalDiscountNotes,
@@ -1544,6 +2135,13 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
               payment_method: finalPaymentMethod,
               status: effectiveIsNC ? "nc" : "completed",
               total: finalTotalAmount,
+              tax_amount: finalTaxAmount,
+              gst_rate: effectiveGstRate,
+              prices_include_tax: effectivePricesIncludeTax,
+              gst_registration_type: effectiveGstRegistrationType,
+              ...(shouldPersistBuyerGstin && {
+                buyer_gstin: effectiveBuyerGstin,
+              }),
               items: formattedOrderItems,
               discount_amount: finalDiscountAmount,
               discount_percentage: finalDiscountPct,
@@ -1648,6 +2246,13 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
                   items: serializedItems as any,
                   total: finalTotalAmount,
                   subtotal,
+                  tax_amount: finalTaxAmount,
+                  gst_rate: effectiveGstRate,
+                  prices_include_tax: effectivePricesIncludeTax,
+                  gst_registration_type: effectiveGstRegistrationType,
+                  ...(shouldPersistBuyerGstin && {
+                    buyer_gstin: effectiveBuyerGstin,
+                  }),
                   discount: finalDiscountPct || finalDiscountAmount || undefined,
                   discountType: finalDiscountPct ? ("percentage" as const) : finalDiscountAmount ? ("amount" as const) : undefined,
                   customerName: customerName.trim() || localExisting?.customerName,
@@ -1767,30 +2372,34 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
 
           const orderUpdatePromise =
             targetOrderId && !settlement.orderUpdated
-              ? supabase
-                  .from("orders")
-                  .update({
-                    payment_status: finalPaymentStatus,
-                    payment_method: finalPaymentMethod,
-                    status: effectiveIsNC ? "nc" : "completed",
-                    total: finalTotalAmount,
-                    items: formattedOrderItems,
-                    updated_at: nowPaidIso,
-                    discount_amount: finalDiscountAmount,
-                    discount_percentage: finalDiscountPct,
-                    promotion_code: effectiveIsNC ? null : (appliedPromo?.promotion_code || appliedPromo?.code || null),
-                    promotion_name: effectiveIsNC ? null : (appliedPromo?.name || null),
-                    ...(finalDiscountNotes && { discount_notes: finalDiscountNotes }),
-                    ...(effectiveIsNC && {
-                      original_subtotal: subtotal,
-                      order_type: "non-chargeable",
-                      nc_reason: trimmedNcReason,
-                    }),
-                    ...(splitData && { split_payments: splitData }),
-                    ...(customerName.trim() && { customer_name: customerName.trim() }),
-                    ...(customerMobile && { customer_phone: customerMobile }),
-                  })
-                  .eq("id", targetOrderId)
+              ? updateOrderWithGstFallback(targetOrderId, {
+                  payment_status: finalPaymentStatus,
+                  payment_method: finalPaymentMethod,
+                  status: effectiveIsNC ? "nc" : "completed",
+                  total: finalTotalAmount,
+                  tax_amount: finalTaxAmount,
+                  gst_rate: effectiveGstRate,
+                  prices_include_tax: effectivePricesIncludeTax,
+                  gst_registration_type: effectiveGstRegistrationType,
+                  ...(shouldPersistBuyerGstin && {
+                    buyer_gstin: effectiveBuyerGstin,
+                  }),
+                  items: formattedOrderItems,
+                  updated_at: nowPaidIso,
+                  discount_amount: finalDiscountAmount,
+                  discount_percentage: finalDiscountPct,
+                  promotion_code: effectiveIsNC ? null : (appliedPromo?.promotion_code || appliedPromo?.code || null),
+                  promotion_name: effectiveIsNC ? null : (appliedPromo?.name || null),
+                  ...(finalDiscountNotes && { discount_notes: finalDiscountNotes }),
+                  ...(effectiveIsNC && {
+                    original_subtotal: subtotal,
+                    order_type: "non-chargeable",
+                    nc_reason: trimmedNcReason,
+                  }),
+                  ...(splitData && { split_payments: splitData }),
+                  ...(customerName.trim() && { customer_name: customerName.trim() }),
+                  ...(customerMobile && { customer_phone: customerMobile }),
+                })
               : null;
 
           const txnInsertPromise =
@@ -1930,6 +2539,9 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
     customerName, customerMobile, customerRecord, serverName,
     localItems, getItemUnitPrice, onOrderUpdated,
     subtotal, totalDiscount, finalTotal, manualDiscountPct, manualCash,
+    isSettledReprint,
+    buyerGstinInvalid, validBuyerGstin, isRegularGst, activeBillTax.tax,
+    gstConfig.defaultGstRate, gstConfig.pricesIncludeTax, gstConfig.registrationType,
     appliedPromo, promoDiscountAmt, ncReason, tableNumber, pointsToRedeem, loyaltyDiscount,
     currencySymbol, syncCustomerToCRM, invalidateQueries, onSuccess, onClose, toast,
   ]);
@@ -2228,6 +2840,36 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
                   />
                 </div>
 
+                {isRegularGst && gstConfig.showBuyerGstinOnPos && (
+                  <div className="space-y-1">
+                    <div
+                      className={`flex items-center gap-3 bg-slate-50 dark:bg-slate-800/40 border px-3.5 py-2.5 rounded-xl ${
+                        buyerGstinInvalid
+                          ? "border-rose-500"
+                          : "border-slate-200/65 dark:border-slate-800"
+                      }`}
+                    >
+                      <Tag className="h-4 w-4 text-slate-400 shrink-0" />
+                      <input
+                        type="text"
+                        value={buyerGstin}
+                        maxLength={15}
+                        onChange={(e) => {
+                          buyerGstinDirtyRef.current = true;
+                          setBuyerGstin(e.target.value.toUpperCase());
+                        }}
+                        placeholder="Buyer GSTIN (Optional)"
+                        className="flex-1 bg-transparent text-sm font-mono font-semibold text-slate-800 dark:text-slate-100 placeholder:text-slate-400 placeholder:font-sans outline-none uppercase"
+                      />
+                    </div>
+                    {buyerGstinInvalid && (
+                      <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400 pl-1">
+                        Enter a valid 15-character GSTIN or leave blank.
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {/* Customer loyalty badge */}
                 {customerRecord && (
                   <div className="flex items-start gap-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/20 border border-indigo-100 dark:border-indigo-900/40 px-3.5 py-2.5 mt-2">
@@ -2425,6 +3067,30 @@ const MobilePaymentDialog: React.FC<PaymentDialogProps> = ({
                   <div className="flex justify-between text-xs font-medium text-amber-400">
                     <span>Loyalty Redeem</span>
                     <span>-{currencySymbol}{loyaltyDiscount.toFixed(2)}</span>
+                  </div>
+                )}
+                {isRegularGst && activeBillTax.tax > 0 && (
+                  <div className="pt-1 space-y-1 border-t border-slate-800/80 text-[11px] text-slate-300">
+                    <div className="flex justify-between">
+                      <span>CGST ({(gstConfig.defaultGstRate / 2).toFixed(1)}%)</span>
+                      <span>{currencySymbol}{activeBillTax.cgst.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>SGST ({(gstConfig.defaultGstRate / 2).toFixed(1)}%)</span>
+                      <span>{currencySymbol}{activeBillTax.sgst.toFixed(2)}</span>
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      {gstConfig.pricesIncludeTax && customTotalOverride === null
+                        ? `Incl. ${gstConfig.defaultGstRate}% GST (${documentTitle})`
+                        : customTotalOverride !== null
+                        ? `Incl. ${gstConfig.defaultGstRate}% GST on custom total`
+                        : `Excl. ${gstConfig.defaultGstRate}% GST added (${documentTitle})`}
+                    </div>
+                  </div>
+                )}
+                {gstConfig.registrationType === "composition" && (
+                  <div className="text-[10px] text-amber-300">
+                    {documentTitle} — Composition (0% tax charged)
                   </div>
                 )}
                 <div className="h-px bg-slate-800 my-2" />

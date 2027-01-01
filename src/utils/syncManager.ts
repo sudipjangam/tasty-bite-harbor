@@ -926,6 +926,64 @@ async function replayWrite(item: QueuedWrite): Promise<void> {
  * If an existing server row was updated AFTER our local timestamp, we log a
  * conflict but do NOT overwrite (server row is newer).
  */
+const EXTENDED_ORDER_GST_COLUMNS = [
+  "gst_rate",
+  "prices_include_tax",
+  "gst_registration_type",
+  "buyer_gstin",
+] as const;
+
+function isMissingOrderGstColError(error: any): boolean {
+  const code = String(error?.code || "").toUpperCase();
+  const msg = String(error?.message || "").toLowerCase();
+  return (
+    code === "42703" ||
+    code === "PGRST204" ||
+    (msg.includes("schema cache") &&
+      (msg.includes("gst_rate") ||
+        msg.includes("prices_include_tax") ||
+        msg.includes("gst_registration_type") ||
+        msg.includes("buyer_gstin") ||
+        msg.includes("tax_amount"))) ||
+    (msg.includes("column") &&
+      msg.includes("does not exist") &&
+      (msg.includes("gst_rate") ||
+        msg.includes("prices_include_tax") ||
+        msg.includes("gst_registration_type") ||
+        msg.includes("buyer_gstin") ||
+        msg.includes("tax_amount")))
+  );
+}
+
+function omitOrderKeys(
+  payload: Record<string, unknown>,
+  keys: readonly string[],
+): Record<string, unknown> {
+  const next = { ...payload };
+  for (const k of keys) delete next[k];
+  return next;
+}
+
+async function runOrderWriteWithGstFallback(
+  table: string,
+  payload: Record<string, unknown>,
+  exec: (candidate: Record<string, unknown>) => Promise<{ data?: any; error: any }>,
+): Promise<{ data?: any; error: any }> {
+  const first = await exec(payload);
+  if (!first.error || table !== "orders" || !isMissingOrderGstColError(first.error)) {
+    return first;
+  }
+  const hasExtended = EXTENDED_ORDER_GST_COLUMNS.some((k) => k in payload);
+  if (hasExtended) {
+    const tier1 = await exec(omitOrderKeys(payload, EXTENDED_ORDER_GST_COLUMNS));
+    if (!tier1.error || !isMissingOrderGstColError(tier1.error)) return tier1;
+  }
+  if ("tax_amount" in payload) {
+    return exec(omitOrderKeys(payload, [...EXTENDED_ORDER_GST_COLUMNS, "tax_amount"]));
+  }
+  return first;
+}
+
 async function replayWithConflictCheck(
   table: string,
   payload: Record<string, unknown>,
@@ -989,24 +1047,35 @@ async function replayWithConflictCheck(
     if (
       preserveExistingPaidStatus &&
       (existing.payment_status === "paid" || existing.payment_status === "nc") &&
+      typeof fieldsToUpdate.payment_status === "string" &&
       fieldsToUpdate.payment_status !== "paid" &&
       fieldsToUpdate.payment_status !== "nc"
     ) {
       delete fieldsToUpdate.payment_status;
+      delete fieldsToUpdate.total;
+      delete fieldsToUpdate.tax_amount;
+      delete fieldsToUpdate.gst_rate;
+      delete fieldsToUpdate.prices_include_tax;
+      delete fieldsToUpdate.gst_registration_type;
+      delete fieldsToUpdate.buyer_gstin;
       if (fieldsToUpdate.payment_method === "pay_later") {
         delete fieldsToUpdate.payment_method;
       }
     }
-    let updateQuery = (supabase as any)
-      .from(table)
-      .update({ ...fieldsToUpdate, updated_at: mutationIso })
-      .eq("id", recordId);
-    if (existing.updated_at) {
-      updateQuery = updateQuery.eq("updated_at", existing.updated_at);
-    }
-    const { data: updatedRow, error } = await updateQuery
-      .select("id")
-      .maybeSingle();
+    const { data: updatedRow, error } = await runOrderWriteWithGstFallback(
+      table,
+      { ...fieldsToUpdate, updated_at: mutationIso },
+      async (candidate) => {
+        let updateQuery = (supabase as any)
+          .from(table)
+          .update(candidate)
+          .eq("id", recordId);
+        if (existing.updated_at) {
+          updateQuery = updateQuery.eq("updated_at", existing.updated_at);
+        }
+        return updateQuery.select("id").maybeSingle();
+      },
+    );
     if (error) throw error;
     if (!updatedRow) {
       throw new Error(
@@ -1034,9 +1103,11 @@ async function replayWithConflictCheck(
     );
   } else {
     // Record doesn't exist on server yet — insert preserving local mutation timestamp
-    const { error } = await (supabase as any)
-      .from(table)
-      .insert({ ...cleanPayload, updated_at: mutationIso });
+    const { error } = await runOrderWriteWithGstFallback(
+      table,
+      { ...cleanPayload, updated_at: mutationIso },
+      async (candidate) => (supabase as any).from(table).insert(candidate),
+    );
     if (error) throw error;
   }
 }

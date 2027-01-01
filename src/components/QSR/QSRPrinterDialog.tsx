@@ -9,6 +9,17 @@ import { thermalPrinterService } from "@/services/thermalPrinterService";
 import { getPaperSize, setPaperSize, nativePrinterBridge, BluetoothDevice } from "@/services/nativePrinterBridge";
 import { Capacitor } from "@capacitor/core";
 import { App as CapacitorApp } from "@capacitor/app";
+import { useQuery } from "@tanstack/react-query";
+import { supabase } from "@/integrations/supabase/client";
+import { useRestaurantId } from "@/hooks/useRestaurantId";
+import { useNetworkStatus } from "@/contexts/NetworkStatusContext";
+import { getCachedRestaurant } from "@/utils/offlineDB";
+import {
+  calculateBillTax,
+  deriveGstConfigFromRestaurant,
+  getDocumentTitle,
+  isMeaningfulGstin,
+} from "@/utils/gstConfig";
 import { downloadKioskShortcut } from "@/utils/kioskShortcut";
 
 interface QSRPrinterDialogProps {
@@ -23,6 +34,58 @@ export const QSRPrinterDialog: React.FC<QSRPrinterDialogProps> = ({
   onPrinterStateChange,
 }) => {
   const { toast } = useToast();
+  const { restaurantId } = useRestaurantId();
+  const { isOnline } = useNetworkStatus();
+  const { data: restaurantInfo } = useQuery({
+    queryKey: ["restaurant-info-pos", restaurantId],
+    networkMode: "always",
+    enabled: isOpen,
+    staleTime: 1000 * 60 * 10,
+    queryFn: async () => {
+      const offline = !isOnline || (typeof navigator !== "undefined" && !navigator.onLine);
+      if (offline && restaurantId) {
+        return (await getCachedRestaurant(restaurantId)) || null;
+      }
+      const fullSelect =
+        "id, name, address, phone, gstin, gst_registration_type, default_gst_rate, prices_include_tax, state_code, show_buyer_gstin_on_pos";
+      const legacySelect = "id, name, address, phone, gstin";
+      const isMissingColErr = (err: any) =>
+        err?.code === "42703" ||
+        err?.code === "PGRST204" ||
+        /column|schema cache/i.test(String(err?.message || ""));
+      try {
+        let targetId = restaurantId;
+        if (!targetId) {
+          const { data: sessionData } = await supabase.auth.getSession();
+          const uid = sessionData?.session?.user?.id;
+          if (!uid) return null;
+          const { data: profile } = await supabase
+            .from("profiles")
+            .select("restaurant_id")
+            .eq("id", uid)
+            .maybeSingle();
+          targetId = profile?.restaurant_id || undefined;
+        }
+        if (!targetId) return null;
+        const { data, error } = await supabase
+          .from("restaurants")
+          .select(fullSelect)
+          .eq("id", targetId)
+          .maybeSingle();
+        if (!error) return data || (await getCachedRestaurant(targetId)) || null;
+        if (!isMissingColErr(error)) throw error;
+        const { data: legacyData, error: legacyErr } = await supabase
+          .from("restaurants")
+          .select(legacySelect)
+          .eq("id", targetId)
+          .maybeSingle();
+        if (legacyErr) throw legacyErr;
+        return legacyData || (await getCachedRestaurant(targetId)) || null;
+      } catch {
+        return restaurantId ? (await getCachedRestaurant(restaurantId)) || null : null;
+      }
+    },
+  });
   const [paperSize, setPaperSizeState] = useState<"58" | "80">(getPaperSize);
   const [isConnected, setIsConnected] = useState(thermalPrinterService.isConnected());
   const [deviceName, setDeviceName] = useState<string | null>(thermalPrinterService.getDeviceName());
@@ -233,10 +296,55 @@ export const QSRPrinterDialog: React.FC<QSRPrinterDialogProps> = ({
   const handleTestBill = async () => {
     setIsTestPrinting(true);
     try {
+      const scope = restaurantId || restaurantInfo?.id || "";
+      const readCache = (key: string) => {
+        try {
+          return scope ? localStorage.getItem(key) : null;
+        } catch {
+          return null;
+        }
+      };
+      const gstSource = restaurantInfo || {
+        gstin: readCache(`cached_restaurant_gstin_${scope}`),
+        gst_registration_type: readCache(`cached_restaurant_gst_registration_type_${scope}`),
+        default_gst_rate: readCache(`cached_restaurant_default_gst_rate_${scope}`),
+        prices_include_tax: (() => {
+          const v = readCache(`cached_restaurant_prices_include_tax_${scope}`);
+          return v === "true" ? true : v === "false" ? false : null;
+        })(),
+        state_code: readCache(`cached_restaurant_state_code_${scope}`),
+        show_buyer_gstin_on_pos:
+          readCache(`cached_restaurant_show_buyer_gstin_on_pos_${scope}`) === "true",
+      };
+      const gstConfig = deriveGstConfigFromRestaurant(gstSource as any);
+      const isRegularGst = gstConfig.registrationType === "regular";
+      const hasVisibleGstin =
+        gstConfig.registrationType !== "none" && isMeaningfulGstin(gstConfig.gstin);
+      const testSubtotal = 360;
+      const testTax = calculateBillTax({
+        amount: testSubtotal,
+        rate: isRegularGst ? gstConfig.defaultGstRate : 0,
+        inclusive: gstConfig.pricesIncludeTax,
+        registrationType: gstConfig.registrationType,
+      });
+
       await thermalPrinterService.printReceipt({
-        restaurantName: "Tasty Bite Restaurant",
-        address: "Main Street, City",
-        phone: "9876543210",
+        restaurantName:
+          restaurantInfo?.name ||
+          readCache(`cached_restaurant_name_${scope}`) ||
+          "Tasty Bite Restaurant",
+        address:
+          restaurantInfo?.address ||
+          readCache(`cached_restaurant_address_${scope}`) ||
+          "Main Street, City",
+        phone:
+          restaurantInfo?.phone ||
+          readCache(`cached_restaurant_phone_${scope}`) ||
+          "9876543210",
+        gstin: hasVisibleGstin ? gstConfig.gstin : undefined,
+        documentTitle: getDocumentTitle(gstConfig.registrationType),
+        gstRegistrationType: gstConfig.registrationType,
+        gstRate: isRegularGst ? gstConfig.defaultGstRate : 0,
         billNumber: "#999999",
         date: new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }),
         time: new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
@@ -247,11 +355,11 @@ export const QSRPrinterDialog: React.FC<QSRPrinterDialogProps> = ({
           { name: "Paneer Butter Masala", quantity: 1, price: 240 },
           { name: "Garlic Naan", quantity: 2, price: 60 },
         ],
-        subtotal: 360,
-        cgst: 0,
-        sgst: 0,
+        subtotal: testTax.taxable,
+        cgst: testTax.cgst,
+        sgst: testTax.sgst,
         discount: 0,
-        netAmount: 360,
+        netAmount: testTax.total,
         currencySymbol: "₹",
       });
       toast({ title: "Test Bill Sent ✓", description: `Printed in ${paperSize}mm format` });

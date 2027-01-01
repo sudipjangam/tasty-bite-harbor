@@ -4,6 +4,7 @@ import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
+import '../../financial/data/financial_models.dart' show calculateBillTax;
 import '../models/pos_models.dart';
 
 // ─── TOTALS CALCULATION (Matches Web paymentCalculations.ts) ────────────
@@ -72,6 +73,7 @@ CalculatedOrderTotals calculateOrderTotals({
   bool isAutoRoundOff = true,
   double gstPercent = 5.0,
   bool isTaxInclusive = false,
+  String registrationType = 'regular',
   double? netTotalOverride,
   bool isNonChargeable = false,
 }) {
@@ -120,18 +122,19 @@ CalculatedOrderTotals calculateOrderTotals({
   );
   final netTaxableAmount = math.max(0.0, safeSubtotal - totalDiscountAmount);
 
-  // 5. GST (CGST / SGST)
-  double taxAmount = 0.0;
-  if (gstPercent > 0 && netTaxableAmount > 0) {
-    if (isTaxInclusive) {
-      final taxableBase = netTaxableAmount / (1.0 + gstPercent / 100.0);
-      taxAmount = netTaxableAmount - taxableBase;
-    } else {
-      taxAmount = (netTaxableAmount * gstPercent) / 100.0;
-    }
-  }
-  final cgstAmount = taxAmount / 2.0;
-  final sgstAmount = taxAmount / 2.0;
+  // 5. GST (CGST / SGST) — Non-GST & Composition always produce 0.0
+  final normRegType = registrationType.trim().toLowerCase();
+  final isRegularGst = normRegType == 'regular';
+  final effectiveGstPct = isRegularGst && gstPercent > 0 ? gstPercent : 0.0;
+  final taxResult = calculateBillTax(
+    amount: netTaxableAmount,
+    rate: effectiveGstPct,
+    inclusive: isTaxInclusive,
+    registrationType: isRegularGst ? 'regular' : normRegType,
+  );
+  final taxAmount = taxResult.tax;
+  final cgstAmount = taxResult.cgst;
+  final sgstAmount = taxResult.sgst;
 
   // 6. Tip added before round-off
   final safeTip = math.max(0.0, tipAmount);
@@ -163,7 +166,7 @@ CalculatedOrderTotals calculateOrderTotals({
     loyaltyDiscountAmount: loyaltyDiscountAmount,
     totalDiscountAmount: totalDiscountAmount,
     netTaxableAmount: netTaxableAmount,
-    gstPercent: gstPercent,
+    gstPercent: effectiveGstPct,
     taxAmount: taxAmount,
     cgstAmount: cgstAmount,
     sgstAmount: sgstAmount,
@@ -356,6 +359,20 @@ class CartTaxInclusiveUpdated extends CartEvent {
   List<Object?> get props => [isTaxInclusive];
 }
 
+class CartGstConfigSynced extends CartEvent {
+  final double gstRate;
+  final bool isTaxInclusive;
+  final String registrationType;
+  const CartGstConfigSynced({
+    required this.gstRate,
+    required this.isTaxInclusive,
+    required this.registrationType,
+  });
+
+  @override
+  List<Object?> get props => [gstRate, isTaxInclusive, registrationType];
+}
+
 class CartCustomerOrTableUpdated extends CartEvent {
   final String customerOrTable;
   final String? tableId;
@@ -425,7 +442,8 @@ class CartState extends Equatable {
   final bool isTaxInclusive;
   final double? netTotalOverride;
   final bool autoSendWhatsApp;
-  final double gstRate; // Standard 5.0% GST (kept for backward compatibility)
+  final double gstRate; // Kept backwards-compatible; synced from AccessController in POS screens
+  final String gstRegistrationType; // 'none' | 'composition' | 'regular'
 
   const CartState({
     this.items = const [],
@@ -450,6 +468,7 @@ class CartState extends Equatable {
     this.netTotalOverride,
     this.autoSendWhatsApp = false,
     this.gstRate = 5.0,
+    this.gstRegistrationType = 'regular',
   });
 
   /// Total sum of all items in cart before discounts and tax
@@ -486,6 +505,7 @@ class CartState extends Equatable {
         isAutoRoundOff: isAutoRoundOff,
         gstPercent: gstRate,
         isTaxInclusive: isTaxInclusive,
+        registrationType: gstRegistrationType,
         netTotalOverride: netTotalOverride,
       );
 
@@ -561,6 +581,7 @@ class CartState extends Equatable {
     bool clearNetTotalOverride = false,
     bool? autoSendWhatsApp,
     double? gstRate,
+    String? gstRegistrationType,
   }) {
     return CartState(
       items: items ?? this.items,
@@ -590,6 +611,7 @@ class CartState extends Equatable {
           : (netTotalOverride ?? this.netTotalOverride),
       autoSendWhatsApp: autoSendWhatsApp ?? this.autoSendWhatsApp,
       gstRate: gstRate ?? this.gstRate,
+      gstRegistrationType: gstRegistrationType ?? this.gstRegistrationType,
     );
   }
 
@@ -617,6 +639,7 @@ class CartState extends Equatable {
         netTotalOverride,
         autoSendWhatsApp,
         gstRate,
+        gstRegistrationType,
       ];
 }
 
@@ -650,6 +673,7 @@ class CartBloc extends Bloc<CartEvent, CartState> {
     on<CartNcReasonUpdated>(_onNcReasonUpdated);
     on<CartGstRateUpdated>(_onGstRateUpdated);
     on<CartTaxInclusiveUpdated>(_onTaxInclusiveUpdated);
+    on<CartGstConfigSynced>(_onGstConfigSynced);
     on<CartCustomerOrTableUpdated>(_onCustomerOrTableUpdated);
     on<CartHeldOrdersHydrated>(_onHeldOrdersHydrated);
     on<CartOrderHeld>(_onOrderHeld);
@@ -1004,6 +1028,27 @@ class CartBloc extends Bloc<CartEvent, CartState> {
     emit(state.copyWith(isTaxInclusive: event.isTaxInclusive));
   }
 
+  void _onGstConfigSynced(
+      CartGstConfigSynced event, Emitter<CartState> emit) {
+    final norm = event.registrationType.trim().toLowerCase();
+    final resolvedType =
+        (norm == 'none' || norm == 'composition' || norm == 'regular')
+            ? norm
+            : 'none';
+    final resolvedRate =
+        resolvedType == 'regular' && event.gstRate > 0 ? event.gstRate : 0.0;
+    if (state.gstRate == resolvedRate &&
+        state.isTaxInclusive == event.isTaxInclusive &&
+        state.gstRegistrationType == resolvedType) {
+      return;
+    }
+    emit(state.copyWith(
+      gstRate: resolvedRate,
+      isTaxInclusive: event.isTaxInclusive,
+      gstRegistrationType: resolvedType,
+    ));
+  }
+
   void _onCustomerOrTableUpdated(
       CartCustomerOrTableUpdated event, Emitter<CartState> emit) {
     emit(state.copyWith(
@@ -1189,6 +1234,17 @@ class CartBloc extends Bloc<CartEvent, CartState> {
 
   void setTaxInclusive(bool isTaxInclusive) =>
       add(CartTaxInclusiveUpdated(isTaxInclusive));
+
+  void syncGstConfig({
+    required double gstRate,
+    required bool isTaxInclusive,
+    required String registrationType,
+  }) =>
+      add(CartGstConfigSynced(
+        gstRate: gstRate,
+        isTaxInclusive: isTaxInclusive,
+        registrationType: registrationType,
+      ));
 
   void setCustomerOrTable(String name, {String? tableId}) =>
       add(CartCustomerOrTableUpdated(name, tableId: tableId));

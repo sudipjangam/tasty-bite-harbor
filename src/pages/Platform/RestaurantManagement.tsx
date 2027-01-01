@@ -95,6 +95,7 @@ import { SendRenewalLinkModal } from "@/components/Subscription/SendRenewalLinkM
 import { usePlatformPaymentConfig } from "@/hooks/usePlatformPaymentConfig";
 import { PlanSelector } from "@/components/Platform/PlanSelector";
 import type { SubscriptionPlanItem } from "@/utils/planHierarchy";
+import { deriveStateCodeFromGstin, isMeaningfulGstin } from "@/utils/gstConfig";
 
 interface Restaurant {
   id: string;
@@ -104,6 +105,8 @@ interface Restaurant {
   email: string | null;
   website: string | null;
   gstin: string | null;
+  gst_registration_type?: string | null;
+  state_code?: string | null;
   registration_number: string | null;
   license_number: string | null;
   established_date: string | null;
@@ -323,6 +326,12 @@ const RestaurantManagement = () => {
       setIsCreating(true);
 
       // Step 1: Create restaurant
+      const cleanedGstin = data.gstin.trim().toUpperCase();
+      const hasMeaningfulGstin = isMeaningfulGstin(cleanedGstin);
+      const derivedStateCode = hasMeaningfulGstin
+        ? deriveStateCodeFromGstin(cleanedGstin)
+        : null;
+
       const { data: restaurant, error: restError } = await supabase
         .from("restaurants")
         .insert({
@@ -331,7 +340,9 @@ const RestaurantManagement = () => {
           address: data.address || null,
           email: data.email || null,
           website: data.website || null,
-          gstin: data.gstin || null,
+          gstin: hasMeaningfulGstin ? cleanedGstin : null,
+          gst_registration_type: hasMeaningfulGstin ? "regular" : "none",
+          ...(derivedStateCode ? { state_code: derivedStateCode } : {}),
           registration_number: data.registration_number || null,
           license_number: data.license_number || null,
           established_date: data.established_date || null,
@@ -472,6 +483,8 @@ const RestaurantManagement = () => {
       email: string;
       website: string;
       gstin: string;
+      existingGstin?: string | null;
+      existingGstRegistrationType?: string | null;
       registration_number: string;
       license_number: string;
       established_date: string;
@@ -493,6 +506,18 @@ const RestaurantManagement = () => {
       upi_id: string;
       payment_gateway_enabled: boolean;
     }) => {
+      const cleanedGstin = data.gstin.trim().toUpperCase();
+      const hasMeaningfulGstin = isMeaningfulGstin(cleanedGstin);
+      const prevCleanedGstin = (data.existingGstin || "").trim().toUpperCase();
+      const gstinChanged = cleanedGstin !== prevCleanedGstin;
+      const derivedStateCode = hasMeaningfulGstin
+        ? deriveStateCodeFromGstin(cleanedGstin)
+        : null;
+      const shouldPromoteToRegular =
+        hasMeaningfulGstin &&
+        (!data.existingGstRegistrationType ||
+          (gstinChanged && data.existingGstRegistrationType === "none"));
+
       const { error } = await supabase
         .from("restaurants")
         .update({
@@ -501,7 +526,13 @@ const RestaurantManagement = () => {
           address: data.address || null,
           email: data.email || null,
           website: data.website || null,
-          gstin: data.gstin || null,
+          gstin: hasMeaningfulGstin ? cleanedGstin : null,
+          ...(shouldPromoteToRegular
+            ? { gst_registration_type: "regular" }
+            : {}),
+          ...(gstinChanged && derivedStateCode
+            ? { state_code: derivedStateCode }
+            : {}),
           registration_number: data.registration_number || null,
           license_number: data.license_number || null,
           established_date: data.established_date || null,
@@ -2086,6 +2117,9 @@ const RestaurantManagement = () => {
                       email: formData.email,
                       website: formData.website,
                       gstin: formData.gstin,
+                      existingGstin: selectedRestaurant.gstin,
+                      existingGstRegistrationType:
+                        selectedRestaurant.gst_registration_type,
                       registration_number: formData.registration_number,
                       license_number: formData.license_number,
                       established_date: formData.established_date,

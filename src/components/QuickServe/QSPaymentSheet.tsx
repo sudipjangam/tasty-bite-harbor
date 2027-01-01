@@ -49,6 +49,106 @@ import { thermalPrinterService } from "@/services/thermalPrinterService";
 import { nativePrinterBridge } from "@/services/nativePrinterBridge";
 import { resolveInvoiceTemplate } from "@/utils/resolveInvoiceTemplate";
 import { NC_REASON_OPTIONS, NC_REASON_LABELS } from "@/constants/ncReasons";
+import {
+  type GstRegistrationType,
+  calculateBillTax,
+  deriveGstConfigFromRestaurant,
+  getDocumentTitle,
+  isValidGstin,
+} from "@/utils/gstConfig";
+
+const EXTENDED_ORDER_GST_COLUMNS = [
+  "gst_rate",
+  "prices_include_tax",
+  "gst_registration_type",
+  "buyer_gstin",
+] as const;
+
+const OPTIONAL_ORDER_GST_COLUMNS = [
+  "tax_amount",
+  ...EXTENDED_ORDER_GST_COLUMNS,
+] as const;
+
+const isMissingOrderGstColError = (err: any) =>
+  err?.code === "42703" ||
+  err?.code === "PGRST204" ||
+  /column|schema cache/i.test(String(err?.message || ""));
+
+const stripOrderColumns = (
+  payload: Record<string, any>,
+  cols: readonly string[],
+) => {
+  const next = { ...payload };
+  for (const col of cols) delete next[col];
+  return next;
+};
+
+const hasAnyOrderColumns = (
+  payload: Record<string, any>,
+  cols: readonly string[],
+) => cols.some((col) => Object.prototype.hasOwnProperty.call(payload, col));
+
+const runWithOrderGstFallback = async <T extends { error: any }>(
+  payload: Record<string, any>,
+  execute: (nextPayload: Record<string, any>) => PromiseLike<T>,
+): Promise<T> => {
+  let res = await execute(payload);
+  if (
+    res.error &&
+    isMissingOrderGstColError(res.error) &&
+    hasAnyOrderColumns(payload, EXTENDED_ORDER_GST_COLUMNS)
+  ) {
+    // Tier 1: drop only the 4 newer GST columns so tax_amount is preserved
+    const taxOnlyPayload = stripOrderColumns(payload, EXTENDED_ORDER_GST_COLUMNS);
+    res = await execute(taxOnlyPayload);
+    if (
+      res.error &&
+      isMissingOrderGstColError(res.error) &&
+      hasAnyOrderColumns(taxOnlyPayload, OPTIONAL_ORDER_GST_COLUMNS)
+    ) {
+      // Tier 2: drop all optional GST columns including tax_amount
+      res = await execute(stripOrderColumns(payload, OPTIONAL_ORDER_GST_COLUMNS));
+    }
+    return res;
+  }
+  if (
+    res.error &&
+    isMissingOrderGstColError(res.error) &&
+    hasAnyOrderColumns(payload, OPTIONAL_ORDER_GST_COLUMNS)
+  ) {
+    res = await execute(stripOrderColumns(payload, OPTIONAL_ORDER_GST_COLUMNS));
+  }
+  return res;
+};
+
+const updateOrderWithGstFallback = async (
+  targetOrderId: string,
+  payload: Record<string, any>,
+) =>
+  runWithOrderGstFallback(payload, (nextPayload) =>
+    supabase.from("orders").update(nextPayload).eq("id", targetOrderId),
+  );
+
+const insertOrderWithGstFallback = async (payload: Record<string, any>) =>
+  runWithOrderGstFallback(payload, (nextPayload) =>
+    supabase.from("orders").insert(nextPayload),
+  );
+
+const insertOrderSelectWithGstFallback = async (payload: Record<string, any>) =>
+  runWithOrderGstFallback(payload, (nextPayload) =>
+    supabase.from("orders").insert(nextPayload).select().single(),
+  );
+
+const isGstMode = (value: unknown): value is GstRegistrationType =>
+  value === "none" || value === "composition" || value === "regular";
+
+const round2 = (value: number) =>
+  Math.round((value + Number.EPSILON) * 100) / 100;
+
+const snapGstRate = (rawPct: number) => {
+  const nearest = [5, 12, 18, 28].find((s) => Math.abs(rawPct - s) <= 0.25);
+  return nearest ?? round2(rawPct);
+};
 
 interface QSPaymentSheetProps {
   isOpen: boolean;
@@ -64,6 +164,7 @@ interface QSPaymentSheetProps {
   loyaltyCustomerId?: string;
   couponId?: string;
   couponDiscountAmount?: number;
+  buyerGstin?: string;
   existingOrder?: {
     id: string;
     total: number;
@@ -161,10 +262,12 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
   loyaltyCustomerId,
   couponId,
   couponDiscountAmount = 0,
+  buyerGstin,
   existingOrder,
   editingOrderItems = [],
 }) => {
   const [isOpenLocal, setIsOpenLocal] = useState(isOpen);
+  const [buyerGstinInput, setBuyerGstinInput] = useState(buyerGstin || "");
   const [status, setStatus] = useState<"idle" | "processing" | "success">(
     "idle",
   );
@@ -209,7 +312,33 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
   const queryClient = useQueryClient();
   const [alreadyPaid, setAlreadyPaid] = useState(0);
   const [alreadyPaidLoading, setAlreadyPaidLoading] = useState(false);
+  const [savedOrderGst, setSavedOrderGst] = useState<{
+    tax_amount?: number | null;
+    gst_rate?: number | null;
+    prices_include_tax?: boolean | null;
+    gst_registration_type?: GstRegistrationType | null;
+    buyer_gstin?: string | null;
+  } | null>(null);
   const [isPrintingBill, setIsPrintingBill] = useState(false);
+  const submittedSnapshotRef = useRef<{
+    orderTotal: number;
+    additionalDue: number;
+    subtotal: number;
+    itemsSubtotal: number;
+    items: QSOrderItem[];
+    discountTotal: number;
+    discountPercentage: number;
+    upiId: string | null;
+    restaurantMeta: any;
+    isComp: boolean;
+    tax: number;
+    cgst: number;
+    sgst: number;
+    gstRate: number;
+    registrationType: GstRegistrationType;
+    pricesIncludeTax: boolean;
+    buyerGstin?: string;
+  } | null>(null);
 
   const isOfflineNow =
     !isOnline || (typeof navigator !== "undefined" && !navigator.onLine);
@@ -220,7 +349,12 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
     : allPaymentMethods.filter((m) => m.offlineOk);
 
   // Fetch restaurant details for bills & receipts (with IDB offline fallback)
-  const { data: restaurantDetails } = useQuery({
+  const {
+    data: restaurantDetails,
+    isLoading: restaurantDetailsLoading,
+    isError: restaurantDetailsError,
+    refetch: refetchRestaurantDetails,
+  } = useQuery({
     queryKey: ["restaurant", restaurantId],
     networkMode: "always",
     queryFn: async () => {
@@ -283,11 +417,16 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
       pendingOfflineIdsRef.current = null;
       pendingSplitLinkRef.current = null;
       pendingOnlineLinkRef.current = null;
+      submittedSnapshotRef.current = null;
+      setSavedOrderGst(null);
       setShowNcReasonUI(false);
       setSelectedNcReason("");
       setShowSplitUI(false);
+      setBuyerGstinInput(buyerGstin || "");
+    } else if (buyerGstin !== undefined) {
+      setBuyerGstinInput(buyerGstin);
     }
-  }, [isOpen]);
+  }, [isOpen, buyerGstin]);
 
   // When in edit mode (existingOrder + editingOrderItems), compute total from current items
   // not from existingOrder.total (which is now just the cart total passed in)
@@ -309,11 +448,105 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
     ? existingOrder.total
     : Math.max(0, afterDiscount - loyaltyDiscountAmount);
 
-  // Amount still due after prior payments (for "add items to paid order" flow)
-  const additionalDue = Math.max(0, subtotal - alreadyPaid);
+  const gstConfig = deriveGstConfigFromRestaurant(restaurantDetails as any);
+  const isRestaurantConfigLoading =
+    Boolean(restaurantId) && restaurantDetailsLoading;
+  const isRestaurantConfigMissing =
+    Boolean(restaurantId) &&
+    !restaurantDetailsLoading &&
+    (restaurantDetailsError || !restaurantDetails);
+  const isRestaurantConfigBlocked =
+    isRestaurantConfigLoading || isRestaurantConfigMissing;
+  const netAfterDiscount = subtotal;
+  const hasSavedExistingGst =
+    Boolean(existingOrder && !isEditMode) &&
+    savedOrderGst !== null &&
+    savedOrderGst.tax_amount !== null &&
+    savedOrderGst.tax_amount !== undefined &&
+    Number.isFinite(Number(savedOrderGst.tax_amount));
+  const resolvedExistingMode: GstRegistrationType = hasSavedExistingGst
+    ? isGstMode(savedOrderGst?.gst_registration_type)
+      ? savedOrderGst!.gst_registration_type!
+      : Number(savedOrderGst!.tax_amount) > 0
+      ? "regular"
+      : gstConfig.registrationType
+    : gstConfig.registrationType;
+  const resolvedExistingTax = hasSavedExistingGst
+    ? resolvedExistingMode === "regular"
+      ? Math.max(0, Number(savedOrderGst!.tax_amount))
+      : 0
+    : 0;
+  const resolvedExistingCgst =
+    hasSavedExistingGst && resolvedExistingMode === "regular"
+      ? round2(resolvedExistingTax / 2)
+      : 0;
+  const resolvedExistingSgst =
+    hasSavedExistingGst && resolvedExistingMode === "regular"
+      ? round2(Math.max(0, resolvedExistingTax - resolvedExistingCgst))
+      : 0;
+  const resolvedExistingRate =
+    hasSavedExistingGst && resolvedExistingMode === "regular"
+      ? savedOrderGst?.gst_rate && savedOrderGst.gst_rate > 0
+        ? savedOrderGst.gst_rate
+        : resolvedExistingTax > 0 &&
+          existingOrder!.total - resolvedExistingTax > 0
+        ? snapGstRate(
+            (resolvedExistingTax /
+              (existingOrder!.total - resolvedExistingTax)) *
+              100,
+          )
+        : gstConfig.defaultGstRate
+      : resolvedExistingMode === "regular"
+      ? gstConfig.defaultGstRate
+      : 0;
 
-  // Fetch already-paid amount when opening with an existing order (supports offline mirror)
+  const orderBillTax = hasSavedExistingGst
+    ? {
+        taxable: round2(Math.max(0, existingOrder!.total - resolvedExistingTax)),
+        tax: resolvedExistingTax,
+        cgst: resolvedExistingCgst,
+        sgst: resolvedExistingSgst,
+        total: existingOrder!.total,
+      }
+    : calculateBillTax({
+        amount: netAfterDiscount,
+        rate: gstConfig.defaultGstRate,
+        inclusive:
+          existingOrder && !isEditMode ? true : gstConfig.pricesIncludeTax,
+        registrationType: gstConfig.registrationType,
+      });
+  const effectiveGstRegistrationType: GstRegistrationType = hasSavedExistingGst
+    ? resolvedExistingMode
+    : gstConfig.registrationType;
+  const effectiveGstRate =
+    effectiveGstRegistrationType === "regular"
+      ? hasSavedExistingGst
+        ? resolvedExistingRate
+        : gstConfig.defaultGstRate
+      : 0;
+  const effectivePricesIncludeTax =
+    hasSavedExistingGst && typeof savedOrderGst?.prices_include_tax === "boolean"
+      ? savedOrderGst.prices_include_tax
+      : existingOrder && !isEditMode
+      ? true
+      : gstConfig.pricesIncludeTax;
+  const trimmedBuyerGstin =
+    effectiveGstRegistrationType === "regular" && gstConfig.showBuyerGstinOnPos
+      ? buyerGstinInput.trim().toUpperCase()
+      : "";
+  const buyerGstinInvalid =
+    trimmedBuyerGstin.length > 0 && !isValidGstin(trimmedBuyerGstin);
+  const validBuyerGstin =
+    trimmedBuyerGstin && !buyerGstinInvalid ? trimmedBuyerGstin : undefined;
+  const payableTotal =
+    existingOrder && !isEditMode ? existingOrder.total : orderBillTax.total;
+
+  // Amount still due after prior payments (for "add items to paid order" flow)
+  const additionalDue = Math.max(0, payableTotal - alreadyPaid);
+
+  // Fetch already-paid amount + saved GST metadata when opening with an existing order (supports offline mirror)
   useEffect(() => {
+    setSavedOrderGst(null);
     if (!existingOrder?.id || !isOpen) {
       setAlreadyPaid(0);
       setAlreadyPaidLoading(false);
@@ -336,20 +569,108 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
               ? Number(local.total) || 0
               : 0;
           setAlreadyPaid(paid);
+          const localAny = local as any;
+          if (
+            localAny &&
+            (localAny.tax_amount !== undefined ||
+              localAny.gst_rate !== undefined ||
+              localAny.gst_registration_type !== undefined ||
+              localAny.buyer_gstin !== undefined)
+          ) {
+            setSavedOrderGst({
+              tax_amount:
+                localAny.tax_amount !== undefined && localAny.tax_amount !== null
+                  ? Number(localAny.tax_amount)
+                  : null,
+              gst_rate:
+                localAny.gst_rate !== undefined && localAny.gst_rate !== null
+                  ? Number(localAny.gst_rate)
+                  : null,
+              prices_include_tax:
+                typeof localAny.prices_include_tax === "boolean"
+                  ? localAny.prices_include_tax
+                  : null,
+              gst_registration_type: isGstMode(localAny.gst_registration_type)
+                ? localAny.gst_registration_type
+                : null,
+              buyer_gstin: localAny.buyer_gstin || null,
+            });
+            if (
+              buyerGstin === undefined &&
+              localAny.buyer_gstin &&
+              isValidGstin(localAny.buyer_gstin)
+            ) {
+              setBuyerGstinInput(String(localAny.buyer_gstin).trim().toUpperCase());
+            }
+          } else {
+            setSavedOrderGst(null);
+          }
           return;
         }
-        const { data: paidTxns, error } = await supabase
-          .from("pos_transactions")
-          .select("amount")
-          .eq("order_id", existingOrder.id)
-          .eq("status", "completed");
-        if (error) throw error;
+        const fetchSavedOrderGst = async () => {
+          const fullRes = await supabase
+            .from("orders")
+            .select(
+              "tax_amount, gst_rate, prices_include_tax, gst_registration_type, buyer_gstin",
+            )
+            .eq("id", existingOrder.id)
+            .maybeSingle();
+          if (!fullRes.error) return fullRes.data as any;
+          if (!isMissingOrderGstColError(fullRes.error)) return null;
+          const taxRes = await supabase
+            .from("orders")
+            .select("tax_amount")
+            .eq("id", existingOrder.id)
+            .maybeSingle();
+          if (taxRes.error) return null;
+          return taxRes.data as any;
+        };
+        const [paidRes, orderGst] = await Promise.all([
+          supabase
+            .from("pos_transactions")
+            .select("amount")
+            .eq("order_id", existingOrder.id)
+            .eq("status", "completed"),
+          fetchSavedOrderGst(),
+        ]);
+        if (paidRes.error) throw paidRes.error;
         if (cancelled) return;
-        const paid = (paidTxns || []).reduce(
+        const paid = (paidRes.data || []).reduce(
           (s: number, t: any) => s + (Number(t.amount) || 0),
           0,
         );
         setAlreadyPaid(paid);
+        if (orderGst) {
+          setSavedOrderGst({
+            tax_amount:
+              orderGst.tax_amount !== undefined && orderGst.tax_amount !== null
+                ? Number(orderGst.tax_amount)
+                : null,
+            gst_rate:
+              orderGst.gst_rate !== undefined && orderGst.gst_rate !== null
+                ? Number(orderGst.gst_rate)
+                : null,
+            prices_include_tax:
+              typeof orderGst.prices_include_tax === "boolean"
+                ? orderGst.prices_include_tax
+                : null,
+            gst_registration_type: isGstMode(orderGst.gst_registration_type)
+              ? orderGst.gst_registration_type
+              : null,
+            buyer_gstin: orderGst.buyer_gstin
+              ? String(orderGst.buyer_gstin).trim().toUpperCase()
+              : null,
+          });
+          if (
+            buyerGstin === undefined &&
+            orderGst.buyer_gstin &&
+            isValidGstin(orderGst.buyer_gstin)
+          ) {
+            setBuyerGstinInput(String(orderGst.buyer_gstin).trim().toUpperCase());
+          }
+        } else {
+          setSavedOrderGst(null);
+        }
       } catch (err) {
         if (!cancelled) {
           console.error("Failed to fetch paid amount:", err);
@@ -368,33 +689,97 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [existingOrder?.id, isOpen, isOfflineNow]);
+  }, [existingOrder?.id, isOpen, isOfflineNow, buyerGstin]);
 
   const upiId = paymentSettings?.upi_id || (restaurantDetails as any)?.upi_id || null;
+  useEffect(() => {
+    if (
+      status === "success" &&
+      submittedSnapshotRef.current &&
+      !submittedSnapshotRef.current.upiId &&
+      upiId
+    ) {
+      submittedSnapshotRef.current.upiId = upiId;
+    }
+  }, [status, upiId]);
+  const activeSnapshot = status === "success" ? submittedSnapshotRef.current : null;
+  const displayAdditionalDue = activeSnapshot ? activeSnapshot.additionalDue : additionalDue;
+  const displaySubtotal = activeSnapshot ? activeSnapshot.subtotal : subtotal;
+  const displayUpiId = activeSnapshot ? (activeSnapshot.upiId || upiId) : upiId;
   const upiName = (paymentSettings as any)?.upi_name || restaurantName;
 
   const handlePrintBill = async (explicitOrderNumber?: number | string | null) => {
     if (isPrintingBill) return;
     setIsPrintingBill(true);
     try {
+      const snap = submittedSnapshotRef.current;
       const cachedRestaurant =
-        !restaurantDetails && restaurantId
+        !snap?.restaurantMeta && !restaurantDetails && restaurantId
           ? await getCachedRestaurant(restaurantId)
           : undefined;
-      const meta: any = restaurantDetails || cachedRestaurant;
+      const meta: any = snap?.restaurantMeta || restaurantDetails || cachedRestaurant;
+      const printGstConfig = deriveGstConfigFromRestaurant(meta);
       const attendantName = user
         ? `${user.first_name || ""} ${user.last_name || ""}`.trim() ||
           user.email
         : "Staff";
-      const isComp = selectedMethod === "nc";
-      const baseAmount = itemsSubtotal > 0 ? itemsSubtotal : subtotal;
-      const totalDiscount =
-        discountValue + couponDiscountAmount + (loyaltyDiscountAmount || 0);
+      const isComp = snap ? snap.isComp : selectedMethod === "nc";
+      const printMode: GstRegistrationType = isComp
+        ? "none"
+        : snap
+        ? snap.registrationType
+        : effectiveGstRegistrationType;
+      const printRate =
+        !isComp && printMode === "regular"
+          ? snap
+            ? snap.gstRate
+            : effectiveGstRate
+          : undefined;
+      const printBillTax = isComp
+        ? { taxable: 0, tax: 0, cgst: 0, sgst: 0, total: 0 }
+        : snap
+        ? {
+            taxable: round2(Math.max(0, snap.orderTotal - snap.tax)),
+            tax: snap.tax,
+            cgst: snap.cgst,
+            sgst: snap.sgst,
+            total: snap.orderTotal,
+          }
+        : hasSavedExistingGst
+        ? orderBillTax
+        : calculateBillTax({
+            amount: netAfterDiscount,
+            rate: printGstConfig.defaultGstRate,
+            inclusive:
+              existingOrder && !isEditMode
+                ? true
+                : printGstConfig.pricesIncludeTax,
+            registrationType: printGstConfig.registrationType,
+          });
+      const printGstin =
+        printMode !== "none" && printGstConfig.gstin
+          ? printGstConfig.gstin
+          : undefined;
+      const printBuyerGstin =
+        !isComp && printMode === "regular"
+          ? snap?.buyerGstin ??
+            (isValidGstin(buyerGstinInput)
+              ? buyerGstinInput.trim().toUpperCase()
+              : undefined)
+          : undefined;
+      const printItems = snap ? snap.items : items;
+      const printItemsSubtotal = snap ? snap.itemsSubtotal : itemsSubtotal;
+      const printSubtotal = snap ? snap.subtotal : subtotal;
+      const baseAmount =
+        printItemsSubtotal > 0 ? printItemsSubtotal : printSubtotal;
+      const totalDiscount = snap
+        ? snap.discountTotal
+        : discountValue + couponDiscountAmount + (loyaltyDiscountAmount || 0);
       const effectivePrintDiscount = isComp
         ? baseAmount
         : totalDiscount > 0
         ? totalDiscount
-        : Math.max(0, itemsSubtotal - subtotal);
+        : Math.max(0, printItemsSubtotal - printSubtotal);
       const resolvedOrderNumber =
         explicitOrderNumber !== undefined ? explicitOrderNumber : orderNumber;
       const billNo =
@@ -404,11 +789,22 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
           ? `#${String(resolvedOrderNumber).slice(-4)}`
           : `#${Date.now().toString().slice(-6)}`;
       const now = new Date();
+      const printIncludeTax = snap
+        ? snap.pricesIncludeTax
+        : effectivePricesIncludeTax;
+      const printReceiptSubtotal =
+        !isComp && printIncludeTax && printBillTax.tax > 0
+          ? round2(Math.max(0, baseAmount - printBillTax.tax))
+          : baseAmount;
       await thermalPrinterService.printReceipt({
         restaurantName: meta?.name || restaurantName,
         address: meta?.address,
         phone: meta?.phone,
-        gstin: meta?.gstin || undefined,
+        gstin: printGstin,
+        documentTitle: getDocumentTitle(printMode),
+        gstRegistrationType: printMode,
+        gstRate: printRate,
+        buyerGstin: printBuyerGstin,
         billNumber: billNo,
         date: now.toLocaleDateString("en-IN", {
           day: "2-digit",
@@ -422,18 +818,18 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
         customerName: customerName.trim() || undefined,
         customerMobile: customerPhone.trim() || undefined,
         serverName: attendantName,
-        items: items.map((item) => ({
+        items: printItems.map((item) => ({
           name: item.name,
           quantity: item.quantity,
           price: item.price,
         })),
-        subtotal: baseAmount,
-        cgst: 0,
-        sgst: 0,
+        subtotal: printReceiptSubtotal,
+        cgst: printBillTax.cgst,
+        sgst: printBillTax.sgst,
         discount: effectivePrintDiscount,
-        netAmount: isComp ? 0 : subtotal,
+        netAmount: isComp ? 0 : printBillTax.total,
         currencySymbol,
-        upiId: upiId || undefined,
+        upiId: snap?.upiId || upiId || undefined,
       });
       toast({ title: "Bill printed ✓" });
     } catch (err: any) {
@@ -447,11 +843,11 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
     }
   };
 
-  // Build UPI deep link — uses additionalDue so QR is for the correct amount
+  // Build UPI deep link — uses frozen submitted snapshot when on success screen
   const getUpiLink = () => {
-    if (!upiId) return null;
-    const formattedAmount = parseFloat(additionalDue.toFixed(2));
-    return `upi://pay?pa=${upiId}&pn=${encodeURIComponent(upiName)}&am=${formattedAmount}&cu=INR&tn=${encodeURIComponent(`Order payment - ${restaurantName}`)}`;
+    if (!displayUpiId) return null;
+    const formattedAmount = parseFloat(displayAdditionalDue.toFixed(2));
+    return `upi://pay?pa=${displayUpiId}&pn=${encodeURIComponent(upiName)}&am=${formattedAmount}&cu=INR&tn=${encodeURIComponent(`Order payment - ${restaurantName}`)}`;
   };
 
   // Generate UPI QR code when payment succeeds — only show QR when UPI ID is configured
@@ -473,24 +869,78 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
         .catch((err) => console.error("QR generation error:", err));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, upiId, additionalDue, subtotal]);
+  }, [status, displayUpiId, displayAdditionalDue, displaySubtotal]);
 
   // Build bill text for WhatsApp sharing
   const getBillTextForOrder = () => {
+    const snap = submittedSnapshotRef.current;
+    const isComp = snap ? snap.isComp : selectedMethod === "nc";
+    const shareMode: GstRegistrationType = isComp
+      ? "none"
+      : snap
+      ? snap.registrationType
+      : effectiveGstRegistrationType;
+    const shareBillTax = isComp
+      ? { taxable: 0, tax: 0, cgst: 0, sgst: 0, total: 0 }
+      : snap
+      ? {
+          taxable: round2(Math.max(0, snap.orderTotal - snap.tax)),
+          tax: snap.tax,
+          cgst: snap.cgst,
+          sgst: snap.sgst,
+          total: snap.orderTotal,
+        }
+      : orderBillTax;
+    const shareRate =
+      !isComp && shareMode === "regular"
+        ? snap
+          ? snap.gstRate
+          : effectiveGstRate
+        : undefined;
+    const shareMeta: any = snap?.restaurantMeta || restaurantDetails;
+    const shareGstConfig = deriveGstConfigFromRestaurant(shareMeta);
+    const shareGstin =
+      shareMode !== "none" && shareGstConfig.gstin
+        ? shareGstConfig.gstin
+        : undefined;
+    const shareBuyerGstin =
+      !isComp && shareMode === "regular"
+        ? snap?.buyerGstin ??
+          (isValidGstin(buyerGstinInput)
+            ? buyerGstinInput.trim().toUpperCase()
+            : undefined)
+        : undefined;
     let billText = formatBillText({
-      restaurantName,
-      items: items.map((item) => ({
+      restaurantName: shareMeta?.name || restaurantName,
+      restaurantAddress: shareMeta?.address,
+      restaurantPhone: shareMeta?.phone,
+      gstin: shareGstin,
+      documentTitle: getDocumentTitle(shareMode),
+      gstRegistrationType: shareMode,
+      gstRate: shareRate,
+      buyerGstin: shareBuyerGstin,
+      items: (snap ? snap.items : items).map((item) => ({
         name: item.name,
         quantity: item.quantity,
         price: item.price,
       })),
-      subtotal: itemsSubtotal,
-      total: subtotal,
-      discount: discountValue + couponDiscountAmount + (loyaltyDiscountAmount || 0),
-      manualDiscountPercent: discountPercentage > 0 ? discountPercentage : undefined,
+      subtotal: snap ? snap.itemsSubtotal : itemsSubtotal,
+      cgst: shareBillTax.cgst,
+      sgst: shareBillTax.sgst,
+      total: isComp ? 0 : shareBillTax.total,
+      discount: snap
+        ? snap.discountTotal
+        : discountValue + couponDiscountAmount + (loyaltyDiscountAmount || 0),
+      manualDiscountPercent:
+        (snap ? snap.discountPercentage : discountPercentage) > 0
+          ? snap
+            ? snap.discountPercentage
+            : discountPercentage
+          : undefined,
       paymentMethod: selectedMethod || "cash",
       customerName: customerName.trim() || undefined,
       currencySymbol,
+      isNonChargeable: isComp,
     });
 
     // Append UPI payment link if configured
@@ -529,23 +979,67 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
     }
 
     // M-27: Capture state snapshots synchronously before async execution so dialog close doesn't clear them
+    const snap = submittedSnapshotRef.current;
     const methodSnapshot = selectedMethod || "cash";
-    const subtotalSnapshot = subtotal;
-    const itemsSubtotalSnapshot = itemsSubtotal;
-    const itemsSnapshot = items.map((item) => ({
+    const subtotalSnapshot = snap ? snap.subtotal : subtotal;
+    const itemsSubtotalSnapshot = snap ? snap.itemsSubtotal : itemsSubtotal;
+    const itemsSnapshot = (snap ? snap.items : items).map((item) => ({
       name: item.name,
       quantity: item.quantity,
       price: item.price,
     }));
-    const discountPctSnapshot = discountPercentage;
+    const discountPctSnapshot = snap ? snap.discountPercentage : discountPercentage;
     const discountValueSnapshot = discountValue;
     const couponDiscountSnapshot = couponDiscountAmount;
     const loyaltyDiscountSnapshot = loyaltyDiscountAmount;
     const loyaltyPointsUsedSnapshot = loyaltyPointsUsed;
     const customerNameSnapshot = customerName.trim() || undefined;
     const customerPhoneSnapshot = customerPhone;
-    const restaurantDetailsSnapshot = restaurantDetails;
+    const restaurantDetailsSnapshot = snap?.restaurantMeta || restaurantDetails;
     const restaurantIdSnapshot = restaurantId;
+    const isCompSnapshot = snap ? snap.isComp : methodSnapshot === "nc";
+    const gstConfigSnapshot = deriveGstConfigFromRestaurant(
+      restaurantDetailsSnapshot as any,
+    );
+    const modeSnapshot: GstRegistrationType = isCompSnapshot
+      ? "none"
+      : snap
+      ? snap.registrationType
+      : effectiveGstRegistrationType;
+    const rateSnapshot =
+      !isCompSnapshot && modeSnapshot === "regular"
+        ? snap
+          ? snap.gstRate
+          : effectiveGstRate
+        : undefined;
+    const billTaxSnapshot = isCompSnapshot
+      ? { taxable: 0, tax: 0, cgst: 0, sgst: 0, total: 0 }
+      : snap
+      ? {
+          taxable: round2(Math.max(0, snap.orderTotal - snap.tax)),
+          tax: snap.tax,
+          cgst: snap.cgst,
+          sgst: snap.sgst,
+          total: snap.orderTotal,
+        }
+      : hasSavedExistingGst
+      ? orderBillTax
+      : calculateBillTax({
+          amount: subtotalSnapshot,
+          rate: gstConfigSnapshot.defaultGstRate,
+          inclusive:
+            existingOrder && !isEditMode
+              ? true
+              : gstConfigSnapshot.pricesIncludeTax,
+          registrationType: gstConfigSnapshot.registrationType,
+        });
+    const buyerGstinSnapshot =
+      !isCompSnapshot && modeSnapshot === "regular"
+        ? snap?.buyerGstin ??
+          (isValidGstin(buyerGstinInput)
+            ? buyerGstinInput.trim().toUpperCase()
+            : undefined)
+        : undefined;
 
     // Instant UI feedback - show loading state
     setIsSendingBill(true);
@@ -615,6 +1109,14 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
           restaurantName: restaurantNameForMsg,
           restaurantAddress: (restaurantDetailsSnapshot as any)?.address,
           restaurantPhone: (restaurantDetailsSnapshot as any)?.phone,
+          gstin:
+            modeSnapshot !== "none" && gstConfigSnapshot.gstin
+              ? gstConfigSnapshot.gstin
+              : undefined,
+          documentTitle: getDocumentTitle(modeSnapshot),
+          gstRegistrationType: modeSnapshot,
+          gstRate: rateSnapshot,
+          buyerGstin: buyerGstinSnapshot,
           logoUrl:
             restaurantDetailsSnapshot?.logo_url ||
             (() => {
@@ -646,9 +1148,9 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
           })(),
           pointsEarned: pointsEarned > 0 ? pointsEarned : undefined,
           totalLoyaltyPoints: totalLoyaltyPoints,
-          cgst: 0,
-          sgst: 0,
-          total: subtotalSnapshot,
+          cgst: billTaxSnapshot.cgst,
+          sgst: billTaxSnapshot.sgst,
+          total: isCompSnapshot ? 0 : billTaxSnapshot.total,
           paymentMethod: methodSnapshot,
           orderType: "quickserve",
           customerName: customerNameSnapshot,
@@ -665,7 +1167,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
           ? (billUrl.split("/bill/").pop() ?? billUrl)
           : undefined;
 
-        const formattedAmount = `${currencySymbol === "₹" ? "Rs." : currencySymbol}${subtotal.toFixed(2)}`;
+        const formattedAmount = `${currencySymbol === "₹" ? "Rs." : currencySymbol}${(isCompSnapshot ? 0 : billTaxSnapshot.total).toFixed(2)}`;
         const now = new Date();
         const formattedDate = `${now.toLocaleDateString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric" })} ${now.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: false })}`;
 
@@ -740,6 +1242,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
     pendingOfflineIdsRef.current = null;
     pendingSplitLinkRef.current = null;
     pendingOnlineLinkRef.current = null;
+    submittedSnapshotRef.current = null;
     setStatus("idle");
     setSelectedMethod(null);
     setBillSent(false);
@@ -766,7 +1269,14 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
   ) => {
     if (!restaurantId) throw new Error("No restaurant ID");
     const isNC = method === "nc";
-    const orderTotal = isNC ? 0 : subtotal;
+    const orderTotal = isNC ? 0 : payableTotal;
+    const orderTaxAmount = isNC ? 0 : orderBillTax.tax;
+    const orderGstRate = isNC ? 0 : effectiveGstRate;
+    const orderGstRegType: GstRegistrationType = isNC
+      ? "none"
+      : effectiveGstRegistrationType;
+    const orderBuyerGstin =
+      !isNC && orderGstRegType === "regular" ? (validBuyerGstin ?? null) : null;
     const nowIso = new Date().toISOString();
     const attendantName = user
       ? `${user.first_name || ""} ${user.last_name || ""}`.trim() ||
@@ -869,6 +1379,11 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
           ...(splitPaymentsData && { split_payments: splitPaymentsData }),
           items: formattedItems,
           total: orderTotal,
+          tax_amount: orderTaxAmount,
+          gst_rate: orderGstRate,
+          prices_include_tax: effectivePricesIncludeTax,
+          gst_registration_type: orderGstRegType,
+          buyer_gstin: orderBuyerGstin,
           status: "preparing",
           ...(isNC && {
             order_type: "non-chargeable",
@@ -1063,6 +1578,13 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
         splitPayments: splitPaymentsData,
         updatedAt: nowIso,
         synced: false,
+        ...({
+          tax_amount: orderTaxAmount,
+          gst_rate: orderGstRate,
+          gst_registration_type: orderGstRegType,
+          prices_include_tax: effectivePricesIncludeTax,
+          buyer_gstin: orderBuyerGstin,
+        } as any),
       });
 
       resolvedOrderNumberForPrint = existingOrder.orderNumber ?? null;
@@ -1098,6 +1620,11 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
             customer_name: finalCustomerName,
             items: formattedItems,
             total: orderTotal,
+            tax_amount: orderTaxAmount,
+            gst_rate: orderGstRate,
+            prices_include_tax: effectivePricesIncludeTax,
+            gst_registration_type: orderGstRegType,
+            ...(orderBuyerGstin !== null && { buyer_gstin: orderBuyerGstin }),
             status: "preparing",
             payment_status: finalPaymentStatus,
             payment_method: finalMethod,
@@ -1219,6 +1746,13 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
           createdAt: nowIso,
           updatedAt: nowIso,
           synced: false,
+          ...({
+            tax_amount: orderTaxAmount,
+            gst_rate: orderGstRate,
+            gst_registration_type: orderGstRegType,
+            prices_include_tax: effectivePricesIncludeTax,
+            buyer_gstin: orderBuyerGstin,
+          } as any),
         },
         queuedWrites,
       );
@@ -1259,8 +1793,8 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
   };
 
   const handlePay = async (method: string, explicitNcReason?: string) => {
-    // ✅ Prevent double-click: if already processing, bail out
-    if (status === "processing") return;
+    // Prevent double-click or submit before tax config loads
+    if (status === "processing" || isRestaurantConfigBlocked) return;
 
     // For NC, show inline structured reason selector instead of raw window.prompt
     let ncReason: string | null = explicitNcReason?.trim() || null;
@@ -1270,6 +1804,15 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
         return;
       }
       setShowNcReasonUI(false);
+    }
+
+    if (method !== "nc" && buyerGstinInvalid) {
+      toast({
+        title: "Invalid Buyer GSTIN",
+        description: "Enter a valid 15-character GSTIN or leave it blank.",
+        variant: "destructive",
+      });
+      return;
     }
 
     // For Pay Later, require customer name
@@ -1294,6 +1837,27 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
       return;
     }
 
+    const isNcSubmit = method === "nc";
+    submittedSnapshotRef.current = {
+      orderTotal: isNcSubmit ? 0 : payableTotal,
+      additionalDue: isNcSubmit ? 0 : additionalDue,
+      subtotal,
+      itemsSubtotal,
+      items: items.map((i) => ({ ...i })),
+      discountTotal: discountValue + couponDiscountAmount + (loyaltyDiscountAmount || 0),
+      discountPercentage,
+      upiId,
+      restaurantMeta: restaurantDetails || null,
+      isComp: isNcSubmit,
+      tax: isNcSubmit ? 0 : orderBillTax.tax,
+      cgst: isNcSubmit ? 0 : orderBillTax.cgst,
+      sgst: isNcSubmit ? 0 : orderBillTax.sgst,
+      gstRate: isNcSubmit ? 0 : effectiveGstRate,
+      registrationType: isNcSubmit ? "none" : effectiveGstRegistrationType,
+      pricesIncludeTax: effectivePricesIncludeTax,
+      buyerGstin: !isNcSubmit ? validBuyerGstin : undefined,
+    };
+
     // ─── OFFLINE PATH ───────────────────────────────────────────────────────
     if (isOfflineNow) {
       try {
@@ -1317,7 +1881,16 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
       if (!restaurantId) throw new Error("No restaurant ID");
 
       const isNC = method === "nc";
-      const orderTotal = isNC ? 0 : subtotal;
+      const orderTotal = isNC ? 0 : payableTotal;
+      const orderTaxAmount = isNC ? 0 : orderBillTax.tax;
+      const orderGstRate = isNC ? 0 : effectiveGstRate;
+      const orderGstRegType: GstRegistrationType = isNC
+        ? "none"
+        : effectiveGstRegistrationType;
+      const orderBuyerGstin =
+        !isNC && orderGstRegType === "regular"
+          ? (validBuyerGstin ?? null)
+          : null;
       const grossSubtotal =
         itemsSubtotal > 0 ? itemsSubtotal : existingOrder?.total || 0;
       const manualAndPromoDiscount =
@@ -1406,9 +1979,9 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
           : items.map((_, idx) => existingCompletionStatus[idx] ?? false);
 
         // 1. Update order: items, total, payment status, completion status (M-14: preserve "paid" if additionalDue === 0)
-        const { error: updateError } = await supabase
-          .from("orders")
-          .update({
+        const { error: updateError } = await updateOrderWithGstFallback(
+          existingOrder.id,
+          {
             payment_status: isNC
               ? "nc"
               : alreadyPaid > 0 && additionalDue === 0
@@ -1430,10 +2003,15 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
             }),
             items: formattedItems,
             total: orderTotal,
+            tax_amount: orderTaxAmount,
+            gst_rate: orderGstRate,
+            prices_include_tax: effectivePricesIncludeTax,
+            gst_registration_type: orderGstRegType,
+            buyer_gstin: orderBuyerGstin,
             status: "preparing",
             item_completion_status: preciseCompletionStatus,
-          })
-          .eq("id", existingOrder.id);
+          },
+        );
 
         if (updateError) throw updateError;
 
@@ -1626,31 +2204,34 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
         const newOrderId = crypto.randomUUID();
         const newKitchenOrderId = crypto.randomUUID();
 
-        const { error: orderError } = await supabase
-          .from("orders")
-          .insert({
-            id: newOrderId,
-            restaurant_id: restaurantId,
-            customer_name: finalCustomerName,
-            items: formattedItems,
-            total: orderTotal,
-            status: "preparing",
-            payment_status: isNC ? "nc" : "pending",
-            payment_method: isNC ? "nc" : method,
-            source: "quickserve",
-            order_type: isNC ? "non-chargeable" : "takeaway",
-            attendant: attendantName,
-            order_number: nextOrderNumber,
-            item_completion_status: initialCompletionStatus,
-            ...(isNC && { original_subtotal: grossSubtotal }),
-            ...(totalDiscountAmount > 0 && { discount_amount: totalDiscountAmount }),
-            ...(effectiveDiscountPct > 0 && {
-              discount_percentage: effectiveDiscountPct,
-            }),
-            ...(discountNotes && { discount_notes: discountNotes }),
-            ...(ncReason && { nc_reason: ncReason }),
-            ...(customerPhone && { customer_phone: customerPhone }),
-          });
+        const { error: orderError } = await insertOrderWithGstFallback({
+          id: newOrderId,
+          restaurant_id: restaurantId,
+          customer_name: finalCustomerName,
+          items: formattedItems,
+          total: orderTotal,
+          tax_amount: orderTaxAmount,
+          gst_rate: orderGstRate,
+          prices_include_tax: effectivePricesIncludeTax,
+          gst_registration_type: orderGstRegType,
+          ...(orderBuyerGstin !== null && { buyer_gstin: orderBuyerGstin }),
+          status: "preparing",
+          payment_status: isNC ? "nc" : "pending",
+          payment_method: isNC ? "nc" : method,
+          source: "quickserve",
+          order_type: isNC ? "non-chargeable" : "takeaway",
+          attendant: attendantName,
+          order_number: nextOrderNumber,
+          item_completion_status: initialCompletionStatus,
+          ...(isNC && { original_subtotal: grossSubtotal }),
+          ...(totalDiscountAmount > 0 && { discount_amount: totalDiscountAmount }),
+          ...(effectiveDiscountPct > 0 && {
+            discount_percentage: effectiveDiscountPct,
+          }),
+          ...(discountNotes && { discount_notes: discountNotes }),
+          ...(ncReason && { nc_reason: ncReason }),
+          ...(customerPhone && { customer_phone: customerPhone }),
+        });
 
         if (orderError) throw orderError;
 
@@ -1677,7 +2258,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
               restaurant_id: restaurantId,
               order_id: newOrderId,
               kitchen_order_id: newKitchenOrderId,
-              amount: subtotal,
+              amount: payableTotal,
               payment_method: method,
               status: "pending",
               customer_name: finalCustomerName || null,
@@ -1707,7 +2288,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
         title: isNC ? "Order Created" : "Order Created — Awaiting Payment",
         description: isNC
           ? `Non-chargeable order created`
-          : `${currencySymbol}${subtotal.toFixed(2)} via ${method.toUpperCase()} — mark as paid when received`,
+          : `${currencySymbol}${payableTotal.toFixed(2)} via ${method.toUpperCase()} — mark as paid when received`,
       });
 
       // 🔥 Fire-and-forget: non-critical tasks run in background
@@ -1820,7 +2401,15 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
   };
 
   const handlePaySplit = async () => {
-    if (status === "processing") return;
+    if (status === "processing" || isRestaurantConfigBlocked) return;
+    if (buyerGstinInvalid) {
+      toast({
+        title: "Invalid Buyer GSTIN",
+        description: "Enter a valid 15-character GSTIN or leave it blank.",
+        variant: "destructive",
+      });
+      return;
+    }
     const cashAmt = parseFloat(splitCash) || 0;
     const upiAmt = parseFloat(splitUpi) || 0;
     const cardAmt = parseFloat(splitCard) || 0;
@@ -1833,6 +2422,26 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
       ...(upiAmt > 0 ? [{ method: "upi", amount: upiAmt }] : []),
       ...(cardAmt > 0 ? [{ method: "card", amount: cardAmt }] : []),
     ];
+
+    submittedSnapshotRef.current = {
+      orderTotal: payableTotal,
+      additionalDue,
+      subtotal,
+      itemsSubtotal,
+      items: items.map((i) => ({ ...i })),
+      discountTotal: discountValue + couponDiscountAmount + (loyaltyDiscountAmount || 0),
+      discountPercentage,
+      upiId,
+      restaurantMeta: restaurantDetails || null,
+      isComp: false,
+      tax: orderBillTax.tax,
+      cgst: orderBillTax.cgst,
+      sgst: orderBillTax.sgst,
+      gstRate: effectiveGstRate,
+      registrationType: effectiveGstRegistrationType,
+      pricesIncludeTax: effectivePricesIncludeTax,
+      buyerGstin: validBuyerGstin,
+    };
 
     // Use the main handlePay flow but override method to "split" after setting split data
     // We'll directly invoke offline queue or DB writes here
@@ -1897,18 +2506,26 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
             })()
           : items.map((_, idx) => existingCompletionStatus[idx] ?? false);
 
-        const { error: updateError } = await supabase
-          .from("orders")
-          .update({
+        const { error: updateError } = await updateOrderWithGstFallback(
+          existingOrder.id,
+          {
             payment_status: "pending",
             payment_method: "split",
             split_payments: splitPaymentsData,
             items: formattedItems,
-            total: subtotal,
+            total: payableTotal,
+            tax_amount: orderBillTax.tax,
+            gst_rate: effectiveGstRate,
+            prices_include_tax: effectivePricesIncludeTax,
+            gst_registration_type: effectiveGstRegistrationType,
+            buyer_gstin:
+              effectiveGstRegistrationType === "regular"
+                ? (validBuyerGstin ?? null)
+                : null,
             status: "preparing",
             item_completion_status: preciseCompletionStatus,
-          })
-          .eq("id", existingOrder.id);
+          },
+        );
 
         if (updateError) throw updateError;
 
@@ -2067,13 +2684,18 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
           };
         }
         const totalDiscountAmount = discountValue + couponDiscountAmount + (loyaltyDiscountAmount || 0);
-        const { data: createdOrder, error: orderError } = await supabase
-          .from("orders")
-          .insert({
+        const { data: createdOrder, error: orderError } =
+          await insertOrderSelectWithGstFallback({
             restaurant_id: restaurantId,
             customer_name: finalCustomerName,
             items: formattedItems,
-            total: subtotal,
+            total: payableTotal,
+            tax_amount: orderBillTax.tax,
+            gst_rate: effectiveGstRate,
+            prices_include_tax: effectivePricesIncludeTax,
+            gst_registration_type: effectiveGstRegistrationType,
+            ...(effectiveGstRegistrationType === "regular" &&
+              validBuyerGstin && { buyer_gstin: validBuyerGstin }),
             status: "preparing",
             payment_status: "pending",
             payment_method: "split",
@@ -2085,9 +2707,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
             item_completion_status: items.map(() => false),
             ...(totalDiscountAmount > 0 && { discount_amount: totalDiscountAmount }),
             ...(customerPhone && { customer_phone: customerPhone }),
-          })
-          .select()
-          .single();
+          });
         if (orderError) throw orderError;
         order = createdOrder;
         if (kitchenOrder?.id && order?.id) {
@@ -2103,7 +2723,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
           restaurant_id: restaurantId,
           order_id: order?.id || null,
           kitchen_order_id: kitchenOrder?.id || null,
-          amount: subtotal,
+          amount: payableTotal,
           payment_method: "split",
           split_payments: splitPaymentsData,
           status: "pending",
@@ -2194,8 +2814,8 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
                 : selectedMethod === "nc"
                   ? `${currencySymbol}0.00 (${NC_REASON_LABELS[selectedNcReason] || "Non-Chargeable"})`
                   : selectedMethod === "pay_later"
-                    ? `${currencySymbol}${subtotal.toFixed(2)} pending from ${customerName.trim()}`
-                    : `${currencySymbol}${additionalDue.toFixed(2)} via ${selectedMethod?.toUpperCase()}`}
+                    ? `${currencySymbol}${displayAdditionalDue.toFixed(2)} pending from ${customerName.trim()}`
+                    : `${currencySymbol}${displayAdditionalDue.toFixed(2)} via ${selectedMethod?.toUpperCase()}`}
             </p>
 
             {/* Order Token Number */}
@@ -2228,7 +2848,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
               (!isOfflineOrder || !paymentConfirmed) && (
               <div className="w-full bg-gradient-to-b from-purple-50 to-white dark:from-purple-500/10 dark:to-gray-900 border border-purple-200 dark:border-purple-500/20 rounded-xl p-4 mb-4">
                 <p className="text-xs font-semibold text-purple-700 dark:text-purple-300 text-center uppercase tracking-wider mb-3">
-                  {upiId ? "Customer can scan to pay" : "Payment QR Code"}
+                  {displayUpiId ? "Customer can scan to pay" : "Payment QR Code"}
                 </p>
                 {qrCodeUrl ? (
                   <div className="w-56 h-56 mx-auto bg-white rounded-lg p-2 shadow-sm mb-2">
@@ -2238,7 +2858,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
                       className="w-full h-full object-contain"
                     />
                   </div>
-                ) : !upiId ? (
+                ) : !displayUpiId ? (
                   <div className="w-56 h-56 mx-auto bg-white rounded-lg flex flex-col items-center justify-center p-4 text-center mb-2">
                     <QrCode className="h-12 w-12 text-gray-300 mb-2" />
                     <p className="text-xs text-gray-500">UPI ID not configured</p>
@@ -2250,7 +2870,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
                 )}
                 <p className="text-center text-sm font-bold text-gray-700 dark:text-white/80 mt-2">
                   {currencySymbol}
-                  {additionalDue.toFixed(2)}
+                  {displayAdditionalDue.toFixed(2)}
                 </p>
                 <div className="flex items-center justify-center gap-1.5 mt-2">
                   <span className="text-[10px] text-gray-400 dark:text-white/40">
@@ -2373,7 +2993,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
 
                     toast({
                       title: "Payment Confirmed ✓",
-                      description: `${currencySymbol}${additionalDue.toFixed(2)} marked as paid via ${selectedMethod?.toUpperCase()}`,
+                      description: `${currencySymbol}${displayAdditionalDue.toFixed(2)} marked as paid via ${selectedMethod?.toUpperCase()}`,
                     });
 
                     // Fire WhatsApp bill in background if customer phone exists (online only)
@@ -2398,7 +3018,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
               >
                 <span className="flex items-center justify-center gap-2">
                   <CheckCircle2 className="h-4 w-4" />
-                  Mark as Paid — {currencySymbol}{additionalDue.toFixed(2)}
+                  Mark as Paid — {currencySymbol}{displayAdditionalDue.toFixed(2)}
                 </span>
               </button>
             )}
@@ -2471,7 +3091,7 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
             <div className="text-center py-6 px-6 bg-gradient-to-r from-orange-500/10 to-pink-500/10 dark:from-orange-500/20 dark:to-pink-500/20 border-b border-gray-200 dark:border-white/10 space-y-1">
               {alreadyPaid > 0 && (
                 <div className="flex justify-center gap-4 text-xs font-semibold text-gray-500 dark:text-white/40 mb-1">
-                  <span>Total: {currencySymbol}{subtotal.toFixed(0)}</span>
+                  <span>Total: {currencySymbol}{payableTotal.toFixed(0)}</span>
                   <span>Paid: {currencySymbol}{alreadyPaid.toFixed(0)}</span>
                 </div>
               )}
@@ -2482,6 +3102,31 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
                 {currencySymbol}
                 {additionalDue.toFixed(2)}
               </p>
+              {effectiveGstRegistrationType === "regular" &&
+                orderBillTax.tax > 0 && (
+                  <p className="text-[11px] text-gray-500 dark:text-white/50">
+                    {hasSavedExistingGst || (existingOrder && !isEditMode) || effectivePricesIncludeTax
+                      ? `Includes GST (${effectiveGstRate}%): ${currencySymbol}${orderBillTax.tax.toFixed(2)}`
+                      : `+ GST (${effectiveGstRate}%): ${currencySymbol}${orderBillTax.tax.toFixed(2)}`}
+                  </p>
+                )}
+              {isRestaurantConfigLoading && (
+                <p className="text-[10px] text-gray-400 dark:text-white/40 animate-pulse">
+                  Loading tax settings…
+                </p>
+              )}
+              {isRestaurantConfigMissing && (
+                <p className="text-[10px] text-amber-600 dark:text-amber-400 flex items-center justify-center gap-1.5">
+                  <span>Tax settings unavailable.</span>
+                  <button
+                    type="button"
+                    onClick={() => refetchRestaurantDetails()}
+                    className="underline font-semibold"
+                  >
+                    Retry
+                  </button>
+                </p>
+              )}
               {alreadyPaidLoading && (
                 <p className="text-[10px] text-gray-400 dark:text-white/40 animate-pulse">
                   Calculating balance…
@@ -2492,6 +3137,35 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
               </p>
             </div>
 
+
+            {/* Optional Buyer GSTIN (when enabled in GST Setup) */}
+            {!showSplitUI &&
+              !showNcReasonUI &&
+              effectiveGstRegistrationType === "regular" &&
+              gstConfig.showBuyerGstinOnPos && (
+                <div className="px-5 pt-3 space-y-1">
+                  <input
+                    type="text"
+                    value={buyerGstinInput}
+                    onChange={(e) =>
+                      setBuyerGstinInput(e.target.value.toUpperCase())
+                    }
+                    maxLength={15}
+                    placeholder="Buyer GSTIN (optional)"
+                    className={cn(
+                      "w-full px-3 py-2 text-xs font-mono rounded-lg border bg-white dark:bg-white/5 text-gray-800 dark:text-white placeholder:text-gray-400 dark:placeholder:text-white/40 placeholder:font-sans focus:outline-none focus:ring-2",
+                      buyerGstinInvalid
+                        ? "border-rose-500 focus:ring-rose-400/50"
+                        : "border-gray-200 dark:border-white/10 focus:ring-orange-400/50",
+                    )}
+                  />
+                  {buyerGstinInvalid && (
+                    <p className="text-[10px] text-rose-600 dark:text-rose-400">
+                      Enter a valid 15-character GSTIN or leave blank.
+                    </p>
+                  )}
+                </div>
+              )}
 
             {/* Payment Methods */}
             {!showSplitUI && !showNcReasonUI && (
@@ -2508,7 +3182,11 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
                   <button
                     key={pm.id}
                     onClick={() => handlePay(pm.id)}
-                    disabled={status === "processing" || alreadyPaidLoading}
+                    disabled={
+                      status === "processing" ||
+                      alreadyPaidLoading ||
+                      isRestaurantConfigBlocked
+                    }
                     className={cn(
                       "w-full flex items-center gap-3 p-3 rounded-xl border transition-all duration-200 active:scale-[0.98]",
                       pm.id === "split"
@@ -2578,7 +3256,11 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
                 <button
                   type="button"
                   onClick={() => handlePay("nc", selectedNcReason)}
-                  disabled={!selectedNcReason || status === "processing"}
+                  disabled={
+                    !selectedNcReason ||
+                    status === "processing" ||
+                    isRestaurantConfigBlocked
+                  }
                   className="w-full py-3 rounded-xl font-bold text-sm text-white transition-all active:scale-[0.97] shadow-lg bg-gradient-to-r from-pink-500 to-rose-600 hover:from-pink-600 hover:to-rose-700 disabled:opacity-50"
                 >
                   {status === "processing" ? (
@@ -2681,7 +3363,12 @@ export const QSPaymentSheet: React.FC<QSPaymentSheetProps> = ({
 
                   <button
                     onClick={handlePaySplit}
-                    disabled={!isValid || status === "processing"}
+                    disabled={
+                      !isValid ||
+                      status === "processing" ||
+                      isRestaurantConfigBlocked ||
+                      buyerGstinInvalid
+                    }
                     className="w-full py-3 rounded-xl font-bold text-sm text-white transition-all active:scale-[0.97] shadow-lg bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 disabled:opacity-50"
                   >
                     {status === "processing"

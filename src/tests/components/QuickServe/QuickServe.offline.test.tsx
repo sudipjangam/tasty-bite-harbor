@@ -207,6 +207,9 @@ describe("QuickServe POS Offline + Sync + Bill Print", () => {
       />,
     );
 
+    await waitFor(() => {
+      expect(screen.getByText("Cash").closest("button")).not.toBeDisabled();
+    });
     fireEvent.click(screen.getByText("Cash"));
 
     await waitFor(() => {
@@ -264,6 +267,11 @@ describe("QuickServe POS Offline + Sync + Bill Print", () => {
       />,
     );
 
+    await waitFor(() => {
+      expect(
+        screen.getByText("Split Payment").closest("button"),
+      ).not.toBeDisabled();
+    });
     fireEvent.click(screen.getByText("Split Payment"));
     const inputs = screen.getAllByPlaceholderText("0");
     fireEvent.change(inputs[0], { target: { value: "100" } }); // Cash

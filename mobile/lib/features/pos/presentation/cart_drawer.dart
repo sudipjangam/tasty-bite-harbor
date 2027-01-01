@@ -7,6 +7,8 @@ import '../../../core/access/access_controller.dart';
 import '../../../core/hardware/thermal_printer_service.dart';
 import '../../../core/services/whatsapp_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../financial/data/financial_models.dart'
+    show GstRegistrationMode, getDocumentTitle, isMeaningfulGstin;
 import '../bloc/cart_bloc.dart';
 import '../data/qsr_order_checkout_service.dart';
 import '../models/pos_models.dart';
@@ -94,6 +96,19 @@ class _CartDrawerState extends State<CartDrawer> {
   String? _activeKitchenOrderId;
   bool _isSendingToKitchen = false;
   bool _modeOverriddenByUser = false;
+  CartBloc? _cartBloc;
+
+  void _syncGstConfigFromAccess() {
+    if (!mounted) return;
+    final bloc = _cartBloc;
+    if (bloc == null) return;
+    final access = AccessController();
+    bloc.syncGstConfig(
+      gstRate: access.effectiveGstPercent,
+      isTaxInclusive: access.pricesIncludeTax,
+      registrationType: access.gstRegistrationType,
+    );
+  }
 
   @override
   void initState() {
@@ -102,7 +117,11 @@ class _CartDrawerState extends State<CartDrawer> {
     _activeKitchenOrderId =
         widget.existingKitchenOrderId ?? CartDrawer.lastCreatedKitchenOrderId;
 
-    final state = context.read<CartBloc>().state;
+    _cartBloc = context.read<CartBloc>();
+    _syncGstConfigFromAccess();
+    AccessController().addListener(_syncGstConfigFromAccess);
+
+    final state = _cartBloc!.state;
     _phoneController.text = state.customerPhone;
     _nameController.text = state.customerName;
     _orderMode = _inferOrderMode(state.customerOrTable);
@@ -123,6 +142,7 @@ class _CartDrawerState extends State<CartDrawer> {
 
   @override
   void dispose() {
+    AccessController().removeListener(_syncGstConfigFromAccess);
     _phoneController.dispose();
     _nameController.dispose();
     _phoneFocus.dispose();
@@ -1194,7 +1214,7 @@ class _CartDrawerState extends State<CartDrawer> {
     if (state.discountAmount > 0) {
       parts.add('Disc -${_formatMoney(state.discountAmount)}');
     }
-    if (state.gstAmount > 0) {
+    if (state.gstRegistrationType == 'regular' && state.gstAmount > 0) {
       parts.add('GST ${_formatMoney(state.gstAmount)}');
     }
     if (state.tipAmount > 0) {
@@ -1438,6 +1458,14 @@ class _CartDrawerState extends State<CartDrawer> {
     final access = AccessController();
     final isNc = _orderMode == 'nc';
     final restaurantName = access.restaurantName ?? 'SwadeshiPOS';
+    final snapshotAddress = access.restaurantAddress;
+    final snapshotPhone = access.restaurantPhone;
+    final snapshotServerName = access.serverName;
+    final snapshotUpiVpa = access.restaurantUpiVpa;
+    final snapshotRestaurantGstin = access.restaurantGstin;
+    final snapshotGstRegistrationType = state.gstRegistrationType;
+    final snapshotGstRate = state.gstRate;
+    final snapshotIsTaxInclusive = state.isTaxInclusive;
     final tableLabel = state.customerOrTable.trim().isNotEmpty
         ? state.customerOrTable.trim()
         : _modeDisplayLabel(_orderMode);
@@ -1458,9 +1486,13 @@ class _CartDrawerState extends State<CartDrawer> {
     }).toList();
 
     final effectiveTotal = isNc ? 0.0 : state.grandTotal;
-    final gstLabel = state.isTaxInclusive
-        ? 'GST (${state.gstRate.toStringAsFixed(state.gstRate == state.gstRate.roundToDouble() ? 0 : 1)}% incl.)'
-        : 'GST (${state.gstRate.toStringAsFixed(state.gstRate == state.gstRate.roundToDouble() ? 0 : 1)}%)';
+    final isRegularGst = snapshotGstRegistrationType == 'regular';
+    final effectiveGstAmount = (!isNc && isRegularGst) ? state.gstAmount : 0.0;
+    final gstLabel = isRegularGst
+        ? (snapshotIsTaxInclusive
+            ? 'GST (${snapshotGstRate.toStringAsFixed(snapshotGstRate == snapshotGstRate.roundToDouble() ? 0 : 1)}% incl.)'
+            : 'GST (${snapshotGstRate.toStringAsFixed(snapshotGstRate == snapshotGstRate.roundToDouble() ? 0 : 1)}%)')
+        : 'GST';
 
     var proceedToPayment = false;
 
@@ -1477,7 +1509,7 @@ class _CartDrawerState extends State<CartDrawer> {
       manualDiscountPercent:
           state.manualDiscountPct > 0 ? state.manualDiscountPct : null,
       loyaltyDiscountAmount: isNc ? 0.0 : state.loyaltyDiscountAmount,
-      gstAmount: isNc ? 0.0 : state.gstAmount,
+      gstAmount: effectiveGstAmount,
       gstLabel: gstLabel,
       tipAmount: isNc ? 0.0 : state.tipAmount,
       roundOffAmount: isNc ? 0.0 : state.roundOff,
@@ -1487,7 +1519,19 @@ class _CartDrawerState extends State<CartDrawer> {
       onCustomerChanged: (mobile, name) {
         bloc.updateCustomer(phone: mobile.trim(), name: name.trim());
       },
-      onPrint: () => _printPreviewBill(state, tableLabel, effectiveTotal),
+      onPrint: () => _printPreviewBill(
+        state,
+        tableLabel,
+        effectiveTotal,
+        restaurantName: restaurantName,
+        restaurantAddress: snapshotAddress,
+        restaurantPhone: snapshotPhone,
+        restaurantGstin: snapshotRestaurantGstin,
+        serverName: snapshotServerName,
+        upiVpa: snapshotUpiVpa,
+        gstRegistrationType: snapshotGstRegistrationType,
+        gstRate: snapshotGstRate,
+      ),
       onSendWhatsApp: (mobile, name) => _sendPreviewWhatsApp(
         mobile: mobile,
         name: name,
@@ -1528,8 +1572,10 @@ class _CartDrawerState extends State<CartDrawer> {
       initialLoyaltyDiscount: latest.loyaltyDiscountRupees,
       initialTipAmount: latest.tipAmount,
       initialNetTotalOverride: latest.netTotalOverride,
-      gstPercent: latest.gstRate,
+      gstPercent:
+          latest.gstRegistrationType == 'regular' ? latest.gstRate : 0.0,
       isTaxInclusive: latest.isTaxInclusive,
+      gstRegistrationType: latest.gstRegistrationType,
       isAutoRoundOff: latest.isAutoRoundOff,
       initialAutoSendWhatsApp: latest.autoSendWhatsApp,
       onPaymentSuccess: (method, details) async {
@@ -1548,7 +1594,12 @@ class _CartDrawerState extends State<CartDrawer> {
               promoDiscountAmount: latest.promoDiscountAmount,
               manualDiscountAmount: latest.manualDiscountAmount,
               loyaltyDiscountAmount: latest.loyaltyDiscountAmount,
-              taxAmount: latest.gstAmount,
+              taxAmount: isNc ? 0.0 : latest.gstAmount,
+              gstRate: (!isNc && latest.gstRegistrationType == 'regular')
+                  ? latest.gstRate
+                  : 0.0,
+              gstRegistrationType: latest.gstRegistrationType,
+              pricesIncludeTax: latest.isTaxInclusive,
               tipAmount: latest.tipAmount,
               roundOffAmount: latest.roundOff,
               customAdjustmentAmount: latest.customAdjustmentAmount,
@@ -1592,24 +1643,42 @@ class _CartDrawerState extends State<CartDrawer> {
   Future<void> _printPreviewBill(
     CartState state,
     String tableLabel,
-    double effectiveTotal,
-  ) async {
+    double effectiveTotal, {
+    required String restaurantName,
+    String? restaurantAddress,
+    String? restaurantPhone,
+    String? restaurantGstin,
+    String? serverName,
+    String? upiVpa,
+    required String gstRegistrationType,
+    required double gstRate,
+  }) async {
     try {
-      final access = AccessController();
       final printer = ThermalPrinterService();
+      final gstMode = GstRegistrationMode.fromDb(
+        gstRegistrationType,
+        gstin: restaurantGstin,
+      );
+      final isRegularGst = gstMode == GstRegistrationMode.regular;
       final bytes = printer.buildReceiptBytes(
-        restaurantName: access.restaurantName ?? 'SwadeshiPOS',
-        restaurantAddress: access.restaurantAddress,
-        restaurantPhone: access.restaurantPhone,
-        restaurantGstin: access.restaurantGstin,
+        restaurantName: restaurantName,
+        restaurantAddress: restaurantAddress,
+        restaurantPhone: restaurantPhone,
+        restaurantGstin: gstMode != GstRegistrationMode.none &&
+                isMeaningfulGstin(restaurantGstin)
+            ? restaurantGstin
+            : null,
+        documentTitle: getDocumentTitle(gstMode),
+        gstRegistrationType: gstMode.dbValue,
+        gstRate: isRegularGst && gstRate > 0 ? gstRate : null,
         orderNumber: 'PREVIEW',
         tableName: tableLabel,
         customerName:
             state.customerName.isNotEmpty ? state.customerName : null,
         customerMobile:
             state.customerPhone.isNotEmpty ? state.customerPhone : null,
-        serverName: access.serverName,
-        upiId: access.restaurantUpiVpa,
+        serverName: serverName,
+        upiId: upiVpa,
         items: state.items
             .map(
               (i) => {
@@ -1627,9 +1696,9 @@ class _CartDrawerState extends State<CartDrawer> {
         promoDiscount: state.promoDiscountAmount,
         manualDiscount: state.manualDiscountAmount,
         loyaltyDiscount: state.loyaltyDiscountAmount,
-        tax: state.gstAmount,
-        cgst: state.cgst,
-        sgst: state.sgst,
+        tax: isRegularGst ? state.gstAmount : 0.0,
+        cgst: isRegularGst ? state.cgst : 0.0,
+        sgst: isRegularGst ? state.sgst : 0.0,
         tipAmount: state.tipAmount,
         roundOff: state.roundOff,
         customAdjustment: state.customAdjustmentAmount,

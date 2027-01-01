@@ -446,6 +446,76 @@ class OfflineSyncManager {
     }
   }
 
+  static const List<String> _extendedOrderGstColumns = [
+    'gst_rate',
+    'prices_include_tax',
+    'gst_registration_type',
+    'buyer_gstin',
+  ];
+
+  static bool _isMissingOrderGstColError(Object error) {
+    final msg = error.toString().toLowerCase();
+    return msg.contains('42703') ||
+        msg.contains('pgrst204') ||
+        (msg.contains('schema cache') &&
+            (msg.contains('gst_rate') ||
+                msg.contains('prices_include_tax') ||
+                msg.contains('gst_registration_type') ||
+                msg.contains('buyer_gstin') ||
+                msg.contains('tax_amount'))) ||
+        (msg.contains('column') &&
+            msg.contains('does not exist') &&
+            (msg.contains('gst_rate') ||
+                msg.contains('prices_include_tax') ||
+                msg.contains('gst_registration_type') ||
+                msg.contains('buyer_gstin') ||
+                msg.contains('tax_amount')));
+  }
+
+  Future<void> _replayOrderWithGstFallback(
+    String operation,
+    Map<String, dynamic> clean,
+  ) async {
+    final client = SupabaseConfig.client;
+    Future<void> exec(Map<String, dynamic> candidate) async {
+      if (operation == 'update' && candidate['id'] != null) {
+        final id = candidate['id'].toString();
+        final updateFields = Map<String, dynamic>.from(candidate)..remove('id');
+        await client.from('orders').update(updateFields).eq('id', id);
+      } else {
+        await client.from('orders').upsert(candidate, onConflict: 'id');
+      }
+    }
+
+    try {
+      await exec(clean);
+    } catch (e) {
+      if (!_isMissingOrderGstColError(e)) rethrow;
+      final tier1 = Map<String, dynamic>.from(clean);
+      bool droppedExtended = false;
+      for (final col in _extendedOrderGstColumns) {
+        if (tier1.containsKey(col)) {
+          tier1.remove(col);
+          droppedExtended = true;
+        }
+      }
+      if (droppedExtended) {
+        try {
+          await exec(tier1);
+          return;
+        } catch (e2) {
+          if (!_isMissingOrderGstColError(e2)) rethrow;
+        }
+      }
+      if (tier1.containsKey('tax_amount')) {
+        tier1.remove('tax_amount');
+        await exec(tier1);
+        return;
+      }
+      rethrow;
+    }
+  }
+
   Future<void> _replayItem(Map<String, dynamic> item) async {
     final type = item['type']?.toString() ?? '';
     final operation = item['operation']?.toString() ?? 'upsert';
@@ -455,13 +525,7 @@ class OfflineSyncManager {
 
     switch (type) {
       case 'order':
-        if (operation == 'update' && clean['id'] != null) {
-          final id = clean['id'].toString();
-          final updateFields = Map<String, dynamic>.from(clean)..remove('id');
-          await client.from('orders').update(updateFields).eq('id', id);
-        } else {
-          await client.from('orders').upsert(clean, onConflict: 'id');
-        }
+        await _replayOrderWithGstFallback(operation, clean);
         break;
 
       case 'kitchen_order':

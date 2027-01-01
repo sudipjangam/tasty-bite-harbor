@@ -1,10 +1,12 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
+import '../../../core/access/access_controller.dart';
 import '../../../core/network/supabase_config.dart';
 import '../../../core/offline/connectivity_service.dart';
 import '../../../core/offline/offline_sync_manager.dart';
 import '../../../core/services/table_shift_service.dart';
+import '../../financial/data/financial_models.dart' show calculateBillTax;
 import '../models/table_model.dart';
 
 class TableStandUrls {
@@ -235,6 +237,36 @@ class TableManagementService {
 
     if (ConnectivityService().isOnline.value) {
       try {
+        Future<List<dynamic>> fetchActiveOrdersWithTaxFallback() async {
+          const baseSelect =
+              'id, order_number, customer_name, customer_phone, total, status, payment_status, payment_method, items, kitchen_items, delivery_notes, created_at, updated_at, table_id, entity_name, split_payments';
+          try {
+            return await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('orders')
+                  .select('$baseSelect, tax_amount')
+                  .eq('restaurant_id', restaurantId)
+                  .inFilter('status', _activeOrderStatuses)
+                  .order('created_at', ascending: false),
+            );
+          } catch (e) {
+            final msg = e.toString().toLowerCase();
+            final isMissingCol = msg.contains('42703') ||
+                msg.contains('pgrst204') ||
+                msg.contains('does not exist') ||
+                (msg.contains('could not find') && msg.contains('column'));
+            if (!isMissingCol) rethrow;
+            return await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('orders')
+                  .select(baseSelect)
+                  .eq('restaurant_id', restaurantId)
+                  .inFilter('status', _activeOrderStatuses)
+                  .order('created_at', ascending: false),
+            );
+          }
+        }
+
         final results = await Future.wait([
           SupabaseConfig.runRead(
             () => SupabaseConfig.client
@@ -243,16 +275,7 @@ class TableManagementService {
                 .eq('restaurant_id', restaurantId)
                 .order('name'),
           ),
-          SupabaseConfig.runRead(
-            () => SupabaseConfig.client
-                .from('orders')
-                .select(
-                  'id, order_number, customer_name, customer_phone, total, status, payment_status, payment_method, items, kitchen_items, delivery_notes, created_at, updated_at, table_id, entity_name, split_payments',
-                )
-                .eq('restaurant_id', restaurantId)
-                .inFilter('status', _activeOrderStatuses)
-                .order('created_at', ascending: false),
-          ),
+          fetchActiveOrdersWithTaxFallback(),
           SupabaseConfig.runRead(
             () => SupabaseConfig.client
                 .from('kitchen_orders')
@@ -332,6 +355,23 @@ class TableManagementService {
         final oStatus = (match['status'] ?? '').toString().toLowerCase();
         final isBillPrinted = oStatus == 'held' || oStatus == 'ready';
 
+        final access = AccessController();
+        final rawTax = match['tax_amount'];
+        final savedTax = rawTax is num
+            ? rawTax.toDouble()
+            : double.tryParse(rawTax?.toString() ?? '');
+        final billTax = access.gstRegistrationType != 'regular'
+            ? 0.0
+            : (savedTax != null && savedTax >= 0
+                ? savedTax
+                : calculateBillTax(
+                    amount: subtotal,
+                    rate: access.effectiveGstPercent,
+                    // match['total'] stores final bill total; extract tax inclusively.
+                    inclusive: true,
+                    registrationType: access.gstRegistrationType,
+                  ).tax);
+
         activeOrder = TableActiveOrder(
           orderId: match['id']?.toString() ?? '',
           kitchenOrderId: ko?['id']?.toString(),
@@ -345,7 +385,7 @@ class TableManagementService {
           seatedAt: createdAt,
           items: items,
           subtotal: subtotal,
-          taxAmount: (subtotal * 0.05).roundToDouble(),
+          taxAmount: billTax,
           discountAmount: 0,
           total: subtotal,
           status: oStatus,

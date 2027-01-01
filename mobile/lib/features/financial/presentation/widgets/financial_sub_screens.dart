@@ -3,7 +3,10 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons/lucide_icons.dart';
+import '../../../../core/access/access_controller.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../settings/presentation/settings_screen.dart';
+import '../../../settings/presentation/widgets/settings_shared.dart';
 import '../../data/financial_models.dart';
 import 'cash_drawer_reconciliation_card.dart';
 
@@ -71,14 +74,17 @@ class _KpiCell extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 6),
-          Text(
-            value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: GoogleFonts.poppins(
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
-              color: accent,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              maxLines: 1,
+              style: GoogleFonts.poppins(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                color: accent,
+              ),
             ),
           ),
           if (sub != null) ...[
@@ -978,18 +984,22 @@ class BudgetsSubView extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
-// 5. GST & Tax View (wrapped 3×2 grid — zero horizontal clipping)
+// 5. GST & Tax View (mode-aware: Non-GST / Composition 5% / Regular GST)
 // ---------------------------------------------------------------------------
 class GstSubView extends StatefulWidget {
   final GstOverview gst;
   final List<GstFilingDueDate> filingDates;
   final String periodLabel;
+  final GstSettings? gstSettings;
+  final VoidCallback? onOpenGstSetup;
 
   const GstSubView({
     super.key,
     required this.gst,
     required this.filingDates,
     required this.periodLabel,
+    this.gstSettings,
+    this.onOpenGstSetup,
   });
 
   @override
@@ -998,6 +1008,51 @@ class GstSubView extends StatefulWidget {
 
 class _GstSubViewState extends State<GstSubView> {
   int _tab = 0;
+  bool _showEmptySlabs = false;
+  double? _thresholdOverride;
+
+  final Map<String, bool> _regChecklist = {
+    'sales': true,
+    'purchases': false,
+    'review': false,
+    'export': false,
+  };
+
+  final Map<String, bool> _compChecklist = {
+    'sales': true,
+    'copy': false,
+    'pay': false,
+  };
+
+  void _resetChecklists() {
+    _regChecklist
+      ..['sales'] = true
+      ..['purchases'] = false
+      ..['review'] = false
+      ..['export'] = false;
+    _compChecklist
+      ..['sales'] = true
+      ..['copy'] = false
+      ..['pay'] = false;
+  }
+
+  @override
+  void didUpdateWidget(covariant GstSubView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldScope = (
+      oldWidget.periodLabel,
+      oldWidget.gst.mode,
+      oldWidget.gst.cmp08?.quarterLabel,
+    );
+    final newScope = (
+      widget.periodLabel,
+      widget.gst.mode,
+      widget.gst.cmp08?.quarterLabel,
+    );
+    if (oldScope != newScope) {
+      _resetChecklists();
+    }
+  }
 
   static const _tabs = [
     (0, 'Summary', LucideIcons.layoutGrid),
@@ -1008,19 +1063,769 @@ class _GstSubViewState extends State<GstSubView> {
     (5, 'Dates', LucideIcons.calendar),
   ];
 
-  @override
-  Widget build(BuildContext context) {
+  void _copy(BuildContext context, String text, String label) {
+    Clipboard.setData(ClipboardData(text: text));
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text('Copied $label'),
+        ),
+      );
+  }
+
+  Future<void> _openSetup(BuildContext context) async {
+    if (widget.onOpenGstSetup != null) {
+      widget.onOpenGstSetup!();
+      return;
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const SettingsScreen(initialTab: SettingsTab.restaurant),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  Widget _kpiPair(Widget left, Widget right) {
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: left),
+          const SizedBox(width: 10),
+          Expanded(child: right),
+        ],
+      ),
+    );
+  }
+
+  Widget _deadlineBadge(String label, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        softWrap: false,
+        overflow: TextOverflow.visible,
+        style: GoogleFonts.inter(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+          color: color,
+        ),
+      ),
+    );
+  }
+
+  String _fmtRate(double rate) =>
+      rate == rate.roundToDouble() ? rate.toInt().toString() : rate.toStringAsFixed(1);
+
+  Widget _buildModeStaleNotice(
+    BuildContext context,
+    GstSettings settings,
+  ) {
+    final modeChanged = widget.gst.mode != settings.mode;
+    final stateChanged = widget.gst.placeOfSupply != settings.stateCode;
+    final rateChanged = widget.gst.defaultGstRate != null &&
+        widget.gst.defaultGstRate != settings.defaultGstRate;
+    final inclusiveChanged = widget.gst.pricesIncludeTax != null &&
+        widget.gst.pricesIncludeTax != settings.pricesIncludeTax;
+    if (!modeChanged && !stateChanged && !rateChanged && !inclusiveChanged) {
+      return const SizedBox.shrink();
+    }
+    final summary = modeChanged
+        ? 'GST mode updated to ${settings.mode.label}'
+        : 'GST settings updated (${settings.mode.label}, ${_fmtRate(settings.defaultGstRate)}% ${settings.pricesIncludeTax ? 'Incl.' : 'Excl.'}, ${settings.stateCode})';
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: SwadeshiFinColors.amber.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: SwadeshiFinColors.amber.withValues(alpha: 0.4),
+        ),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            LucideIcons.refreshCw,
+            size: 14,
+            color: SwadeshiFinColors.amber,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '$summary. Tap Refresh above to recompute totals.',
+              style: GoogleFonts.inter(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: context.textColor,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNonGstView(BuildContext context, GstSettings settings) {
+    final fyTurnover = widget.gst.fyTurnover;
+    final fullFy = isFullFyWindow(widget.gst, widget.periodLabel);
+    final defaultLimit = gstThresholdForState(settings.stateCode);
+    final limit = _thresholdOverride ?? defaultLimit;
+    final pct = limit > 0 ? ((fyTurnover / limit) * 100.0).clamp(0.0, 100.0) : 0.0;
+    final remaining = (limit - fyTurnover).clamp(0.0, double.infinity);
+    final nearLimit = pct >= 85;
+    final isDark = context.isDark;
+
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
+        _buildModeStaleNotice(context, settings),
+        // Hero Navy banner with Orange top stripe
+        Container(
+          decoration: BoxDecoration(
+            gradient: SwadeshiFinColors.heroGradient,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(height: 3.5, color: SwadeshiFinColors.emerald),
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: SwadeshiFinColors.emerald.withValues(alpha: 0.24),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: const Color(0xFF6EE7B7).withValues(alpha: 0.45),
+                            ),
+                          ),
+                          child: Text(
+                            '✓ Non-GST Cafe Mode',
+                            maxLines: 1,
+                            softWrap: false,
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: const Color(0xFFA7F3D0),
+                            ),
+                          ),
+                        ),
+                        Text(
+                          'No GST returns required',
+                          style: GoogleFonts.inter(
+                            fontSize: 11,
+                            color: Colors.white70,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      'You do not need to file GST yet',
+                      style: GoogleFonts.poppins(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'All bills print cleanly as Bill of Supply with ₹0 tax. We track your yearly turnover so you know early before hitting the registration limit.',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        height: 1.4,
+                        color: Colors.white.withValues(alpha: 0.85),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    ElevatedButton.icon(
+                      onPressed: () => _openSetup(context),
+                      icon: const Icon(LucideIcons.settings, size: 15),
+                      label: const Text('Got a GSTIN? Turn on GST →'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: SwadeshiFinColors.orangeDeep,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        // FY Turnover Threshold Tracker
+        _TopBorderCard(
+          accent: nearLimit ? SwadeshiFinColors.orangeDeep : SwadeshiFinColors.navy,
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Annual Registration Threshold Tracker',
+                style: GoogleFonts.poppins(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: context.textColor,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                fullFy
+                    ? 'State: ${settings.stateCode} · FY sales from completed orders & invoices'
+                    : 'State: ${settings.stateCode} · Window-scoped (${widget.periodLabel}), not full FY turnover',
+                style: GoogleFonts.inter(
+                  fontSize: 11,
+                  color: fullFy
+                      ? context.mutedTextColor
+                      : SwadeshiFinColors.amber,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  for (final opt in const [
+                    (limit: 2000000.0, label: '₹20L (Standard)'),
+                    (limit: 1000000.0, label: '₹10L (Special States)'),
+                  ]) ...[
+                    Expanded(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(9),
+                        onTap: () => setState(() => _thresholdOverride = opt.limit),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 7,
+                          ),
+                          decoration: BoxDecoration(
+                            color: limit == opt.limit
+                                ? SwadeshiFinColors.navy
+                                : context.surfaceMutedColor,
+                            borderRadius: BorderRadius.circular(9),
+                            border: Border.all(
+                              color: limit == opt.limit
+                                  ? SwadeshiFinColors.navy
+                                  : context.borderColor,
+                            ),
+                          ),
+                          child: Text(
+                            opt.label,
+                            textAlign: TextAlign.center,
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: limit == opt.limit
+                                  ? Colors.white
+                                  : context.textColor,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (opt.limit == 2000000.0) const SizedBox(width: 8),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${fmtInr(fyTurnover)} of ${fmtShortInr(limit)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.poppins(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: context.textColor,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _deadlineBadge(
+                    '${pct.toStringAsFixed(1)}% used',
+                    nearLimit
+                        ? SwadeshiFinColors.orangeDeep
+                        : SwadeshiFinColors.emerald,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: LinearProgressIndicator(
+                  value: (pct / 100.0).clamp(0.0, 1.0),
+                  minHeight: 10,
+                  backgroundColor: context.surfaceMutedColor,
+                  color: nearLimit
+                      ? SwadeshiFinColors.orangeDeep
+                      : SwadeshiFinColors.emerald,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                remaining > 0
+                    ? '${fmtInr(remaining)} left before hitting the annual registration limit. Note: Zomato/Swiggy orders may have separate TCS rules.'
+                    : 'Limit crossed! Register for GST within 30 days to avoid penalties.',
+                style: GoogleFonts.inter(
+                  fontSize: 11.5,
+                  height: 1.35,
+                  color: nearLimit
+                      ? SwadeshiFinColors.orangeDeep
+                      : context.mutedTextColor,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        _kpiPair(
+          _KpiCell(
+            label: fullFy ? 'FY Sales (Non-GST)' : 'Window Sales (Non-GST)',
+            value: fmtInr(fyTurnover),
+            sub: fullFy ? widget.periodLabel : '${widget.periodLabel} only',
+            accent: SwadeshiFinColors.navy,
+          ),
+          _KpiCell(
+            label: 'Tax Charged',
+            value: widget.gst.totalTax > 0
+                ? fmtInr(widget.gst.totalTax)
+                : '₹0 tax charged',
+            sub: widget.gst.totalTax > 0
+                ? 'Prior GST recorded · ₹0 now'
+                : 'Bill of Supply active',
+            accent: SwadeshiFinColors.orangeDeep,
+          ),
+        ),
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: isDark
+                ? SwadeshiFinColors.emerald.withValues(alpha: 0.12)
+                : const Color(0xFFECFDF5),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: SwadeshiFinColors.emerald.withValues(alpha: 0.3),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                "What's Active on Your Bills Right Now",
+                style: GoogleFonts.poppins(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: context.textColor,
+                ),
+              ),
+              const SizedBox(height: 8),
+              for (final line in const [
+                'POS, QuickServe & Mobile bills charge ₹0 GST (no invented 5%)',
+                'Receipts print as "Bill of Supply"',
+                'GSTR-1, GSTR-3B & HSN filing clutter stays hidden',
+              ])
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 5),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(
+                        LucideIcons.checkCircle2,
+                        size: 14,
+                        color: SwadeshiFinColors.emerald,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          line,
+                          style: GoogleFonts.inter(
+                            fontSize: 12,
+                            color: context.textColor,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCompositionView(BuildContext context, GstSettings settings) {
+    final cmp = widget.gst.cmp08 ??
+        computeCmp08Summary(
+          quarterTurnover: widget.gst.totalTaxable,
+          fyTurnover: widget.gst.fyTurnover,
+          stateCode: settings.stateCode,
+        );
+    final fullFy = isFullFyWindow(widget.gst, widget.periodLabel);
+    final fullQuarter = isFullQuarterWindow(widget.gst, widget.periodLabel);
+    final rateLabel = '${_fmtRate(cmp.taxRate)}%';
+    final halfRateLabel = '${_fmtRate(cmp.taxRate / 2.0)}%';
+    final capLabel = cmp.annualCap == 7500000.0
+        ? '₹75L'
+        : (cmp.annualCap == 15000000.0 ? '₹1.5 Cr' : fmtShortInr(cmp.annualCap));
+    final capPct =
+        cmp.annualCap > 0 ? (cmp.fyTurnover / cmp.annualCap) * 100.0 : 0.0;
+    final capExceeded = capPct > 100.0;
+    final doneCount = _compChecklist.values.where((v) => v).length;
+    final summaryText =
+        'CMP-08 ${cmp.quarterLabel} | GSTIN: ${settings.gstin.isEmpty ? 'Not Set' : settings.gstin} | '
+        'Turnover: ${fmtInr(cmp.quarterTurnover)} | CGST ($halfRateLabel): ${fmtInr(cmp.cgst, exact: true)} | '
+        'SGST ($halfRateLabel): ${fmtInr(cmp.sgst, exact: true)} | Total $rateLabel Due: ${fmtInr(cmp.totalTax, exact: true)}';
+
+    final steps = [
+      (
+        key: 'sales',
+        title: '1. Verify quarterly sales total',
+        desc: fullQuarter
+            ? 'Includes ${widget.gst.posOrderCount} POS bills + ${widget.gst.invoiceCount} invoices (${fmtInr(cmp.quarterTurnover)}).'
+            : 'Window-scoped (${widget.periodLabel}): ${widget.gst.posOrderCount} POS bills + ${widget.gst.invoiceCount} invoices (${fmtInr(cmp.quarterTurnover)}). Not full quarter.',
+      ),
+      (
+        key: 'copy',
+        title: '2. Copy numbers into CMP-08 Table 3(1)',
+        desc:
+            'Outward: ${fmtInr(cmp.quarterTurnover)} · CGST ($halfRateLabel): ${fmtInr(cmp.cgst, exact: true)} · SGST ($halfRateLabel): ${fmtInr(cmp.sgst, exact: true)}.',
+      ),
+      (
+        key: 'pay',
+        title: '3. Pay $rateLabel & file annual GSTR-4',
+        desc:
+            'CMP-08 due ${DateFormat('dd MMM yyyy').format(cmp.dueDate)}. Annual GSTR-4 due June 30 following the financial year (FY 2024–25 onward).',
+      ),
+    ];
+
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        _buildModeStaleNotice(context, settings),
+        if (!fullFy || !fullQuarter)
+          Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: SwadeshiFinColors.amber.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(
+                color: SwadeshiFinColors.amber.withValues(alpha: 0.35),
+              ),
+            ),
+            child: Text(
+              (!fullFy && !fullQuarter)
+                  ? 'Partial window: showing ${widget.periodLabel} orders/invoices only, not complete FY or full quarter turnover.'
+                  : (!fullQuarter
+                      ? 'Partial quarter: FY cap uses full-year turnover, but CMP-08 shows ${widget.periodLabel} orders/invoices only.'
+                      : 'Partial FY: CMP-08 covers full quarter, but FY cap shows ${widget.periodLabel} turnover only.'),
+              style: GoogleFonts.inter(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: context.textColor,
+              ),
+            ),
+          ),
+        Container(
+          decoration: BoxDecoration(
+            gradient: SwadeshiFinColors.heroGradient,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(height: 3.5, color: SwadeshiFinColors.amber),
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: SwadeshiFinColors.amber.withValues(alpha: 0.25),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: const Color(0xFFFDE68A).withValues(alpha: 0.45),
+                            ),
+                          ),
+                          child: Text(
+                            'Composition Scheme · $rateLabel Flat',
+                            maxLines: 1,
+                            softWrap: false,
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: const Color(0xFFFDE68A),
+                            ),
+                          ),
+                        ),
+                        Text(
+                          'Quarterly CMP-08',
+                          style: GoogleFonts.inter(
+                            fontSize: 11,
+                            color: Colors.white70,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 9),
+                    Text(
+                      'Simple $rateLabel Turnover Tax',
+                      style: GoogleFonts.poppins(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Bills do not charge GST to customers and print "$compositionDeclaration". Pay $rateLabel flat ($halfRateLabel CGST + $halfRateLabel SGST). No ITC.',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        height: 1.4,
+                        color: Colors.white.withValues(alpha: 0.86),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        ElevatedButton.icon(
+                          onPressed: () =>
+                              _copy(context, summaryText, 'CMP-08 summary'),
+                          icon: const Icon(LucideIcons.copy, size: 14),
+                          label: const Text('Copy CMP-08'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: SwadeshiFinColors.orangeDeep,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => _openSetup(context),
+                          icon: const Icon(LucideIcons.settings, size: 14),
+                          label: const Text('GST Setup'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            side: const BorderSide(color: Colors.white38),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        _kpiPair(
+          _KpiCell(
+            label: fullQuarter ? 'Q Turnover' : 'Window Turnover',
+            value: fmtInr(cmp.quarterTurnover),
+            sub: fullQuarter ? cmp.quarterLabel : widget.periodLabel,
+            accent: SwadeshiFinColors.navy,
+          ),
+          _KpiCell(
+            label: 'CMP-08 Due ($rateLabel)',
+            value: fmtInr(cmp.totalTax, exact: true),
+            sub: 'C ${fmtShortInr(cmp.cgst)} · S ${fmtShortInr(cmp.sgst)}',
+            accent: SwadeshiFinColors.orangeDeep,
+          ),
+        ),
+        const SizedBox(height: 10),
+        _kpiPair(
+          _KpiCell(
+            label: 'Next Due Date',
+            value: DateFormat('dd MMM yyyy').format(cmp.dueDate),
+            sub: cmp.daysRemaining >= 0
+                ? '${cmp.daysRemaining} days left'
+                : 'Overdue',
+            accent: cmp.daysRemaining >= 0
+                ? SwadeshiFinColors.emerald
+                : SwadeshiFinColors.rose,
+          ),
+          _KpiCell(
+            label: fullFy ? 'FY vs $capLabel Cap' : 'Window vs $capLabel Cap',
+            value: '${capPct.toStringAsFixed(1)}%',
+            sub: fullFy
+                ? '${fmtShortInr(cmp.fyTurnover)} used'
+                : '${fmtShortInr(cmp.fyTurnover)} in window',
+            accent: capExceeded
+                ? SwadeshiFinColors.rose
+                : const Color(0xFFB45309),
+          ),
+        ),
+        const SizedBox(height: 14),
+        _TopBorderCard(
+          accent: SwadeshiFinColors.amber,
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'CMP-08 Filing Checklist',
+                          style: GoogleFonts.poppins(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: context.textColor,
+                          ),
+                        ),
+                        Text(
+                          '3 steps on gst.gov.in — under 5 minutes',
+                          style: GoogleFonts.inter(
+                            fontSize: 11,
+                            color: context.mutedTextColor,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _deadlineBadge('$doneCount/3 done', const Color(0xFFB45309)),
+                ],
+              ),
+              const SizedBox(height: 10),
+              for (final step in steps)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: _ChecklistRow(
+                    checked: _compChecklist[step.key] ?? false,
+                    title: step.title,
+                    subtitle: step.desc,
+                    onTap: () => setState(
+                      () => _compChecklist[step.key] =
+                          !(_compChecklist[step.key] ?? false),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRegularView(BuildContext context, GstSettings settings) {
+    final g = widget.gst;
+    final doneSteps = _regChecklist.values.where((v) => v).length;
+    final activeSlabs = g.slabs.where((s) => s.transactions > 0).toList();
+    final emptyCount = g.slabs.length - activeSlabs.length;
+    final visibleSlabs =
+        _showEmptySlabs || activeSlabs.isEmpty ? g.slabs : activeSlabs;
+
+    final gstr3bAllText =
+        '3.1(a) Taxable=${g.taxable31a.toStringAsFixed(2)}, '
+        'CGST=${g.cgst.toStringAsFixed(2)}, SGST=${g.sgst.toStringAsFixed(2)}, '
+        'IGST=${g.igst.toStringAsFixed(2)} | '
+        '3.1(c) Nil/Exempt=${g.exemptTaxable.toStringAsFixed(2)} | '
+        '4(A)(5) ITC=${g.eligibleItc.toStringAsFixed(2)} | '
+        '6.1 Net Payable=${g.netPayable.toStringAsFixed(2)}';
+
+    final helperSteps = [
+      (
+        key: 'sales',
+        title: '1. Verify Sales & B2B Invoices',
+        desc:
+            '${g.posOrderCount} POS bills + ${g.invoiceCount} invoices synced (${fmtInr(g.totalTaxable)} taxable).',
+      ),
+      (
+        key: 'purchases',
+        title: '2. Log Purchase Bills (Optional @5%)',
+        desc: g.itcAllowed
+            ? 'Eligible ITC ${fmtInr(g.eligibleItc)} reduces output tax.'
+            : '5% food rate cannot claim ITC — logged for P&L profit only.',
+      ),
+      (
+        key: 'review',
+        title: '3. Review GSTR-3B Portal Boxes',
+        desc:
+            '3.1(a): ${fmtInr(g.taxable31a)} · 3.1(c): ${fmtInr(g.exemptTaxable)} · 6.1 Net Cash: ${fmtInr(g.netPayable)}.',
+      ),
+      (
+        key: 'export',
+        title: '4. Copy Summary & Share with CA',
+        desc: 'Use Copy buttons in GSTR-1 / GSTR-3B to paste directly on gst.gov.in.',
+      ),
+    ];
+
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        _buildModeStaleNotice(context, settings),
         _SubHeader(
           icon: LucideIcons.landmark,
           accent: SwadeshiFinColors.emerald,
           title: 'GST & Tax Compliance',
-          subtitle: widget.periodLabel,
+          subtitle:
+              '${settings.gstin.isNotEmpty ? '${settings.gstin} · ' : ''}${g.placeOfSupply} · ${settings.defaultGstRate.toInt()}% (${settings.pricesIncludeTax ? 'Incl.' : 'Excl.'})',
+          trailing: TextButton(
+            onPressed: () => _openSetup(context),
+            style: TextButton.styleFrom(
+              foregroundColor: SwadeshiFinColors.navy,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text('Setup'),
+          ),
         ),
         const SizedBox(height: 12),
-        // Wrapped 3x2 grid — every tab visible with zero horizontal scrolling
+        // Wrapped 3x2 grid — zero horizontal clipping
         Container(
           padding: const EdgeInsets.all(6),
           decoration: BoxDecoration(
@@ -1033,7 +1838,7 @@ class _GstSubViewState extends State<GstSubView> {
             crossAxisCount: 3,
             crossAxisSpacing: 6,
             mainAxisSpacing: 6,
-            childAspectRatio: 2.05,
+            childAspectRatio: 2.0,
             children: _tabs.map((t) {
               final active = _tab == t.$1;
               return GestureDetector(
@@ -1074,43 +1879,41 @@ class _GstSubViewState extends State<GstSubView> {
         ),
         const SizedBox(height: 14),
         if (_tab == 0) ...[
-          GridView.count(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            crossAxisCount: 2,
-            crossAxisSpacing: 10,
-            mainAxisSpacing: 10,
-            childAspectRatio: 1.55,
-            children: [
-              _KpiCell(
-                label: 'Taxable Value',
-                value: fmtInr(widget.gst.totalTaxable),
-                sub: widget.periodLabel,
-                accent: SwadeshiFinColors.navy,
-              ),
-              _KpiCell(
-                label: 'Output Tax',
-                value: fmtInr(widget.gst.totalTax),
-                sub: 'C ${fmtShortInr(widget.gst.cgst)} · S ${fmtShortInr(widget.gst.sgst)}',
-                accent: SwadeshiFinColors.emerald,
-              ),
-              _KpiCell(
-                label: 'Effective Rate',
-                value: '${widget.gst.effectiveRate.toStringAsFixed(2)}%',
-                sub: 'Weighted avg',
-                accent: SwadeshiFinColors.blue,
-              ),
-              _KpiCell(
-                label: 'Net Liability',
-                value: fmtInr(widget.gst.totalTax),
-                sub: 'Before ITC',
-                accent: SwadeshiFinColors.orangeDeep,
-              ),
-            ],
+          _kpiPair(
+            _KpiCell(
+              label: 'Taxable Value',
+              value: fmtInr(g.totalTaxable),
+              sub: '${g.posOrderCount} POS · ${g.invoiceCount} inv',
+              accent: SwadeshiFinColors.navy,
+            ),
+            _KpiCell(
+              label: 'Output Tax',
+              value: fmtInr(g.totalTax),
+              sub: 'C ${fmtShortInr(g.cgst)} · S ${fmtShortInr(g.sgst)}',
+              accent: SwadeshiFinColors.emerald,
+            ),
+          ),
+          const SizedBox(height: 10),
+          _kpiPair(
+            _KpiCell(
+              label: 'Eligible ITC',
+              value: fmtInr(g.eligibleItc),
+              sub: g.itcAllowed
+                  ? 'Claimable (${settings.defaultGstRate.toInt()}%)'
+                  : 'N/A on 5% food rate',
+              accent: SwadeshiFinColors.blue,
+            ),
+            _KpiCell(
+              label: 'Net Payable',
+              value: fmtInr(g.netPayable),
+              sub: 'Eff. ${g.effectiveRate.toStringAsFixed(1)}% · after ITC',
+              accent: SwadeshiFinColors.orangeDeep,
+            ),
           ),
           const SizedBox(height: 14),
+          // Non-wrapping deadline pills strip
           Text(
-            'TAX COLLECTION BY RATE SLAB',
+            'FILING DEADLINES',
             style: GoogleFonts.inter(
               fontSize: 11,
               fontWeight: FontWeight.w700,
@@ -1119,7 +1922,92 @@ class _GstSubViewState extends State<GstSubView> {
             ),
           ),
           const SizedBox(height: 8),
-          ...widget.gst.slabs.map((slab) {
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: widget.filingDates.map((fd) {
+              final color = fd.isOverdue
+                  ? SwadeshiFinColors.rose
+                  : fd.daysRemaining <= 7
+                      ? SwadeshiFinColors.amber
+                      : fd.name == 'GSTR-9'
+                          ? SwadeshiFinColors.blue
+                          : SwadeshiFinColors.emerald;
+              final badge = fd.isOverdue
+                  ? 'Overdue'
+                  : '${fd.daysRemaining}d left';
+              return Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: context.isDark ? 0.16 : 0.08),
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(color: color.withValues(alpha: 0.3)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      fd.name,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: GoogleFonts.poppins(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: context.textColor,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    _deadlineBadge(badge, color),
+                  ],
+                ),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 14),
+          // Active Tax Slabs + "Show empty slabs" toggle
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'TAX COLLECTION BY RATE SLAB',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.6,
+                    color: context.mutedTextColor,
+                  ),
+                ),
+              ),
+              if (emptyCount > 0 && activeSlabs.isNotEmpty)
+                TextButton(
+                  onPressed: () =>
+                      setState(() => _showEmptySlabs = !_showEmptySlabs),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: Text(
+                    _showEmptySlabs
+                        ? 'Hide empty slabs'
+                        : 'Show empty slabs ($emptyCount)',
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: SwadeshiFinColors.navy,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ...visibleSlabs.map((slab) {
             final color = switch (slab.key) {
               'exempt' => SwadeshiFinColors.slate,
               'gst5' => SwadeshiFinColors.emerald,
@@ -1131,7 +2019,8 @@ class _GstSubViewState extends State<GstSubView> {
               margin: const EdgeInsets.only(bottom: 8),
               child: _TopBorderCard(
                 accent: color,
-                padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
                 child: Row(
                   children: [
                     Expanded(
@@ -1140,6 +2029,9 @@ class _GstSubViewState extends State<GstSubView> {
                         children: [
                           Text(
                             slab.label,
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
                             style: GoogleFonts.poppins(
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
@@ -1156,6 +2048,7 @@ class _GstSubViewState extends State<GstSubView> {
                         ],
                       ),
                     ),
+                    const SizedBox(width: 8),
                     Text(
                       fmtInr(slab.tax),
                       style: GoogleFonts.poppins(
@@ -1169,6 +2062,76 @@ class _GstSubViewState extends State<GstSubView> {
               ),
             );
           }),
+          const SizedBox(height: 10),
+          // 4-Step Guided Filing Helper
+          _TopBorderCard(
+            accent: SwadeshiFinColors.orangeDeep,
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '4-Step Guided Filing Helper',
+                            style: GoogleFonts.poppins(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                              color: context.textColor,
+                            ),
+                          ),
+                          Text(
+                            '${widget.periodLabel} · ${g.placeOfSupply}',
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              color: context.mutedTextColor,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    _deadlineBadge(
+                      '$doneSteps/4 done',
+                      SwadeshiFinColors.orangeDeep,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                for (final step in helperSteps)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 7),
+                    child: _ChecklistRow(
+                      checked: _regChecklist[step.key] ?? false,
+                      title: step.title,
+                      subtitle: step.desc,
+                      onTap: () => setState(
+                        () => _regChecklist[step.key] =
+                            !(_regChecklist[step.key] ?? false),
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 4),
+                ElevatedButton.icon(
+                  onPressed: () =>
+                      _copy(context, gstr3bAllText, 'GSTR-3B portal summary'),
+                  icon: const Icon(LucideIcons.copy, size: 14),
+                  label: const Text('Copy GSTR-3B Summary'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: SwadeshiFinColors.navy,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ] else if (_tab == 1) ...[
           _TopBorderCard(
             accent: SwadeshiFinColors.blue,
@@ -1176,27 +2139,52 @@ class _GstSubViewState extends State<GstSubView> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'GSTR-1 Outward Supplies',
+                        style: GoogleFonts.poppins(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: context.textColor,
+                        ),
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => _copy(
+                        context,
+                        'GSTR-1 (${widget.periodLabel}) | POS: ${g.placeOfSupply} | '
+                            'Table 4A B2B (${g.b2bCount}): ${fmtInr(g.b2bTaxable)} | '
+                            'Table 7 B2CS (${g.b2cCount}): ${fmtInr(g.b2cTaxable)} | '
+                            'Total: ${fmtInr(g.totalTaxable)}',
+                        'GSTR-1 summary',
+                      ),
+                      icon: const Icon(LucideIcons.copy, size: 14),
+                      label: const Text('Copy'),
+                    ),
+                  ],
+                ),
                 Text(
-                  'GSTR-1 Outward Supplies',
-                  style: GoogleFonts.poppins(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: context.textColor,
+                  'Place of Supply: ${g.placeOfSupply}',
+                  style: GoogleFonts.inter(
+                    fontSize: 11,
+                    color: context.mutedTextColor,
                   ),
                 ),
                 const SizedBox(height: 8),
                 _StatementRow(
-                  label: 'B2B Invoices (${widget.gst.b2bCount})',
-                  value: fmtInr(widget.gst.b2bTaxable),
+                  label: 'Table 4A · B2B (${g.b2bCount})',
+                  value: fmtInr(g.b2bTaxable),
                 ),
                 _StatementRow(
-                  label: 'B2C Sales (${widget.gst.b2cCount})',
-                  value: fmtInr(widget.gst.b2cTaxable),
+                  label: 'Table 7 · B2CS (${g.b2cCount})',
+                  value: fmtInr(g.b2cTaxable),
                 ),
                 const Divider(height: 16),
                 _StatementRow(
                   label: 'Total Outward Taxable',
-                  value: fmtInr(widget.gst.totalTaxable),
+                  value: fmtInr(g.totalTaxable),
                   bold: true,
                 ),
               ],
@@ -1209,44 +2197,155 @@ class _GstSubViewState extends State<GstSubView> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'GSTR-3B Portal Boxes',
+                            style: GoogleFonts.poppins(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: context.textColor,
+                            ),
+                          ),
+                          Text(
+                            'Matches exact table codes on gst.gov.in',
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              color: context.mutedTextColor,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    ElevatedButton.icon(
+                      onPressed: () =>
+                          _copy(context, gstr3bAllText, 'all GSTR-3B boxes'),
+                      icon: const Icon(LucideIcons.copy, size: 13),
+                      label: const Text('Copy All'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: SwadeshiFinColors.orangeDeep,
+                        foregroundColor: Colors.white,
+                        visualDensity: VisualDensity.compact,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(9),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                _PortalBoxRow(
+                  code: '3.1(a)',
+                  title: 'Outward taxable supplies (excl. exempt)',
+                  details:
+                      'Taxable ${fmtInr(g.taxable31a)} · C ${fmtInr(g.cgst)} · S ${fmtInr(g.sgst)} · I ${fmtInr(g.igst)}',
+                  accent: SwadeshiFinColors.navy,
+                  onCopy: () => _copy(
+                    context,
+                    '3.1(a) Taxable=${g.taxable31a.toStringAsFixed(2)}, CGST=${g.cgst.toStringAsFixed(2)}, SGST=${g.sgst.toStringAsFixed(2)}, IGST=${g.igst.toStringAsFixed(2)}',
+                    'Box 3.1(a)',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                _PortalBoxRow(
+                  code: '3.1(c)',
+                  title: 'Other outward supplies (Nil rated, exempted)',
+                  details: 'Nil/Exempt ${fmtInr(g.exemptTaxable)}',
+                  accent: SwadeshiFinColors.slate,
+                  onCopy: () => _copy(
+                    context,
+                    '3.1(c) Nil/Exempt=${g.exemptTaxable.toStringAsFixed(2)}',
+                    'Box 3.1(c)',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                _PortalBoxRow(
+                  code: '4(A)(5)',
+                  title: g.itcAllowed
+                      ? 'All other ITC (Eligible)'
+                      : 'All other ITC (Ineligible @5%)',
+                  details: g.itcAllowed
+                      ? 'Eligible ITC ${fmtInr(g.eligibleItc)}'
+                      : '₹0 — 5% restaurant service is without ITC',
+                  accent: g.itcAllowed
+                      ? SwadeshiFinColors.emerald
+                      : SwadeshiFinColors.amber,
+                  onCopy: () => _copy(
+                    context,
+                    '4(A)(5) ITC=${g.eligibleItc.toStringAsFixed(2)}',
+                    'Box 4(A)(5)',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                _PortalBoxRow(
+                  code: '6.1',
+                  title: 'Net Tax Payable (Cash)',
+                  details:
+                      'Total ${fmtInr(g.netPayable)} (after eligible ITC)',
+                  accent: SwadeshiFinColors.orangeDeep,
+                  onCopy: () => _copy(
+                    context,
+                    '6.1 Net Tax Payable=${g.netPayable.toStringAsFixed(2)}',
+                    'Box 6.1',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ] else if (_tab == 3) ...[
+          _TopBorderCard(
+            accent: g.itcAllowed
+                ? SwadeshiFinColors.emerald
+                : SwadeshiFinColors.amber,
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
                 Text(
-                  'GSTR-3B Monthly Summary',
+                  'Input Tax Credit (ITC)',
                   style: GoogleFonts.poppins(
                     fontSize: 14,
                     fontWeight: FontWeight.w700,
                     color: context.textColor,
                   ),
                 ),
-                const SizedBox(height: 8),
-                _StatementRow(label: 'Taxable Value (3.1)', value: fmtInr(widget.gst.totalTaxable)),
-                _StatementRow(label: 'CGST Payable', value: fmtInr(widget.gst.cgst)),
-                _StatementRow(label: 'SGST Payable', value: fmtInr(widget.gst.sgst)),
-                _StatementRow(label: 'IGST Payable', value: fmtInr(widget.gst.igst)),
-                const Divider(height: 16),
+                const SizedBox(height: 6),
+                Text(
+                  g.itcAllowed
+                      ? 'Your ${settings.defaultGstRate.toInt()}% GST slab allows claiming eligible Input Tax Credit against output tax.'
+                      : 'Under Indian GST Notification 11/2017, restaurants charging 5% GST cannot claim Input Tax Credit on purchases. Purchase GST is tracked as an expense for P&L only.',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    height: 1.4,
+                    color: context.mutedTextColor,
+                  ),
+                ),
+                const SizedBox(height: 10),
                 _StatementRow(
-                  label: 'Total Tax Liability',
-                  value: fmtInr(widget.gst.totalTax),
+                  label: 'Eligible ITC Claimable',
+                  value: fmtInr(g.eligibleItc),
                   bold: true,
-                  valueColor: SwadeshiFinColors.orangeDeep,
+                  valueColor: g.itcAllowed
+                      ? SwadeshiFinColors.emerald
+                      : SwadeshiFinColors.amber,
                 ),
               ],
             ),
           ),
-        ] else if (_tab == 3) ...[
-          const _EmptyCard(
-            icon: LucideIcons.shoppingCart,
-            title: 'Input Tax Credit (ITC)',
-            subtitle: 'Add vendor GST invoices under Expenses / Web portal to claim ITC offset against output tax.',
-          ),
         ] else if (_tab == 4) ...[
-          widget.gst.hsnRows.isEmpty
+          g.hsnRows.isEmpty
               ? const _EmptyCard(
                   icon: LucideIcons.package,
                   title: 'No HSN entries yet',
-                  subtitle: 'Completed orders and invoices automatically populate HSN 996331 rows.',
+                  subtitle:
+                      'Completed orders and invoices automatically populate HSN 996331 rows.',
                 )
               : Column(
-                  children: widget.gst.hsnRows.map((row) {
+                  children: g.hsnRows.map((row) {
                     return Container(
                       margin: const EdgeInsets.only(bottom: 8),
                       padding: const EdgeInsets.all(12),
@@ -1312,7 +2411,9 @@ class _GstSubViewState extends State<GstSubView> {
                 ? SwadeshiFinColors.rose
                 : fd.daysRemaining <= 7
                     ? SwadeshiFinColors.amber
-                    : SwadeshiFinColors.emerald;
+                    : fd.name == 'GSTR-9'
+                        ? SwadeshiFinColors.blue
+                        : SwadeshiFinColors.emerald;
             return Container(
               margin: const EdgeInsets.only(bottom: 10),
               child: _TopBorderCard(
@@ -1326,6 +2427,8 @@ class _GstSubViewState extends State<GstSubView> {
                         children: [
                           Text(
                             fd.name,
+                            maxLines: 1,
+                            softWrap: false,
                             style: GoogleFonts.poppins(
                               fontSize: 14,
                               fontWeight: FontWeight.w700,
@@ -1342,20 +2445,10 @@ class _GstSubViewState extends State<GstSubView> {
                         ],
                       ),
                     ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: color.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Text(
-                        fd.isOverdue ? 'Overdue' : '${fd.daysRemaining}d left',
-                        style: GoogleFonts.inter(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: color,
-                        ),
-                      ),
+                    const SizedBox(width: 8),
+                    _deadlineBadge(
+                      fd.isOverdue ? 'Overdue' : '${fd.daysRemaining}d left',
+                      color,
                     ),
                   ],
                 ),
@@ -1364,6 +2457,196 @@ class _GstSubViewState extends State<GstSubView> {
           }),
         ],
       ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.gstSettings != null) {
+      return switch (widget.gstSettings!.mode) {
+        GstRegistrationMode.none => _buildNonGstView(context, widget.gstSettings!),
+        GstRegistrationMode.composition =>
+          _buildCompositionView(context, widget.gstSettings!),
+        GstRegistrationMode.regular =>
+          _buildRegularView(context, widget.gstSettings!),
+      };
+    }
+
+    return ListenableBuilder(
+      listenable: AccessController(),
+      builder: (context, _) {
+        final settings = GstSettings.fromAccessController();
+        return switch (settings.mode) {
+          GstRegistrationMode.none => _buildNonGstView(context, settings),
+          GstRegistrationMode.composition =>
+            _buildCompositionView(context, settings),
+          GstRegistrationMode.regular => _buildRegularView(context, settings),
+        };
+      },
+    );
+  }
+}
+
+class _ChecklistRow extends StatelessWidget {
+  final bool checked;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  const _ChecklistRow({
+    required this.checked,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = checked
+        ? SwadeshiFinColors.emerald.withValues(alpha: context.isDark ? 0.16 : 0.08)
+        : context.surfaceMutedColor.withValues(alpha: 0.45);
+    final border = checked
+        ? SwadeshiFinColors.emerald.withValues(alpha: 0.45)
+        : context.borderColor;
+    return InkWell(
+      borderRadius: BorderRadius.circular(11),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.all(11),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(color: border),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 19,
+              height: 19,
+              margin: const EdgeInsets.only(top: 1),
+              decoration: BoxDecoration(
+                color: checked ? SwadeshiFinColors.emerald : Colors.transparent,
+                borderRadius: BorderRadius.circular(5),
+                border: Border.all(
+                  color: checked
+                      ? SwadeshiFinColors.emerald
+                      : context.mutedTextColor,
+                  width: 1.6,
+                ),
+              ),
+              child: checked
+                  ? const Icon(LucideIcons.check, size: 12, color: Colors.white)
+                  : null,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: GoogleFonts.inter(
+                      fontSize: 12.2,
+                      fontWeight: FontWeight.w700,
+                      color: context.textColor,
+                    ),
+                  ),
+                  const SizedBox(height: 1),
+                  Text(
+                    subtitle,
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      height: 1.3,
+                      color: context.mutedTextColor,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PortalBoxRow extends StatelessWidget {
+  final String code;
+  final String title;
+  final String details;
+  final Color accent;
+  final VoidCallback onCopy;
+
+  const _PortalBoxRow({
+    required this.code,
+    required this.title,
+    required this.details,
+    required this.accent,
+    required this.onCopy,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(11),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: context.isDark ? 0.14 : 0.06),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: accent.withValues(alpha: 0.3)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+            decoration: BoxDecoration(
+              color: accent,
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: Text(
+              code,
+              maxLines: 1,
+              softWrap: false,
+              style: GoogleFonts.jetBrainsMono(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                color: Colors.white,
+              ),
+            ),
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: context.textColor,
+                  ),
+                ),
+                Text(
+                  details,
+                  style: GoogleFonts.inter(
+                    fontSize: 11,
+                    color: context.mutedTextColor,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Copy $code',
+            onPressed: onCopy,
+            visualDensity: VisualDensity.compact,
+            icon: Icon(LucideIcons.copy, size: 15, color: accent),
+          ),
+        ],
+      ),
     );
   }
 }

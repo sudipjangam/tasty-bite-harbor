@@ -9,6 +9,8 @@ import '../../../core/access/access_controller.dart';
 import '../../../core/hardware/thermal_printer_service.dart';
 import '../../../core/services/whatsapp_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../financial/data/financial_models.dart'
+    show GstRegistrationMode, getDocumentTitle, isMeaningfulGstin, isValidGstin;
 import '../bloc/cart_bloc.dart';
 import '../data/qsr_order_checkout_service.dart';
 import '../models/pos_models.dart';
@@ -47,7 +49,9 @@ class PaymentDialog extends StatefulWidget {
   final double initialTipAmount;
   final double? initialNetTotalOverride;
   final double? gstPercent;
-  final bool isTaxInclusive;
+  final bool? isTaxInclusive;
+  final String? gstRegistrationType;
+  final String? initialBuyerGstin;
   final bool? isAutoRoundOff;
   final bool initialAutoSendWhatsApp;
   final VoidCallback? onEditItems;
@@ -81,7 +85,9 @@ class PaymentDialog extends StatefulWidget {
     this.initialTipAmount = 0.0,
     this.initialNetTotalOverride,
     this.gstPercent,
-    this.isTaxInclusive = false,
+    this.isTaxInclusive,
+    this.gstRegistrationType,
+    this.initialBuyerGstin,
     this.isAutoRoundOff,
     this.initialAutoSendWhatsApp = false,
     this.onEditItems,
@@ -119,7 +125,9 @@ class PaymentDialog extends StatefulWidget {
     double initialTipAmount = 0.0,
     double? initialNetTotalOverride,
     double? gstPercent,
-    bool isTaxInclusive = false,
+    bool? isTaxInclusive,
+    String? gstRegistrationType,
+    String? initialBuyerGstin,
     bool? isAutoRoundOff,
     bool initialAutoSendWhatsApp = false,
     VoidCallback? onEditItems,
@@ -156,6 +164,8 @@ class PaymentDialog extends StatefulWidget {
         initialNetTotalOverride: initialNetTotalOverride,
         gstPercent: gstPercent,
         isTaxInclusive: isTaxInclusive,
+        gstRegistrationType: gstRegistrationType,
+        initialBuyerGstin: initialBuyerGstin,
         isAutoRoundOff: isAutoRoundOff,
         initialAutoSendWhatsApp: initialAutoSendWhatsApp,
         onEditItems: onEditItems,
@@ -180,6 +190,8 @@ class _PaymentDialogState extends State<PaymentDialog> {
   late final String _billNumber;
   late List<CartItem> _items;
   late double _gstPercent;
+  late String _gstRegistrationType;
+  late bool _isTaxInclusive;
   late bool _isAutoRoundOff;
   bool _showRoundOffDetails = false;
 
@@ -208,6 +220,8 @@ class _PaymentDialogState extends State<PaymentDialog> {
   // Customer & Loyalty
   late final TextEditingController _mobileController;
   late final TextEditingController _nameController;
+  late final TextEditingController _buyerGstinController;
+  String? _buyerGstinError;
   Timer? _loyaltyDebounce;
   bool _isLookingUpLoyalty = false;
   String? _lastLookedUpPhone;
@@ -257,13 +271,35 @@ class _PaymentDialogState extends State<PaymentDialog> {
         .padLeft(6, '0');
     _items = List<CartItem>.from(widget.items);
 
-    // Resolve GST rate without breaking legacy callers passing tax: 0.0
-    if (widget.gstPercent != null) {
+    // Resolve GST mode & rate without breaking legacy callers passing explicit gstPercent or tax > 0
+    final access = AccessController();
+    final explicitReg = widget.gstRegistrationType?.trim().toLowerCase();
+    final hasValidExplicitReg = explicitReg == 'none' ||
+        explicitReg == 'composition' ||
+        explicitReg == 'regular';
+    if (hasValidExplicitReg) {
+      _gstRegistrationType = explicitReg!;
+    } else if (widget.gstPercent != null) {
+      _gstRegistrationType = widget.gstPercent! > 0 ? 'regular' : 'none';
+    } else if (widget.tax > 0) {
+      _gstRegistrationType = 'regular';
+    } else {
+      _gstRegistrationType = access.gstRegistrationType;
+    }
+
+    _isTaxInclusive = widget.isTaxInclusive ??
+        ((hasValidExplicitReg || widget.gstPercent != null || widget.tax > 0)
+            ? false
+            : access.pricesIncludeTax);
+
+    if (_gstRegistrationType != 'regular') {
+      _gstPercent = 0.0;
+    } else if (widget.gstPercent != null) {
       _gstPercent = widget.gstPercent!;
     } else if (widget.tax > 0) {
       final base = math.max(0.0, widget.subtotal - widget.discount);
       if (base > 0) {
-        _gstPercent = widget.isTaxInclusive
+        _gstPercent = _isTaxInclusive
             ? ((widget.tax / math.max(0.01, base - widget.tax)) * 100.0)
             : ((widget.tax / base) * 100.0);
         _gstPercent = (_gstPercent * 100).roundToDouble() / 100.0;
@@ -271,7 +307,7 @@ class _PaymentDialogState extends State<PaymentDialog> {
         _gstPercent = 0.0;
       }
     } else {
-      _gstPercent = 0.0;
+      _gstPercent = access.effectiveGstPercent;
     }
 
     _isAutoRoundOff = widget.isAutoRoundOff ??
@@ -288,6 +324,9 @@ class _PaymentDialogState extends State<PaymentDialog> {
         TextEditingController(text: widget.initialCustomerMobile ?? '');
     _nameController =
         TextEditingController(text: widget.initialCustomerName ?? '');
+    _buyerGstinController = TextEditingController(
+      text: (widget.initialBuyerGstin ?? '').trim().toUpperCase(),
+    );
     _autoSendWhatsApp =
         widget.initialAutoSendWhatsApp && _normalizedMobile.length >= 10;
 
@@ -366,6 +405,7 @@ class _PaymentDialogState extends State<PaymentDialog> {
     _mobileController.removeListener(_onMobileChanged);
     _mobileController.dispose();
     _nameController.dispose();
+    _buyerGstinController.dispose();
     _promoController.dispose();
     _discountPctController.dispose();
     _discountFlatController.dispose();
@@ -443,7 +483,8 @@ class _PaymentDialogState extends State<PaymentDialog> {
       tipAmount: _tipAmount,
       isAutoRoundOff: _isAutoRoundOff,
       gstPercent: _gstPercent,
-      isTaxInclusive: widget.isTaxInclusive,
+      isTaxInclusive: _isTaxInclusive,
+      registrationType: _gstRegistrationType,
       netTotalOverride: _netTotalOverride,
       isNonChargeable: isNcMode,
     );
@@ -459,7 +500,8 @@ class _PaymentDialogState extends State<PaymentDialog> {
         tipAmount: _tipAmount,
         isAutoRoundOff: _isAutoRoundOff,
         gstPercent: _gstPercent,
-        isTaxInclusive: widget.isTaxInclusive,
+        isTaxInclusive: _isTaxInclusive,
+        registrationType: _gstRegistrationType,
         netTotalOverride: _netTotalOverride,
         isNonChargeable: false,
       );
@@ -822,6 +864,20 @@ class _PaymentDialogState extends State<PaymentDialog> {
       return;
     }
 
+    final showBuyerGstinField = _gstRegistrationType == 'regular' &&
+        AccessController().showBuyerGstinOnPos;
+    final cleanedBuyerGstin = _buyerGstinController.text.trim().toUpperCase();
+    if (!isNc &&
+        showBuyerGstinField &&
+        cleanedBuyerGstin.isNotEmpty &&
+        !isValidGstin(cleanedBuyerGstin)) {
+      setState(
+        () => _buyerGstinError = 'Enter a valid 15-character GSTIN',
+      );
+      _showSnack('Invalid Buyer GSTIN format', isError: true);
+      return;
+    }
+
     setState(() => _isProcessing = true);
 
     try {
@@ -858,6 +914,17 @@ class _PaymentDialogState extends State<PaymentDialog> {
         'tax': totals.taxAmount,
         'cgst': totals.cgstAmount,
         'sgst': totals.sgstAmount,
+        'gstRegistrationType': _gstRegistrationType,
+        'pricesIncludeTax': _isTaxInclusive,
+        'documentTitle': getDocumentTitle(
+          GstRegistrationMode.fromDb(
+            _gstRegistrationType,
+            gstin: AccessController().restaurantGstin,
+          ),
+        ),
+        if (_gstRegistrationType == 'regular') 'gstRate': _gstPercent,
+        if (_gstRegistrationType == 'regular' && cleanedBuyerGstin.isNotEmpty)
+          'buyerGstin': cleanedBuyerGstin,
         'discount': totals.totalDiscountAmount,
         'promoDiscount': totals.promoDiscountAmount,
         'manualDiscount': totals.manualDiscountAmount,
@@ -900,6 +967,15 @@ class _PaymentDialogState extends State<PaymentDialog> {
           manualDiscountAmount: totals.manualDiscountAmount,
           loyaltyDiscountAmount: totals.loyaltyDiscountAmount,
           taxAmount: totals.taxAmount,
+          gstRate:
+              (!isNc && _gstRegistrationType == 'regular') ? _gstPercent : 0.0,
+          gstRegistrationType: _gstRegistrationType,
+          pricesIncludeTax: _isTaxInclusive,
+          buyerGstin: (!isNc &&
+                  _gstRegistrationType == 'regular' &&
+                  cleanedBuyerGstin.isNotEmpty)
+              ? cleanedBuyerGstin
+              : null,
           tipAmount: totals.tipAmount,
           roundOffAmount: totals.roundOffAmount,
           customAdjustmentAmount: totals.customAdjustmentAmount,
@@ -1028,11 +1104,26 @@ class _PaymentDialogState extends State<PaymentDialog> {
               },
             ];
 
+      final gstMode = GstRegistrationMode.fromDb(
+        _gstRegistrationType,
+        gstin: access.restaurantGstin,
+      );
+      final isRegularGst = gstMode == GstRegistrationMode.regular;
+      final cleanedBuyerGstin = _buyerGstinController.text.trim().toUpperCase();
       final bytes = service.buildReceiptBytes(
         restaurantName: _restaurantName,
         restaurantAddress: access.restaurantAddress,
         restaurantPhone: access.restaurantPhone,
-        restaurantGstin: access.restaurantGstin,
+        restaurantGstin: gstMode != GstRegistrationMode.none &&
+                isMeaningfulGstin(access.restaurantGstin)
+            ? access.restaurantGstin
+            : null,
+        documentTitle: getDocumentTitle(gstMode),
+        gstRegistrationType: gstMode.dbValue,
+        buyerGstin: isRegularGst && cleanedBuyerGstin.isNotEmpty
+            ? cleanedBuyerGstin
+            : null,
+        gstRate: isRegularGst && _gstPercent > 0 ? _gstPercent : null,
         orderNumber: _billNumber,
         tableName: _effectiveTableName,
         customerName: _nameController.text.trim(),
@@ -1045,9 +1136,9 @@ class _PaymentDialogState extends State<PaymentDialog> {
         promoDiscount: t.promoDiscountAmount,
         manualDiscount: t.manualDiscountAmount,
         loyaltyDiscount: t.loyaltyDiscountAmount,
-        tax: t.taxAmount,
-        cgst: t.cgstAmount,
-        sgst: t.sgstAmount,
+        tax: isRegularGst ? t.taxAmount : 0.0,
+        cgst: isRegularGst ? t.cgstAmount : 0.0,
+        sgst: isRegularGst ? t.sgstAmount : 0.0,
         tipAmount: t.tipAmount,
         roundOff: t.roundOffAmount,
         customAdjustment: t.customAdjustmentAmount,
@@ -1768,13 +1859,22 @@ class _PaymentDialogState extends State<PaymentDialog> {
               _amber,
               mutedCol,
             ),
-          if (!_showNcPicker && t.taxAmount > 0)
+          if (!_showNcPicker &&
+              _gstRegistrationType == 'regular' &&
+              t.taxAmount > 0) ...[
             _summaryRow(
-              'GST (${_fmtNum(t.gstPercent)}%${widget.isTaxInclusive ? ' incl.' : ''})',
+              'GST (${_fmtNum(t.gstPercent)}%${_isTaxInclusive ? ' incl.' : ''})',
               '₹${t.taxAmount.toStringAsFixed(2)}',
               textCol,
               mutedCol,
             ),
+            _summaryRow(
+              '  CGST (${_fmtNum(t.gstPercent / 2)}%) + SGST (${_fmtNum(t.gstPercent / 2)}%)',
+              '₹${t.cgstAmount.toStringAsFixed(2)} + ₹${t.sgstAmount.toStringAsFixed(2)}',
+              mutedCol,
+              mutedCol,
+            ),
+          ],
           if (!_showNcPicker && t.tipAmount > 0)
             _summaryRow(
               'Tip / Gratuity',
@@ -1854,7 +1954,7 @@ class _PaymentDialogState extends State<PaymentDialog> {
                 children: [
                   _summaryRow(
                     'Before Round-Off',
-                    '₹${((widget.isTaxInclusive ? t.netTaxableAmount : t.netTaxableAmount + t.taxAmount) + t.tipAmount).toStringAsFixed(2)}',
+                    '₹${((_isTaxInclusive ? t.netTaxableAmount : t.netTaxableAmount + t.taxAmount) + t.tipAmount).toStringAsFixed(2)}',
                     mutedCol,
                     mutedCol,
                   ),
@@ -2344,6 +2444,63 @@ class _PaymentDialogState extends State<PaymentDialog> {
             Text(
               'Offline — loyalty lookup unavailable',
               style: GoogleFonts.inter(fontSize: 11, color: _amber),
+            ),
+          ],
+
+          if (_gstRegistrationType == 'regular' &&
+              AccessController().showBuyerGstinOnPos) ...[
+            const SizedBox(height: 10),
+            Text(
+              'BUYER GSTIN (OPTIONAL)',
+              style: GoogleFonts.inter(
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.6,
+                color: mutedCol,
+              ),
+            ),
+            const SizedBox(height: 5),
+            TextField(
+              controller: _buyerGstinController,
+              textCapitalization: TextCapitalization.characters,
+              maxLength: 15,
+              onChanged: (v) {
+                final cleaned = v.trim().toUpperCase();
+                final err = cleaned.isEmpty || isValidGstin(cleaned)
+                    ? null
+                    : 'Enter a valid 15-character GSTIN';
+                if (err != _buyerGstinError) {
+                  setState(() => _buyerGstinError = err);
+                }
+              },
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.5,
+                color: textCol,
+              ),
+              decoration: InputDecoration(
+                hintText: '27AAPFU0939F1ZV',
+                hintStyle: GoogleFonts.inter(fontSize: 12, color: mutedCol),
+                counterText: '',
+                errorText: _buyerGstinError,
+                isDense: true,
+                filled: true,
+                fillColor: inputBg,
+                prefixIcon: const Icon(LucideIcons.fileText, size: 15),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 10,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(9),
+                  borderSide: BorderSide(color: borderCol),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(9),
+                  borderSide: BorderSide(color: borderCol),
+                ),
+              ),
             ),
           ],
 

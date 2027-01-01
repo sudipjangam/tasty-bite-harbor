@@ -8,6 +8,8 @@ import '../../../core/network/supabase_config.dart';
 import '../../../core/offline/connectivity_service.dart';
 import '../../../core/services/whatsapp_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../financial/data/financial_models.dart'
+    show GstRegistrationMode, getDocumentTitle, isMeaningfulGstin;
 import '../../pos/models/pos_models.dart';
 import '../../pos/presentation/payment_dialog.dart';
 import '../../pos/presentation/widgets/qsr_bill_preview_dialog.dart';
@@ -609,9 +611,89 @@ Future<void> openBillPreviewAndSettle(
   final effectiveDiscount = discount > 0
       ? discount
       : (promoDiscount + manualDiscount + loyaltyDiscount);
-  final tax = _toDouble(
-    order['tax_amount'] ?? order['tax'] ?? order['gst_amount'],
-  );
+  final rawTaxField = order['tax_amount'] ?? order['tax'] ?? order['gst_amount'];
+  final hasExplicitZeroTax = rawTaxField != null &&
+      (rawTaxField is num
+          ? rawTaxField.toDouble() == 0
+          : double.tryParse(rawTaxField.toString().trim()) == 0);
+  final rawTax = _toDouble(rawTaxField);
+  final rawSavedReg =
+      (order['gst_registration_type'] ?? '').toString().trim().toLowerCase();
+  final hasSavedReg = rawSavedReg == 'none' ||
+      rawSavedReg == 'composition' ||
+      rawSavedReg == 'regular';
+  final rawBuyerGstin = order['buyer_gstin']?.toString().trim() ?? '';
+  final orderStatus = (order['status'] ?? '').toString().trim().toLowerCase();
+  final paymentStatus =
+      (order['payment_status'] ?? '').toString().trim().toLowerCase();
+  final isHistorical = orderStatus == 'completed' ||
+      orderStatus == 'cancelled' ||
+      orderStatus == 'nc' ||
+      paymentStatus == 'paid' ||
+      paymentStatus == 'refunded';
+  final GstRegistrationMode gstMode;
+  if (hasSavedReg) {
+    gstMode = GstRegistrationMode.fromDb(rawSavedReg);
+  } else if (rawTax > 0 || rawBuyerGstin.isNotEmpty) {
+    gstMode = GstRegistrationMode.regular;
+  } else if (isHistorical) {
+    gstMode = GstRegistrationMode.none;
+  } else {
+    gstMode = GstRegistrationMode.fromDb(
+      access.gstRegistrationType,
+      gstin: access.restaurantGstin,
+    );
+  }
+  final isRegularGst = gstMode == GstRegistrationMode.regular;
+  final tax = isRegularGst ? rawTax : 0.0;
+  final rawSubtotalForGst = _toDouble(order['subtotal']);
+  final tipForGst = _toDouble(order['tip_amount'] ?? order['tip']);
+  final roundOffForGst = _toDouble(order['round_off_amount'] ?? order['round_off']);
+  final savedRateRaw = order['gst_rate'];
+  final savedGstRate = savedRateRaw is num
+      ? savedRateRaw.toDouble()
+      : double.tryParse(savedRateRaw?.toString() ?? '');
+  double? inferredLegacyRate;
+  if (isRegularGst && rawTax > 0 && (savedGstRate == null || savedGstRate <= 0)) {
+    final taxableBase = (total - rawTax - tipForGst - roundOffForGst);
+    if (taxableBase > 0) {
+      final rawPct = (rawTax / taxableBase) * 100.0;
+      double? snapped;
+      for (final slab in const [5.0, 12.0, 18.0, 28.0]) {
+        if ((rawPct - slab).abs() <= 0.25) {
+          snapped = slab;
+          break;
+        }
+      }
+      inferredLegacyRate = snapped ?? ((rawPct * 100).roundToDouble() / 100.0);
+    }
+  }
+  final effectiveGstRate = !isRegularGst
+      ? null
+      : (hasExplicitZeroTax
+          ? 0.0
+          : (savedGstRate != null && savedGstRate > 0
+              ? savedGstRate
+              : (inferredLegacyRate ??
+                  ((hasSavedReg || isHistorical)
+                      ? null
+                      : (access.defaultGstRate > 0 ? access.defaultGstRate : null)))));
+  final savedPricesIncludeTax = order['prices_include_tax'];
+  final effectivePricesIncludeTax = savedPricesIncludeTax is bool
+      ? savedPricesIncludeTax
+      : (isRegularGst && rawTax > 0 && rawSubtotalForGst > 0
+          ? ((rawSubtotalForGst - effectiveDiscount) - (total - tipForGst - roundOffForGst)).abs() < 0.05
+          : ((hasSavedReg || isHistorical) ? null : access.pricesIncludeTax));
+  final gstLabel = isRegularGst && effectiveGstRate != null
+      ? 'GST (${effectiveGstRate == effectiveGstRate.roundToDouble() ? effectiveGstRate.toInt() : effectiveGstRate.toStringAsFixed(1)}%${effectivePricesIncludeTax == true ? ' incl.' : ''})'
+      : 'GST';
+  final docTitle = getDocumentTitle(gstMode);
+  final visibleRestaurantGstin = gstMode != GstRegistrationMode.none &&
+          isMeaningfulGstin(access.restaurantGstin)
+      ? access.restaurantGstin
+      : null;
+  final buyerGstin =
+      isRegularGst && rawBuyerGstin.isNotEmpty ? rawBuyerGstin : null;
   final tip = _toDouble(order['tip_amount'] ?? order['tip']);
   final roundOff = _toDouble(order['round_off_amount'] ?? order['round_off']);
   final manualDiscountPct = _toDouble(order['discount_percentage']);
@@ -672,6 +754,7 @@ Future<void> openBillPreviewAndSettle(
     manualDiscountPercent: manualDiscountPct > 0 ? manualDiscountPct : null,
     loyaltyDiscountAmount: loyaltyDiscount,
     gstAmount: tax,
+    gstLabel: gstLabel,
     tipAmount: tip,
     roundOffAmount: roundOff,
     initialCustomerMobile: currentCustomerMobile,
@@ -688,7 +771,13 @@ Future<void> openBillPreviewAndSettle(
           restaurantName: resolvedRestaurantName,
           restaurantAddress: access.restaurantAddress,
           restaurantPhone: access.restaurantPhone,
-          restaurantGstin: access.restaurantGstin,
+          restaurantGstin: visibleRestaurantGstin,
+          documentTitle: docTitle,
+          gstRegistrationType: gstMode.dbValue,
+          buyerGstin: (buyerGstin != null && buyerGstin.isNotEmpty)
+              ? buyerGstin
+              : null,
+          gstRate: effectiveGstRate,
           orderNumber: orderNumber,
           tableName: tableName ?? locationLabel,
           customerName: currentCustomerName.isNotEmpty
@@ -705,8 +794,8 @@ Future<void> openBillPreviewAndSettle(
           manualDiscount: manualDiscount,
           loyaltyDiscount: loyaltyDiscount,
           tax: tax,
-          cgst: tax / 2.0,
-          sgst: tax / 2.0,
+          cgst: isRegularGst ? tax / 2.0 : 0.0,
+          sgst: isRegularGst ? tax / 2.0 : 0.0,
           tipAmount: tip,
           roundOff: roundOff,
           paymentMethod: order['payment_method']?.toString(),
@@ -828,6 +917,12 @@ Future<void> openBillPreviewAndSettle(
         initialLoyaltyPointsRedeemed: loyaltyPointsRedeemed,
         initialLoyaltyDiscount: loyaltyDiscount,
         initialTipAmount: tip,
+        gstPercent: effectiveGstRate ?? (isRegularGst && rawTax > 0 ? null : 0.0),
+        isTaxInclusive: effectivePricesIncludeTax,
+        gstRegistrationType: gstMode.dbValue,
+        initialBuyerGstin: (buyerGstin != null && buyerGstin.isNotEmpty)
+            ? buyerGstin
+            : null,
         onEditItems: onEditRequested,
         useCheckoutService: true,
         onPaymentSuccess: (method, details) async {

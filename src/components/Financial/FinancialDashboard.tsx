@@ -371,46 +371,66 @@ const FinancialDashboard = () => {
 
       {/* Swadeshi Brand Hero Net Profit Card */}
       <div className="rounded-2xl overflow-hidden text-white shadow-lg bg-gradient-to-br from-[#0f2547] via-[#1e3a8a] to-[#1d4ed8]">
-        <div className="h-1 w-full bg-gradient-to-r from-[#f97316] to-[#ea580c]" />
-        <div className="p-4 sm:p-5 space-y-4">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-xs font-medium text-white/75">
+        <div className="h-1.5 w-full bg-gradient-to-r from-[#f97316] to-[#ea580c]" />
+        <div className="p-4 sm:p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <p className="text-xs font-semibold uppercase tracking-wider text-blue-100">
                 Net Profit · {monthRange.label}
               </p>
-              <p className="text-2xl sm:text-3xl font-bold tracking-tight tabular-nums mt-0.5">
-                {plLoading || plError ? "—" : fmtINR(stats.net)}
-              </p>
+              {!plLoading && !plError && stats.momPct !== null ? (
+                stats.rev === 0 && new Date().getDate() <= 3 ? (
+                  <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-white/15 text-blue-100">
+                    New month · Day {new Date().getDate()}
+                  </span>
+                ) : (
+                  <span className={cn(
+                    "text-[11px] font-bold px-2.5 py-0.5 rounded-full tabular-nums border",
+                    stats.momPct >= 0
+                      ? "bg-emerald-500/25 text-emerald-200 border-emerald-400/40"
+                      : "bg-orange-500/25 text-orange-200 border-orange-400/40",
+                  )}>
+                    {stats.momPct >= 0 ? "+" : ""}
+                    {stats.momPct.toFixed(1)}% vs last month
+                  </span>
+                )
+              ) : (
+                <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-white/15 text-white/90">
+                  {hubLoading ? "Loading…" : monthRange.label.split(" ")[0]}
+                </span>
+              )}
             </div>
-            {!plLoading && !plError && stats.momPct !== null ? (
-              <span className="text-xs font-semibold px-2.5 py-1 rounded-full tabular-nums shrink-0 bg-orange-500/25 text-orange-200 border border-orange-400/40">
-                {stats.momPct >= 0 ? "+" : ""}
-                {stats.momPct.toFixed(1)}% MoM
-              </span>
-            ) : (
-              <span className="text-xs font-medium px-2.5 py-1 rounded-full shrink-0 bg-white/15 text-white/90">
-                {hubLoading ? "Loading" : monthRange.label.split(" ")[0]}
-              </span>
-            )}
+            <p className="text-3xl sm:text-4xl font-extrabold tracking-tight tabular-nums">
+              {plLoading || plError ? "—" : fmtINR(stats.net)}
+            </p>
+            <p className="text-xs text-blue-100/80 hidden lg:block">
+              Auto-synced from completed POS bills, logged expenses, invoices &amp; GST filings
+            </p>
           </div>
 
-          <div className="grid grid-cols-3 gap-3 pt-3 border-t border-white/15">
-            <div>
-              <p className="text-xs text-white/70">Revenue</p>
-              <p className="text-sm sm:text-base font-semibold tabular-nums mt-0.5 text-white">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 lg:gap-4 pt-3 lg:pt-0 border-t lg:border-t-0 lg:border-l border-white/15 lg:pl-6 lg:min-w-[460px]">
+            <div className="bg-white/10 rounded-xl px-3 py-2.5">
+              <p className="text-[11px] text-blue-100">Revenue</p>
+              <p className="text-base sm:text-lg font-bold tabular-nums mt-0.5 text-white">
                 {plLoading || plError ? "—" : fmtShortINR(stats.rev)}
               </p>
             </div>
-            <div>
-              <p className="text-xs text-white/70">Expenses</p>
-              <p className="text-sm sm:text-base font-semibold tabular-nums mt-0.5 text-orange-300">
+            <div className="bg-white/10 rounded-xl px-3 py-2.5">
+              <p className="text-[11px] text-blue-100">Expenses</p>
+              <p className="text-base sm:text-lg font-bold tabular-nums mt-0.5 text-orange-300">
                 {plLoading || plError ? "—" : fmtShortINR(stats.cogs + stats.opex)}
               </p>
             </div>
-            <div>
-              <p className="text-xs text-white/70">Margin</p>
-              <p className="text-sm sm:text-base font-semibold tabular-nums mt-0.5 text-emerald-300">
+            <div className="bg-white/10 rounded-xl px-3 py-2.5">
+              <p className="text-[11px] text-blue-100">Margin</p>
+              <p className="text-base sm:text-lg font-bold tabular-nums mt-0.5 text-emerald-300">
                 {plLoading || plError ? "—" : `${stats.margin.toFixed(1)}%`}
+              </p>
+            </div>
+            <div className="bg-white/10 rounded-xl px-3 py-2.5">
+              <p className="text-[11px] text-blue-100">Pending</p>
+              <p className="text-base sm:text-lg font-bold tabular-nums mt-0.5 text-amber-200">
+                {finLoading || finError ? "—" : fmtShortINR(stats.pendingAmt)}
               </p>
             </div>
           </div>
@@ -565,39 +585,66 @@ const FinancialDashboard = () => {
   };
 
   return (
-    <div className="p-3 sm:p-5 max-w-7xl mx-auto pb-24 md:pb-8">
-      <div className="flex flex-col md:flex-row gap-4 md:gap-6 items-start">
-        {/* Desktop Persistent Sidebar — zero horizontal scroll */}
-        <aside className="hidden md:flex md:w-60 shrink-0 flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 shadow-sm sticky top-4">
-          <div className="flex items-center gap-2.5 px-2.5 py-2.5 mb-2 border-b border-slate-100 dark:border-slate-800">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#f97316] to-[#ea580c] flex items-center justify-center text-white shrink-0 shadow-sm">
-              <IndianRupee className="h-[18px] w-[18px]" />
+    <div className="w-full p-3 sm:p-5 lg:p-6 pb-24 md:pb-8 space-y-4">
+      {/* Desktop Command Header + Full-Width Horizontal Tab Bar (eliminates floating double-sidebar) */}
+      <div className="hidden md:block bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#f97316] to-[#ea580c] flex items-center justify-center text-white shrink-0 shadow-sm">
+              <IndianRupee className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <p className="text-sm font-bold text-slate-900 dark:text-white truncate">Financials</p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                {restaurantName || "Restaurant"}
+              <div className="flex items-center gap-2">
+                <h1 className="text-xl font-extrabold text-[#0f2547] dark:text-white truncate">
+                  {activeView === "hub" ? "Financial Hub" : currentTitle}
+                </h1>
+                {restaurantName && (
+                  <span className="px-2 py-0.5 rounded-md bg-[#1e3a8a] text-white text-[10px] font-bold uppercase tracking-wider truncate max-w-[160px]">
+                    {restaurantName}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {monthRange.label} · Plan: {currentPlanDisplay} · Profit &amp; Loss, Cash Flow, Invoices, Budgets &amp; GST
               </p>
             </div>
           </div>
 
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleOpenView("invoices")}
+              className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#f97316] to-[#ea580c] hover:from-[#ea580c] hover:to-[#c2410c] text-white text-xs font-bold shadow-sm transition-colors"
+            >
+              Invoices
+            </button>
+            <button
+              type="button"
+              onClick={() => handleOpenView("reports")}
+              className="px-3.5 py-2 rounded-xl bg-[#0f2547] hover:bg-[#1e3a8a] text-white text-xs font-bold shadow-sm transition-colors"
+            >
+              GST &amp; Tax
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 border-t border-slate-100 dark:border-slate-800 pt-3">
           <button
             type="button"
             onClick={() => handleOpenView("hub")}
             className={cn(
-              "w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold text-left transition-colors mb-1",
+              "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-colors shrink-0",
               activeView === "hub"
-                ? "bg-orange-50 text-orange-700 dark:bg-orange-950/50 dark:text-orange-300"
-                : "text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800",
+                ? "bg-gradient-to-r from-[#0f2547] to-[#1d4ed8] text-white shadow-sm"
+                : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800",
             )}
           >
-            <LayoutGrid className="h-4 w-4 shrink-0" />
-            <span className="truncate">Home Hub</span>
+            <LayoutGrid className="h-3.5 w-3.5 shrink-0" />
+            <span>Home Hub</span>
           </button>
 
           {tools.map((tool) => {
             const Icon = tool.icon;
-            const tone = TONE_CLASSES[tool.tone];
             const active = activeView === tool.id;
             const locked = !hasTabAccess(tool.id);
             return (
@@ -606,15 +653,15 @@ const FinancialDashboard = () => {
                 type="button"
                 onClick={() => handleOpenView(tool.id)}
                 className={cn(
-                  "w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold text-left transition-colors mb-0.5",
+                  "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-colors shrink-0",
                   active
-                    ? tone.navActive
-                    : "text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800",
+                    ? "bg-gradient-to-r from-[#0f2547] to-[#1d4ed8] text-white shadow-sm"
+                    : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800",
                 )}
               >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span className="truncate flex-1">{tool.title}</span>
-                {locked && <Lock className="h-3 w-3 text-slate-400 shrink-0" />}
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                <span>{tool.title}</span>
+                {locked && <Lock className="h-3 w-3 opacity-70 shrink-0" />}
               </button>
             );
           })}
@@ -623,59 +670,58 @@ const FinancialDashboard = () => {
             <button
               type="button"
               disabled
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-left text-slate-400 cursor-not-allowed mt-1"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-400 cursor-not-allowed whitespace-nowrap shrink-0"
               title="Hotel Revenue Management - Coming Soon"
             >
-              <Hotel className="h-4 w-4 shrink-0" />
-              <span className="truncate">Hotel Revenue (Soon)</span>
+              <Hotel className="h-3.5 w-3.5 shrink-0" />
+              <span>Hotel Revenue (Soon)</span>
             </button>
           )}
-        </aside>
+        </div>
+      </div>
 
-        {/* Main Workspace */}
-        <div className="flex-1 min-w-0 w-full space-y-4">
-          {/* Compact Mobile Header */}
-          <div className="flex md:hidden items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-3.5 py-3 shadow-sm">
-            <div className="flex items-center gap-2.5 min-w-0">
-              {activeView !== "hub" ? (
-                <button
-                  type="button"
-                  onClick={() => setActiveView("hub")}
-                  className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
-                  aria-label="Back to Financials"
-                >
-                  <ChevronLeft className="h-[18px] w-[18px]" />
-                </button>
-              ) : (
-                <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#f97316] to-[#ea580c] flex items-center justify-center text-white shrink-0 shadow-sm">
-                  <IndianRupee className="h-4 w-4" />
-                </div>
-              )}
-              <div className="min-w-0">
-                <h1 className="text-base font-bold text-slate-900 dark:text-white leading-tight truncate">
-                  {currentTitle}
-                </h1>
-                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                  {restaurantName || monthRange.label}
-                </p>
-              </div>
-            </div>
-            {activeView === "hub" && (
-              <span className="shrink-0 text-xs font-semibold px-2.5 py-1 rounded-lg bg-orange-50 dark:bg-orange-950/50 text-orange-700 dark:text-orange-300 border border-orange-200/70 dark:border-orange-800/50 whitespace-nowrap">
-                {format(monthRange.start, "MMM yyyy")}
-              </span>
-            )}
-          </div>
-
-          {/* Active View */}
-          {activeView === "hub" ? (
-            renderHub()
+      {/* Compact Mobile Header */}
+      <div className="flex md:hidden items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-3.5 py-3 shadow-sm">
+        <div className="flex items-center gap-2.5 min-w-0">
+          {activeView !== "hub" ? (
+            <button
+              type="button"
+              onClick={() => setActiveView("hub")}
+              className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
+              aria-label="Back to Financials"
+            >
+              <ChevronLeft className="h-[18px] w-[18px]" />
+            </button>
           ) : (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-5 shadow-sm">
-              {renderDetail()}
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#f97316] to-[#ea580c] flex items-center justify-center text-white shrink-0 shadow-sm">
+              <IndianRupee className="h-4 w-4" />
             </div>
           )}
+          <div className="min-w-0">
+            <h1 className="text-base font-bold text-slate-900 dark:text-white leading-tight truncate">
+              {currentTitle}
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              {restaurantName || monthRange.label}
+            </p>
+          </div>
         </div>
+        {activeView === "hub" && (
+          <span className="shrink-0 text-xs font-semibold px-2.5 py-1 rounded-lg bg-orange-50 dark:bg-orange-950/50 text-orange-700 dark:text-orange-300 border border-orange-200/70 dark:border-orange-800/50 whitespace-nowrap">
+            {format(monthRange.start, "MMM yyyy")}
+          </span>
+        )}
+      </div>
+
+      {/* Active View — full width */}
+      <div className="w-full min-w-0">
+        {activeView === "hub" ? (
+          renderHub()
+        ) : (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-5 shadow-sm">
+            {renderDetail()}
+          </div>
+        )}
       </div>
 
       {/* Upgrade Dialog */}

@@ -6,6 +6,12 @@
  */
 
 import { sanitizeOrderItemDisplay } from "@/lib/order-utils";
+import {
+  COMPOSITION_DECLARATION,
+  GstRegistrationType,
+  getDocumentTitle,
+  isMeaningfulGstin,
+} from "@/utils/gstConfig";
 
 export interface BillFormatParams {
   restaurantId?: string;
@@ -13,9 +19,15 @@ export interface BillFormatParams {
   restaurantAddress?: string;
   restaurantPhone?: string;
   gstin?: string;
+  documentTitle?: string;
+  gstRegistrationType?: GstRegistrationType;
+  buyerGstin?: string;
+  gstRate?: number;
   logoUrl?: string;
   items: { name: string; quantity: number; price: number }[];
   subtotal: number;
+  cgst?: number;
+  sgst?: number;
   total: number;
   discount?: number;
   promotionName?: string;
@@ -43,8 +55,14 @@ export function formatBillText(params: BillFormatParams): string {
     restaurantAddress,
     restaurantPhone,
     gstin,
+    documentTitle,
+    gstRegistrationType,
+    buyerGstin,
+    gstRate,
     items,
     subtotal,
+    cgst,
+    sgst,
     total,
     discount,
     promotionName,
@@ -59,9 +77,24 @@ export function formatBillText(params: BillFormatParams): string {
     totalLoyaltyPoints,
   } = params;
 
+  const hasTax = (Number(cgst) || 0) + (Number(sgst) || 0) > 0;
+  const taxExplicitlyZero =
+    cgst !== undefined && sgst !== undefined && !hasTax;
+  const mode: GstRegistrationType =
+    gstRegistrationType ??
+    (isMeaningfulGstin(gstin) && !taxExplicitlyZero ? "regular" : "none");
+  const resolvedTitle = documentTitle || getDocumentTitle(mode);
+  const showGstin = mode !== "none" && isMeaningfulGstin(gstin);
+  const showBuyerGstin = mode === "regular" && isMeaningfulGstin(buyerGstin);
+  const halfRateLabel =
+    typeof gstRate === "number" && gstRate > 0
+      ? ` (${Number((gstRate / 2).toFixed(2))}%)`
+      : "";
+
   const lines: string[] = [];
 
   // Header
+  lines.push(`*${resolvedTitle}*`);
   lines.push(`🧾 *Bill from ${restaurantName}*`);
   if (restaurantAddress) {
     lines.push(`📍 ${restaurantAddress}`);
@@ -69,8 +102,11 @@ export function formatBillText(params: BillFormatParams): string {
   if (restaurantPhone) {
     lines.push(`📞 ${restaurantPhone}`);
   }
-  if (gstin) {
+  if (showGstin) {
     lines.push(`🏷 GSTIN: ${gstin}`);
+  }
+  if (mode === "composition") {
+    lines.push(`ℹ️ ${COMPOSITION_DECLARATION}`);
   }
   lines.push("━━━━━━━━━━━━━━━━━━━");
 
@@ -83,6 +119,9 @@ export function formatBillText(params: BillFormatParams): string {
   }
   if (customerName) {
     lines.push(`👤 ${customerName}`);
+  }
+  if (showBuyerGstin) {
+    lines.push(`🏢 Buyer GSTIN: ${buyerGstin}`);
   }
   lines.push("━━━━━━━━━━━━━━━━━━━");
 
@@ -111,6 +150,20 @@ export function formatBillText(params: BillFormatParams): string {
       );
     } else {
       lines.push(`🏷 Discount: -${currencySymbol}${discount.toFixed(2)}`);
+    }
+  }
+
+  // Taxes (Regular GST only)
+  if (mode === "regular" && !isNonChargeable) {
+    if ((cgst || 0) > 0) {
+      lines.push(
+        `CGST${halfRateLabel}: ${currencySymbol}${(cgst || 0).toFixed(2)}`
+      );
+    }
+    if ((sgst || 0) > 0) {
+      lines.push(
+        `SGST${halfRateLabel}: ${currencySymbol}${(sgst || 0).toFixed(2)}`
+      );
     }
   }
 
@@ -209,9 +262,15 @@ const COMPACT_KEYS: Record<string, string> = {
   restaurantAddress: "ra",
   restaurantPhone: "rp",
   gstin: "g",
+  documentTitle: "dt",
+  gstRegistrationType: "grt",
+  buyerGstin: "bg",
+  gstRate: "gr",
   logoUrl: "lu",
   items: "i",
   subtotal: "st",
+  cgst: "cg",
+  sgst: "sg",
   total: "t",
   discount: "d",
   promotionName: "pn",

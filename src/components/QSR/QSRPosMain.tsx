@@ -90,7 +90,6 @@ const tableLabel = (name: string) => {
   return /^table/i.test(trimmed) ? trimmed : `Table ${trimmed}`;
 };
 
-const TAX_RATE = 0.05; // 5% tax
 const TABLE_ORDER_FETCH_TIMEOUT_MS = 6000;
 const LOCAL_ORDER_READ_TIMEOUT_MS = 1500;
 const TABLE_ORDER_RETRY_DELAY_MS = 250;

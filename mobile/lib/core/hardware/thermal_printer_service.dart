@@ -5,6 +5,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:intl/intl.dart';
+import '../../features/financial/data/financial_models.dart'
+    show
+        GstRegistrationMode,
+        compositionDeclaration,
+        getDocumentTitle,
+        isMeaningfulGstin;
 
 enum PrinterTransport { lan, bluetooth }
 
@@ -486,9 +492,51 @@ class ThermalPrinterService {
     required double total,
     String? upiId,
     int? customWidth,
+    String? documentTitle,
+    String? gstRegistrationType,
+    String? buyerGstin,
+    double? gstRate,
   }) {
     final W = customWidth ?? paperWidth; // 32 for 58mm, 48 for 80mm
     final sep = '${'-' * W}\n';
+
+    final rawReg = (gstRegistrationType ?? '').trim().toLowerCase();
+    final GstRegistrationMode resolvedMode;
+    if (rawReg == 'none' || rawReg == 'composition' || rawReg == 'regular') {
+      resolvedMode = GstRegistrationMode.fromDb(rawReg);
+    } else if (isMeaningfulGstin(restaurantGstin) &&
+        ((cgst + sgst) > 0 || tax > 0)) {
+      resolvedMode = GstRegistrationMode.regular;
+    } else {
+      resolvedMode = GstRegistrationMode.none;
+    }
+    final resolvedTitle =
+        (documentTitle != null && documentTitle.trim().isNotEmpty)
+            ? documentTitle.trim().toUpperCase()
+            : getDocumentTitle(resolvedMode);
+    final showRestaurantGstin = resolvedMode != GstRegistrationMode.none &&
+        isMeaningfulGstin(restaurantGstin);
+    final cleanedBuyerGstin = (buyerGstin ?? '').trim().toUpperCase();
+    final showBuyerGstin = resolvedMode == GstRegistrationMode.regular &&
+        cleanedBuyerGstin.isNotEmpty;
+
+    List<String> wrapLines(String text, int maxWidth) {
+      final words = text.trim().split(RegExp(r'\s+'));
+      final lines = <String>[];
+      var current = '';
+      for (final word in words) {
+        if (current.isEmpty) {
+          current = word;
+        } else if (current.length + 1 + word.length <= maxWidth) {
+          current = '$current $word';
+        } else {
+          lines.add(current);
+          current = word;
+        }
+      }
+      if (current.isNotEmpty) lines.add(current);
+      return lines;
+    }
 
     String row2(String left, String right) {
       final pad = (W - left.length - right.length).clamp(1, W);
@@ -533,10 +581,16 @@ class ThermalPrinterService {
     if (restaurantPhone != null && restaurantPhone.isNotEmpty) {
       bytes.addAll(_encodeText('Ph: $restaurantPhone\n'));
     }
-    if (restaurantGstin != null &&
-        restaurantGstin.isNotEmpty &&
-        restaurantGstin.toLowerCase() != 'not set') {
-      bytes.addAll(_encodeText('GSTIN: $restaurantGstin\n'));
+    bytes.addAll([0x1B, 0x45, 0x01]); // Bold on
+    bytes.addAll(_encodeText('$resolvedTitle\n'));
+    bytes.addAll([0x1B, 0x45, 0x00]); // Bold off
+    if (showRestaurantGstin) {
+      bytes.addAll(_encodeText('GSTIN: ${restaurantGstin!.trim()}\n'));
+    }
+    if (resolvedMode == GstRegistrationMode.composition) {
+      for (final line in wrapLines(compositionDeclaration, W)) {
+        bytes.addAll(_encodeText('$line\n'));
+      }
     }
 
     bytes.addAll(_encodeText(sep));
@@ -585,6 +639,9 @@ class ThermalPrinterService {
         customerName != displayTable &&
         !displayTable.contains(customerName)) {
       bytes.addAll(_encodeText('Guest: $customerName\n'));
+    }
+    if (showBuyerGstin) {
+      bytes.addAll(_encodeText('Buyer GSTIN: $cleanedBuyerGstin\n'));
     }
 
     bytes.addAll(_encodeText(sep));
@@ -663,13 +720,29 @@ class ThermalPrinterService {
       );
     }
 
-    if (cgst > 0) {
-      bytes.addAll(_encodeText(row2('CGST:', cgst.toStringAsFixed(2))));
-    }
-    if (sgst > 0) {
-      bytes.addAll(_encodeText(row2('SGST:', sgst.toStringAsFixed(2))));
-    } else if (tax > 0) {
-      bytes.addAll(_encodeText(row2('Tax / GST:', tax.toStringAsFixed(2))));
+    if (resolvedMode == GstRegistrationMode.regular) {
+      final hasRate = gstRate != null && gstRate > 0;
+      String fmtHalf(double r) {
+        final h = r / 2.0;
+        return h == h.roundToDouble()
+            ? '${h.toInt()}%'
+            : '${h.toStringAsFixed(1)}%';
+      }
+
+      final cgstLabel = hasRate ? 'CGST (${fmtHalf(gstRate)}):' : 'CGST:';
+      final sgstLabel = hasRate ? 'SGST (${fmtHalf(gstRate)}):' : 'SGST:';
+      if (cgst > 0) {
+        bytes.addAll(_encodeText(row2(cgstLabel, cgst.toStringAsFixed(2))));
+      }
+      if (sgst > 0) {
+        bytes.addAll(_encodeText(row2(sgstLabel, sgst.toStringAsFixed(2))));
+      } else if (cgst <= 0 && tax > 0) {
+        final halfTax = tax / 2.0;
+        bytes.addAll(_encodeText(row2(cgstLabel, halfTax.toStringAsFixed(2))));
+        bytes.addAll(
+          _encodeText(row2(sgstLabel, (tax - halfTax).toStringAsFixed(2))),
+        );
+      }
     }
 
     if (tipAmount > 0) {

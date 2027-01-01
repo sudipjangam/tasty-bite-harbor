@@ -1,5 +1,11 @@
 import type { OrderItem } from "@/types/orders";
 import type { AppliedPromotion, RestaurantInfo, PaymentSettings } from "../types";
+import {
+  COMPOSITION_DECLARATION,
+  type GstRegistrationType,
+  getDocumentTitle,
+  isMeaningfulGstin,
+} from "@/utils/gstConfig";
 
 export interface BuildReceiptOptions {
   restaurantInfo: RestaurantInfo | null;
@@ -21,6 +27,10 @@ export interface BuildReceiptOptions {
   tipAmount?: number;
   cgstAmount?: number;
   sgstAmount?: number;
+  gstRegistrationType?: GstRegistrationType;
+  documentTitle?: string;
+  gstRate?: number;
+  buyerGstin?: string;
   roundOffAmount?: number;
   customAdjustmentAmount?: number;
   paymentSettings?: PaymentSettings | null;
@@ -48,6 +58,10 @@ export function buildReceiptHtml({
   tipAmount = 0,
   cgstAmount = 0,
   sgstAmount = 0,
+  gstRegistrationType,
+  documentTitle,
+  gstRate,
+  buyerGstin,
   roundOffAmount = 0,
   customAdjustmentAmount = 0,
   paymentSettings,
@@ -109,11 +123,32 @@ export function buildReceiptHtml({
   if (totalDiscountAmount > 0 && !appliedPromotion && !manualDiscountAmount && !loyaltyDiscountAmount) {
     breakdownRowsHtml += `<tr><td colspan="3" style="font-size:11px;font-weight:bold;">Total Discount:</td><td style="font-size:11px;font-weight:bold;text-align:right;">-${totalDiscountAmount.toFixed(2)}</td></tr>`;
   }
-  if (cgstAmount > 0) {
-    breakdownRowsHtml += `<tr><td colspan="3" style="font-size:10px;">CGST (2.5%):</td><td style="font-size:10px;text-align:right;">+${cgstAmount.toFixed(2)}</td></tr>`;
+  const rawGstin = restaurantInfo?.gstin || "";
+  const hasMeaningfulRestaurantGstin = isMeaningfulGstin(rawGstin);
+  const resolvedMode: GstRegistrationType =
+    gstRegistrationType ??
+    (hasMeaningfulRestaurantGstin && cgstAmount + sgstAmount > 0
+      ? "regular"
+      : "none");
+  const resolvedDocTitle = documentTitle || getDocumentTitle(resolvedMode);
+  const showRestaurantGstin =
+    resolvedMode !== "none" && hasMeaningfulRestaurantGstin;
+  const showBuyerGstin =
+    resolvedMode === "regular" && isMeaningfulGstin(buyerGstin);
+  const showTaxRows =
+    resolvedMode === "regular" && (cgstAmount > 0 || sgstAmount > 0);
+  const halfRate =
+    gstRate !== undefined && Number.isFinite(gstRate) && gstRate > 0
+      ? Number((gstRate / 2).toFixed(2))
+      : null;
+  const cgstLabel = halfRate !== null ? `CGST (${halfRate}%):` : "CGST:";
+  const sgstLabel = halfRate !== null ? `SGST (${halfRate}%):` : "SGST:";
+
+  if (showTaxRows && cgstAmount > 0) {
+    breakdownRowsHtml += `<tr><td colspan="3" style="font-size:10px;">${cgstLabel}</td><td style="font-size:10px;text-align:right;">+${cgstAmount.toFixed(2)}</td></tr>`;
   }
-  if (sgstAmount > 0) {
-    breakdownRowsHtml += `<tr><td colspan="3" style="font-size:10px;">SGST (2.5%):</td><td style="font-size:10px;text-align:right;">+${sgstAmount.toFixed(2)}</td></tr>`;
+  if (showTaxRows && sgstAmount > 0) {
+    breakdownRowsHtml += `<tr><td colspan="3" style="font-size:10px;">${sgstLabel}</td><td style="font-size:10px;text-align:right;">+${sgstAmount.toFixed(2)}</td></tr>`;
   }
   if (tipAmount > 0) {
     breakdownRowsHtml += `<tr><td colspan="3" style="font-size:10px;font-weight:bold;">Tip / Gratuity:</td><td style="font-size:10px;font-weight:bold;text-align:right;">+${tipAmount.toFixed(2)}</td></tr>`;
@@ -169,7 +204,9 @@ export function buildReceiptHtml({
   <div class="center bold" style="font-size:14px; margin:0; padding:0;">${rName}</div>
   ${restaurantInfo?.address ? `<div class="center" style="font-size:9px;">${restaurantInfo.address}</div>` : ""}
   ${restaurantInfo?.phone ? `<div class="center" style="font-size:9px;">Ph: ${restaurantInfo.phone}</div>` : ""}
-  ${restaurantInfo?.gstin && restaurantInfo.gstin.trim() !== "" && restaurantInfo.gstin.toLowerCase() !== "not set" ? `<div class="center" style="font-size:9px;">GSTIN: ${restaurantInfo.gstin}</div>` : ""}
+  ${showRestaurantGstin ? `<div class="center" style="font-size:9px;">GSTIN: ${rawGstin.trim().toUpperCase()}</div>` : ""}
+  <div class="center bold" style="font-size:10px;margin-top:1px;">${resolvedDocTitle}</div>
+  ${resolvedMode === "composition" ? `<div class="center" style="font-size:8px;margin-top:1px;">${COMPOSITION_DECLARATION}</div>` : ""}
   <div class="dash"></div>
   <div class="row" style="font-size:10px;">
     <span>Bill#: ${billNumber}</span>
@@ -185,6 +222,7 @@ export function buildReceiptHtml({
     ${customerMobile ? `<span>Ph: ${customerMobile}</span>` : `<span></span>`}
   </div>` : ""}
   ${customerName && tableNumber && customerName !== tableNumber ? `<div style="font-size:10px;">Guest: ${customerName}</div>` : ""}
+  ${showBuyerGstin ? `<div style="font-size:9px;">Buyer GSTIN: ${buyerGstin!.trim().toUpperCase()}</div>` : ""}
   <div class="dash"></div>
   <table>
     <tr>

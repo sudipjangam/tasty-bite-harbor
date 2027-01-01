@@ -16,6 +16,8 @@ import '../../../core/responsive/responsive_layout.dart';
 import '../../../core/services/table_shift_service.dart';
 import '../../../core/services/whatsapp_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../financial/data/financial_models.dart'
+    show GstRegistrationMode, getDocumentTitle, isMeaningfulGstin;
 import '../bloc/cart_bloc.dart';
 import '../data/pos_catalog_repository.dart';
 import '../data/qsr_order_checkout_service.dart';
@@ -74,10 +76,26 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
   List<MenuItem> _catalog = [];
   bool _isLoadingCatalog = false;
   String? _catalogError;
+  CartBloc? _cartBloc;
+
+  void _syncGstConfigFromAccess() {
+    if (!mounted) return;
+    final bloc = _cartBloc;
+    if (bloc == null) return;
+    final access = AccessController();
+    bloc.syncGstConfig(
+      gstRate: access.effectiveGstPercent,
+      isTaxInclusive: access.pricesIncludeTax,
+      registrationType: access.gstRegistrationType,
+    );
+  }
 
   @override
   void initState() {
     super.initState();
+    _cartBloc = context.read<CartBloc>();
+    _syncGstConfigFromAccess();
+    AccessController().addListener(_syncGstConfigFromAccess);
     ConnectivityService().wakeRevision.addListener(_onWake);
     _loadTablesFromDb();
     _loadCatalogFromDb();
@@ -86,6 +104,7 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
 
   @override
   void dispose() {
+    AccessController().removeListener(_syncGstConfigFromAccess);
     ConnectivityService().wakeRevision.removeListener(_onWake);
     super.dispose();
   }
@@ -1064,11 +1083,13 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
 
     final cartBloc = context.read<CartBloc>();
     final cartState = cartBloc.state;
+    final access = AccessController();
     final subtotal = items.fold<double>(0.0, (sum, i) => sum + i.totalPrice);
     final totals = calculateOrderTotals(
       subtotal: subtotal,
-      gstPercent: cartState.gstRate,
-      isTaxInclusive: cartState.isTaxInclusive,
+      gstPercent: access.effectiveGstPercent,
+      isTaxInclusive: access.pricesIncludeTax,
+      registrationType: access.gstRegistrationType,
       isAutoRoundOff: cartState.isAutoRoundOff,
     );
 
@@ -1106,8 +1127,9 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
       initialCustomerName: customerName,
       initialCustomerMobile: customerPhone,
       initialNcReason: ncReason,
-      gstPercent: cartState.gstRate,
-      isTaxInclusive: cartState.isTaxInclusive,
+      gstPercent: access.effectiveGstPercent,
+      isTaxInclusive: access.pricesIncludeTax,
+      gstRegistrationType: access.gstRegistrationType,
       isAutoRoundOff: cartState.isAutoRoundOff,
       onPaymentSuccess: (method, details) async {
         // Optimistic <50ms UI update: clear table immediately before background refresh
@@ -1488,11 +1510,13 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
     }
 
     final cartBloc = context.read<CartBloc>();
+    final access = AccessController();
     final subtotal = items.fold<double>(0.0, (s, i) => s + i.totalPrice);
     final totals = calculateOrderTotals(
       subtotal: subtotal,
-      gstPercent: cartBloc.state.gstRate,
-      isTaxInclusive: cartBloc.state.isTaxInclusive,
+      gstPercent: access.effectiveGstPercent,
+      isTaxInclusive: access.pricesIncludeTax,
+      registrationType: access.gstRegistrationType,
       isAutoRoundOff: cartBloc.state.isAutoRoundOff,
     );
     final label = (item.tableName != null && item.tableName!.trim().isNotEmpty)
@@ -1542,8 +1566,9 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
       initialCustomerName: item.customerName,
       initialCustomerMobile: item.customerPhone,
       initialNcReason: item.ncReason,
-      gstPercent: cartBloc.state.gstRate,
-      isTaxInclusive: cartBloc.state.isTaxInclusive,
+      gstPercent: access.effectiveGstPercent,
+      isTaxInclusive: access.pricesIncludeTax,
+      gstRegistrationType: access.gstRegistrationType,
       isAutoRoundOff: cartBloc.state.isAutoRoundOff,
       onPaymentSuccess: (method, details) async {
         // Optimistic release on table card before silent background reconcile
@@ -1593,6 +1618,36 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
     Map<String, dynamic> rawRow,
   ) async {
     final access = AccessController();
+    final rawTax = rawRow['tax_amount'] ?? rawRow['tax'] ?? rawRow['gst_amount'];
+    final savedTax = rawTax is num
+        ? rawTax.toDouble()
+        : (double.tryParse(rawTax?.toString() ?? '') ?? 0.0);
+    final rawSavedReg =
+        (rawRow['gst_registration_type'] ?? '').toString().trim().toLowerCase();
+    final hasSavedReg = rawSavedReg == 'none' ||
+        rawSavedReg == 'composition' ||
+        rawSavedReg == 'regular';
+    final rawBuyerGstin = rawRow['buyer_gstin']?.toString().trim() ?? '';
+    final GstRegistrationMode gstMode;
+    if (hasSavedReg) {
+      gstMode = GstRegistrationMode.fromDb(rawSavedReg);
+    } else if (savedTax > 0 || rawBuyerGstin.isNotEmpty) {
+      gstMode = GstRegistrationMode.regular;
+    } else {
+      gstMode = GstRegistrationMode.none;
+    }
+    final isRegularGst = gstMode == GstRegistrationMode.regular;
+    final printTax = isRegularGst ? savedTax : 0.0;
+    final buyerGstin =
+        isRegularGst && rawBuyerGstin.isNotEmpty ? rawBuyerGstin : null;
+    final savedRateRaw = rawRow['gst_rate'];
+    final savedGstRate = savedRateRaw is num
+        ? savedRateRaw.toDouble()
+        : double.tryParse(savedRateRaw?.toString() ?? '');
+    final printGstRate =
+        isRegularGst && savedGstRate != null && savedGstRate > 0
+            ? savedGstRate
+            : null;
     final parsed = OrderPayloadHelper.parseOrderItems(rawRow);
     final subtotal = parsed.fold<double>(0.0, (s, it) {
       final p = (it['price'] is num) ? (it['price'] as num).toDouble() : 0.0;
@@ -1603,7 +1658,15 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
       restaurantName: _restaurantLabel,
       restaurantAddress: access.restaurantAddress,
       restaurantPhone: access.restaurantPhone,
-      restaurantGstin: access.restaurantGstin,
+      restaurantGstin: gstMode != GstRegistrationMode.none &&
+              isMeaningfulGstin(access.restaurantGstin)
+          ? access.restaurantGstin
+          : null,
+      documentTitle: getDocumentTitle(gstMode),
+      gstRegistrationType: gstMode.dbValue,
+      buyerGstin:
+          (buyerGstin != null && buyerGstin.isNotEmpty) ? buyerGstin : null,
+      gstRate: printGstRate,
       orderNumber: order.orderNumber ??
           (order.id.length > 8 ? order.id.substring(0, 8) : order.id),
       tableName: order.tableName,
@@ -1614,6 +1677,9 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
       items: parsed,
       subtotal: subtotal > 0 ? subtotal : order.totalAmount,
       discount: order.discountAmount,
+      tax: printTax,
+      cgst: isRegularGst ? printTax / 2.0 : 0.0,
+      sgst: isRegularGst ? printTax / 2.0 : 0.0,
       paymentMethod: order.paymentMethod,
       total: order.totalAmount,
       upiId: access.restaurantUpiVpa,

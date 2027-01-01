@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import '../../../core/access/access_controller.dart';
 
 /// Swadeshi Solutions logo-matched Financial palette.
 class SwadeshiFinColors {
@@ -70,6 +71,22 @@ double asDouble(dynamic value) {
   if (value is num) return value.toDouble();
   return double.tryParse(value?.toString() ?? '') ?? 0.0;
 }
+
+const Set<String> kExcludedFinancialOrderStatuses = {
+  'cancelled',
+  'canceled',
+  'deleted',
+  'held',
+  'void',
+  'pending_approval',
+  'rejected',
+  'complimentary',
+};
+
+bool isExcludedFinancialOrderStatus(dynamic rawStatus) =>
+    kExcludedFinancialOrderStatuses.contains(
+      (rawStatus ?? '').toString().trim().toLowerCase(),
+    );
 
 bool isNcOrder(Map<String, dynamic> order) {
   final type = (order['order_type'] ?? '').toString().toLowerCase();
@@ -174,8 +191,7 @@ ProfitLossSummary computeProfitLoss(
   int orderCount = 0;
 
   for (final o in orders) {
-    final status = (o['status'] ?? '').toString().toLowerCase();
-    if (status == 'cancelled' || status == 'deleted' || status == 'held') {
+    if (isExcludedFinancialOrderStatus(o['status'])) {
       continue;
     }
     if (isNcOrder(o)) {
@@ -336,6 +352,343 @@ CashFlowSummary computeCashFlowSummary(
   );
 }
 
+// ---------------------------------------------------------------------------
+// Indian GST Registration Settings & Shared Calculation Helpers
+// ---------------------------------------------------------------------------
+
+enum GstRegistrationMode {
+  none('none', 'Non-GST Cafe'),
+  composition('composition', 'Composition 5%'),
+  regular('regular', 'Regular GST');
+
+  final String dbValue;
+  final String label;
+  const GstRegistrationMode(this.dbValue, this.label);
+
+  static GstRegistrationMode fromDb(dynamic raw, {String? gstin}) {
+    final v = (raw ?? '').toString().trim().toLowerCase();
+    if (v == 'none') return GstRegistrationMode.none;
+    if (v == 'composition') return GstRegistrationMode.composition;
+    if (v == 'regular') return GstRegistrationMode.regular;
+    return isMeaningfulGstin(gstin)
+        ? GstRegistrationMode.regular
+        : GstRegistrationMode.none;
+  }
+}
+
+// ignore: constant_identifier_names
+const List<String> INDIAN_STATES = [
+  '01-Jammu and Kashmir',
+  '02-Himachal Pradesh',
+  '03-Punjab',
+  '04-Chandigarh',
+  '05-Uttarakhand',
+  '06-Haryana',
+  '07-Delhi',
+  '08-Rajasthan',
+  '09-Uttar Pradesh',
+  '10-Bihar',
+  '11-Sikkim',
+  '12-Arunachal Pradesh',
+  '13-Nagaland',
+  '14-Manipur',
+  '15-Mizoram',
+  '16-Tripura',
+  '17-Meghalaya',
+  '18-Assam',
+  '19-West Bengal',
+  '20-Jharkhand',
+  '21-Odisha',
+  '22-Chhattisgarh',
+  '23-Madhya Pradesh',
+  '24-Gujarat',
+  '26-Dadra and Nagar Haveli and Daman and Diu',
+  '27-Maharashtra',
+  '29-Karnataka',
+  '30-Goa',
+  '31-Lakshadweep',
+  '32-Kerala',
+  '33-Tamil Nadu',
+  '34-Puducherry',
+  '35-Andaman and Nicobar Islands',
+  '36-Telangana',
+  '37-Andhra Pradesh',
+  '38-Ladakh',
+];
+
+const String compositionDeclaration =
+    'Composition taxable person, not eligible to collect tax on supplies';
+
+final RegExp _gstinRegex =
+    RegExp(r'^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$');
+
+bool isMeaningfulGstin(String? value) {
+  final v = (value ?? '').trim().toLowerCase();
+  return v.isNotEmpty &&
+      v != 'not set' &&
+      v != 'n/a' &&
+      v != 'na' &&
+      v != 'none' &&
+      v != '-';
+}
+
+bool isValidGstin(String? value) {
+  final cleaned = (value ?? '').trim().toUpperCase();
+  return _gstinRegex.hasMatch(cleaned);
+}
+
+String? deriveStateCodeFromGstin(String? gstin) {
+  final cleaned = (gstin ?? '').trim();
+  if (cleaned.length < 2) return null;
+  final prefix = cleaned.substring(0, 2);
+  for (final state in INDIAN_STATES) {
+    if (state.startsWith('$prefix-')) return state;
+  }
+  return null;
+}
+
+/// Real Indian GST rule: 5% restaurant food service is WITHOUT ITC.
+bool isItcEligibleForRate(double rate) => rate >= 18.0;
+
+String getDocumentTitle(GstRegistrationMode mode) =>
+    mode == GstRegistrationMode.regular ? 'TAX INVOICE' : 'BILL OF SUPPLY';
+
+/// Section 10 CGST Act: Restaurant composition levy rate is 5% (2.5% CGST + 2.5% SGST).
+const double kRestaurantCompositionRate = 5.0;
+
+/// Notification 14/2019-CT: 8 special category states have a ₹75L composition cap.
+const Set<String> kCompositionSpecialStateCodes = {
+  '05',
+  '11',
+  '12',
+  '13',
+  '14',
+  '15',
+  '16',
+  '17',
+};
+
+/// Annual composition scheme turnover limit for restaurant services.
+double compositionCapForState(String stateCode) {
+  final prefix = stateCode.trim().length >= 2
+      ? stateCode.trim().substring(0, 2)
+      : '';
+  return kCompositionSpecialStateCodes.contains(prefix)
+      ? 7500000.0
+      : 15000000.0;
+}
+
+/// Annual GST registration threshold for restaurant services.
+/// Special category states (Manipur, Mizoram, Nagaland, Tripura) = ₹10L; others = ₹20L.
+double gstThresholdForState(String stateCode) {
+  final prefix = stateCode.trim().length >= 2
+      ? stateCode.trim().substring(0, 2)
+      : '';
+  const specialStates = {'13', '14', '15', '16'};
+  return specialStates.contains(prefix) ? 1000000.0 : 2000000.0;
+}
+
+double _round2(double v) => (v * 100).roundToDouble() / 100.0;
+
+class GstSettings {
+  final GstRegistrationMode mode;
+  final String gstin;
+  final double defaultGstRate;
+  final bool pricesIncludeTax;
+  final String stateCode;
+  final bool showBuyerGstinOnPos;
+
+  const GstSettings({
+    this.mode = GstRegistrationMode.none,
+    this.gstin = '',
+    this.defaultGstRate = 5.0,
+    this.pricesIncludeTax = true,
+    this.stateCode = '27-Maharashtra',
+    this.showBuyerGstinOnPos = false,
+  });
+
+  String get registrationType => mode.dbValue;
+  bool get itcAllowed =>
+      mode == GstRegistrationMode.regular &&
+      isItcEligibleForRate(defaultGstRate);
+  double get effectiveGstPercent =>
+      mode == GstRegistrationMode.regular ? defaultGstRate : 0.0;
+
+  factory GstSettings.fromAccessController([AccessController? controller]) {
+    final c = controller ?? AccessController();
+    final gstin = (c.restaurantGstin ?? '').trim();
+    return GstSettings(
+      mode: GstRegistrationMode.fromDb(c.gstRegistrationType, gstin: gstin),
+      gstin: gstin,
+      defaultGstRate: c.defaultGstRate,
+      pricesIncludeTax: c.pricesIncludeTax,
+      stateCode:
+          c.stateCode.trim().isNotEmpty ? c.stateCode.trim() : '27-Maharashtra',
+      showBuyerGstinOnPos: c.showBuyerGstinOnPos,
+    );
+  }
+
+  factory GstSettings.fromRestaurantMap(Map<String, dynamic>? row) {
+    final rawGstin = (row?['gstin'] ?? '').toString().trim();
+    final mode = GstRegistrationMode.fromDb(
+      row?['gst_registration_type'],
+      gstin: rawGstin,
+    );
+    final rawRate = row?['default_gst_rate'];
+    final rate = rawRate is num
+        ? rawRate.toDouble()
+        : (double.tryParse(rawRate?.toString() ?? '') ?? 5.0);
+    final rawState = (row?['state_code'] ?? '').toString().trim();
+    final derivedState = deriveStateCodeFromGstin(rawGstin);
+    return GstSettings(
+      mode: mode,
+      gstin: rawGstin,
+      defaultGstRate: rate >= 0 ? rate : 5.0,
+      pricesIncludeTax: row?['prices_include_tax'] is bool
+          ? row!['prices_include_tax'] as bool
+          : true,
+      stateCode: rawState.isNotEmpty
+          ? rawState
+          : (derivedState ?? '27-Maharashtra'),
+      showBuyerGstinOnPos: row?['show_buyer_gstin_on_pos'] is bool
+          ? row!['show_buyer_gstin_on_pos'] as bool
+          : false,
+    );
+  }
+}
+
+class BillTaxResult {
+  final double taxable;
+  final double tax;
+  final double cgst;
+  final double sgst;
+  final double total;
+
+  const BillTaxResult({
+    required this.taxable,
+    required this.tax,
+    required this.cgst,
+    required this.sgst,
+    required this.total,
+  });
+}
+
+BillTaxResult calculateBillTax({
+  required double amount,
+  required double rate,
+  required bool inclusive,
+  String registrationType = 'regular',
+}) {
+  final safeAmount = amount < 0 ? 0.0 : amount;
+  final normType = registrationType.trim().toLowerCase();
+  if (safeAmount == 0 || normType != 'regular' || rate <= 0) {
+    final rounded = _round2(safeAmount);
+    return BillTaxResult(
+      taxable: rounded,
+      tax: 0.0,
+      cgst: 0.0,
+      sgst: 0.0,
+      total: rounded,
+    );
+  }
+
+  if (inclusive) {
+    final taxable = _round2(safeAmount / (1.0 + rate / 100.0));
+    final tax = _round2(safeAmount - taxable);
+    final cgst = _round2(tax / 2.0);
+    final sgst = _round2(tax - cgst);
+    return BillTaxResult(
+      taxable: taxable,
+      tax: tax,
+      cgst: cgst,
+      sgst: sgst,
+      total: _round2(safeAmount),
+    );
+  } else {
+    final taxable = _round2(safeAmount);
+    final tax = _round2(taxable * (rate / 100.0));
+    final cgst = _round2(tax / 2.0);
+    final sgst = _round2(tax - cgst);
+    return BillTaxResult(
+      taxable: taxable,
+      tax: tax,
+      cgst: cgst,
+      sgst: sgst,
+      total: _round2(taxable + tax),
+    );
+  }
+}
+
+class Cmp08Summary {
+  final double quarterTurnover;
+  final double fyTurnover;
+  final double taxRate;
+  final double cgst;
+  final double sgst;
+  final double totalTax;
+  final double annualCap;
+  final String quarterLabel;
+  final DateTime dueDate;
+  final int daysRemaining;
+
+  const Cmp08Summary({
+    required this.quarterTurnover,
+    required this.fyTurnover,
+    this.taxRate = kRestaurantCompositionRate,
+    required this.cgst,
+    required this.sgst,
+    required this.totalTax,
+    this.annualCap = 15000000.0,
+    required this.quarterLabel,
+    required this.dueDate,
+    required this.daysRemaining,
+  });
+}
+
+Cmp08Summary computeCmp08Summary({
+  required double quarterTurnover,
+  required double fyTurnover,
+  String stateCode = '',
+  DateTime? now,
+}) {
+  final ref = now ?? DateTime.now();
+  final today = DateTime(ref.year, ref.month, ref.day);
+  final totalTax =
+      _round2(quarterTurnover * (kRestaurantCompositionRate / 100.0));
+  final cgst = _round2(totalTax / 2.0);
+  final sgst = _round2(totalTax - cgst);
+  final annualCap = compositionCapForState(stateCode);
+
+  final String qLabel;
+  final DateTime dueDate;
+  if (ref.month >= 4 && ref.month <= 6) {
+    qLabel = 'Q1 (Apr–Jun ${ref.year})';
+    dueDate = DateTime(ref.year, 7, 18);
+  } else if (ref.month >= 7 && ref.month <= 9) {
+    qLabel = 'Q2 (Jul–Sep ${ref.year})';
+    dueDate = DateTime(ref.year, 10, 18);
+  } else if (ref.month >= 10 && ref.month <= 12) {
+    qLabel = 'Q3 (Oct–Dec ${ref.year})';
+    dueDate = DateTime(ref.year + 1, 1, 18);
+  } else {
+    qLabel = 'Q4 (Jan–Mar ${ref.year})';
+    dueDate = DateTime(ref.year, 4, 18);
+  }
+
+  return Cmp08Summary(
+    quarterTurnover: _round2(quarterTurnover),
+    fyTurnover: _round2(fyTurnover),
+    taxRate: kRestaurantCompositionRate,
+    cgst: cgst,
+    sgst: sgst,
+    totalTax: totalTax,
+    annualCap: annualCap,
+    quarterLabel: qLabel,
+    dueDate: dueDate,
+    daysRemaining: dueDate.difference(today).inDays,
+  );
+}
+
 class GstSlabBucket {
   final String key;
   final String label;
@@ -385,6 +738,30 @@ class GstOverview {
   final int b2cCount;
   final double b2bTaxable;
   final double b2cTaxable;
+  final GstRegistrationMode mode;
+  final double fyTurnover;
+  final Cmp08Summary? cmp08;
+  final bool itcAllowed;
+  final double eligibleItc;
+  final double netPayable;
+  final String placeOfSupply;
+  final int posOrderCount;
+  final int invoiceCount;
+  final double? defaultGstRate;
+  final bool? pricesIncludeTax;
+  final bool? fyTurnoverComplete;
+  final bool? quarterTurnoverComplete;
+
+  double get exemptTaxable {
+    for (final s in slabs) {
+      if (s.key == 'exempt') return _round2(s.taxable);
+    }
+    return 0.0;
+  }
+
+  /// GSTR-3B Table 3.1(a): outward taxable supplies excluding nil-rated & exempt.
+  double get taxable31a =>
+      _round2((totalTaxable - exemptTaxable).clamp(0.0, double.infinity));
 
   const GstOverview({
     required this.slabs,
@@ -399,8 +776,63 @@ class GstOverview {
     required this.b2cCount,
     required this.b2bTaxable,
     required this.b2cTaxable,
+    this.mode = GstRegistrationMode.none,
+    this.fyTurnover = 0,
+    this.cmp08,
+    this.itcAllowed = false,
+    this.eligibleItc = 0,
+    this.netPayable = 0,
+    this.placeOfSupply = '27-Maharashtra',
+    this.posOrderCount = 0,
+    this.invoiceCount = 0,
+    this.defaultGstRate,
+    this.pricesIncludeTax,
+    this.fyTurnoverComplete,
+    this.quarterTurnoverComplete,
   });
 }
+
+/// Returns true only when [gst] represents a full Indian financial year dataset.
+bool isFullFyWindow(GstOverview gst, String periodLabel) {
+  if (gst.fyTurnoverComplete != null) return gst.fyTurnoverComplete!;
+  final norm = periodLabel.trim().toLowerCase();
+  return norm.startsWith('fy ') ||
+      norm.contains('financial year') ||
+      norm.contains('all time');
+}
+
+/// Returns true only when [gst] represents a complete Indian quarter dataset.
+bool isFullQuarterWindow(GstOverview gst, String periodLabel) {
+  if (gst.quarterTurnoverComplete != null) return gst.quarterTurnoverComplete!;
+  final norm = periodLabel.trim().toLowerCase();
+  return norm.startsWith('fy ') ||
+      norm.contains('financial year') ||
+      norm.contains('all time') ||
+      norm.startsWith('q1') ||
+      norm.startsWith('q2') ||
+      norm.startsWith('q3') ||
+      norm.startsWith('q4') ||
+      norm.contains('quarter');
+}
+
+const Set<String> kOpenKitchenOrderStatuses = {
+  'pending',
+  'preparing',
+  'ready',
+  'new',
+  'in_progress',
+  'kot_sent',
+  'open',
+  'confirmed',
+  'accepted',
+  'cooking',
+  'sent',
+};
+
+bool isOpenKitchenOrderStatus(dynamic rawStatus) =>
+    kOpenKitchenOrderStatuses.contains(
+      (rawStatus ?? '').toString().trim().toLowerCase(),
+    );
 
 String _slabKeyForRate(double rate) {
   const candidates = <(String, double)>[
@@ -422,10 +854,40 @@ String _slabKeyForRate(double rate) {
   return bestKey;
 }
 
+bool _isInCurrentIndianFy(DateTime? dt, DateTime ref) {
+  if (dt == null) return true;
+  final local = dt.toLocal();
+  final fyStartYear = ref.month >= 4 ? ref.year : ref.year - 1;
+  final fyStart = DateTime(fyStartYear, 4, 1);
+  final nextFyStart = DateTime(fyStartYear + 1, 4, 1);
+  return !local.isBefore(fyStart) && local.isBefore(nextFyStart);
+}
+
+bool _isInCurrentIndianQuarter(DateTime? dt, DateTime ref) {
+  if (dt == null) return true;
+  final local = dt.toLocal();
+  final qStartMonth = ref.month >= 4
+      ? (((ref.month - 4) ~/ 3) * 3) + 4
+      : 1;
+  final qStart = DateTime(ref.year, qStartMonth, 1);
+  final nextQStart = DateTime(ref.year, qStartMonth + 3, 1);
+  return !local.isBefore(qStart) && local.isBefore(nextQStart);
+}
+
 GstOverview computeGstOverview(
   List<Map<String, dynamic>> orders,
-  List<Map<String, dynamic>> invoices,
-) {
+  List<Map<String, dynamic>> invoices, {
+  GstSettings? gstSettings,
+  double? fyTurnoverOverride,
+  bool? fyTurnoverComplete,
+  bool? quarterTurnoverComplete,
+  double purchaseItc = 0.0,
+  DateTime? now,
+}) {
+  final settings = gstSettings ?? GstSettings.fromAccessController();
+  final ref = now ?? DateTime.now();
+  final isRegular = settings.mode == GstRegistrationMode.regular;
+
   final slabMap = <String, GstSlabBucket>{
     'exempt': GstSlabBucket(key: 'exempt', label: '0% Exempt', rate: 0),
     'gst5': GstSlabBucket(key: 'gst5', label: 'GST @ 5%', rate: 5),
@@ -434,6 +896,7 @@ GstOverview computeGstOverview(
     'gst28': GstSlabBucket(key: 'gst28', label: 'GST @ 28%', rate: 28),
   };
   final hsnMap = <String, HsnSummaryRow>{};
+  final linkedOrderIds = <String>{};
 
   double cgst = 0;
   double sgst = 0;
@@ -442,25 +905,58 @@ GstOverview computeGstOverview(
   int b2cCount = 0;
   double b2bTaxable = 0;
   double b2cTaxable = 0;
+  double fyTurnover = 0;
+  double quarterTurnover = 0;
+  int invoiceCount = 0;
+  int posOrderCount = 0;
 
   for (final inv in invoices) {
-    final status = (inv['status'] ?? '').toString().toLowerCase();
-    if (status == 'cancelled') continue;
+    final status = (inv['status'] ?? '').toString().trim().toLowerCase();
+    if (status == 'cancelled' || status == 'canceled' || status == 'void') {
+      continue;
+    }
+    invoiceCount++;
+
+    final linkedOrderId = (inv['order_id'] ?? '').toString().trim();
+    if (linkedOrderId.isNotEmpty) {
+      linkedOrderIds.add(linkedOrderId);
+    }
+
+    final invDate = DateTime.tryParse(
+      (inv['invoice_date'] ?? inv['created_at'] ?? '').toString(),
+    );
     final gstin = (inv['customer_gstin'] ?? '').toString().trim();
     final isB2b = gstin.isNotEmpty;
     final invCgst = asDouble(inv['cgst_amount']);
     final invSgst = asDouble(inv['sgst_amount']);
     final invIgst = asDouble(inv['igst_amount']);
-    final invTax = asDouble(inv['tax_amount']);
-    final invSubtotal = asDouble(inv['subtotal']);
+    final invTaxRaw = inv['tax_amount'];
+    final recordedInvTax = asDouble(invTaxRaw);
+    final invUsesRegularTax =
+        isRegular || recordedInvTax > 0 || invCgst > 0 || invSgst > 0 || invIgst > 0;
+    final invTax = invUsesRegularTax ? recordedInvTax : 0.0;
+    final invTotal = asDouble(inv['total_amount']);
+    final rawSubtotal = asDouble(inv['subtotal']);
+    final invSubtotal = rawSubtotal > 0
+        ? rawSubtotal
+        : (invTotal - invTax).clamp(0.0, double.infinity);
+    // GST aggregate turnover excludes GST (CGST/SGST/IGST/cess).
+    final turnoverAmt = invUsesRegularTax
+        ? invSubtotal
+        : (invTotal > 0 ? invTotal : invSubtotal);
 
-    if (invCgst > 0 || invSgst > 0 || invIgst > 0) {
-      cgst += invCgst;
-      sgst += invSgst;
-      igst += invIgst;
-    } else {
-      cgst += invTax / 2;
-      sgst += invTax / 2;
+    if (_isInCurrentIndianFy(invDate, ref)) fyTurnover += turnoverAmt;
+    if (_isInCurrentIndianQuarter(invDate, ref)) quarterTurnover += turnoverAmt;
+
+    if (invUsesRegularTax) {
+      if (invCgst > 0 || invSgst > 0 || invIgst > 0) {
+        cgst += invCgst;
+        sgst += invSgst;
+        igst += invIgst;
+      } else {
+        cgst += invTax / 2;
+        sgst += invTax / 2;
+      }
     }
 
     if (isB2b) {
@@ -472,7 +968,7 @@ GstOverview computeGstOverview(
     }
 
     final lineItems = inv['invoice_line_items'];
-    if (lineItems is List && lineItems.isNotEmpty) {
+    if (invUsesRegularTax && lineItems is List && lineItems.isNotEmpty) {
       for (final raw in lineItems) {
         if (raw is! Map) continue;
         final qty = asDouble(raw['quantity']) > 0 ? asDouble(raw['quantity']) : 1.0;
@@ -502,53 +998,118 @@ GstOverview computeGstOverview(
         row.totalTax += tax;
       }
     } else {
-      final rate = invSubtotal > 0 ? (invTax / invSubtotal) * 100.0 : 5.0;
-      final bucket = slabMap[_slabKeyForRate(rate)]!;
-      bucket.taxable += invSubtotal;
-      bucket.tax += invTax;
+      final rate = (invUsesRegularTax && invSubtotal > 0 && invTax > 0)
+          ? (invTax / invSubtotal) * 100.0
+          : 0.0;
+      final bucket = slabMap[invUsesRegularTax ? _slabKeyForRate(rate) : 'exempt']!;
+      bucket.taxable += invUsesRegularTax ? invSubtotal : turnoverAmt;
+      bucket.tax += invUsesRegularTax ? invTax : 0.0;
       bucket.transactions++;
     }
   }
 
   for (final o in orders) {
-    final status = (o['status'] ?? '').toString().toLowerCase();
-    if (status == 'cancelled' || status == 'deleted' || status == 'held') continue;
+    if (isExcludedFinancialOrderStatus(o['status'])) continue;
+    if (isOpenKitchenOrderStatus(o['status'])) continue;
     if (isNcOrder(o)) continue;
+
+    final orderId = (o['id'] ?? '').toString().trim();
+    if (orderId.isNotEmpty && linkedOrderIds.contains(orderId)) continue;
+
     final total = asDouble(o['total']);
     if (total <= 0) continue;
+    posOrderCount++;
 
+    final orderDate = DateTime.tryParse((o['created_at'] ?? '').toString());
+    final rawOrderMode =
+        (o['gst_registration_type'] ?? '').toString().trim().toLowerCase();
+    final hasExplicitOrderMode = rawOrderMode == 'none' ||
+        rawOrderMode == 'composition' ||
+        rawOrderMode == 'regular';
     final rawTax = o['tax_amount'];
-    final hasExplicitTax = rawTax != null;
-    final explicitTax = asDouble(rawTax);
-    final taxable = hasExplicitTax
-        ? (total - explicitTax).clamp(0.0, double.infinity)
-        : (total * 100.0) / 105.0;
-    final tax = hasExplicitTax ? explicitTax : total - taxable;
-    final rate = hasExplicitTax
-        ? (explicitTax > 0 && taxable > 0 ? (explicitTax / taxable) * 100.0 : 0.0)
-        : 5.0;
+    final parsedTax = rawTax != null ? asDouble(rawTax) : null;
+    final orderIsRegular = hasExplicitOrderMode
+        ? (rawOrderMode == 'regular' || (parsedTax != null && parsedTax > 0))
+        : ((parsedTax != null && parsedTax > 0) || isRegular);
+    final rawOrderRate = o['gst_rate'];
+    final parsedOrderRate = rawOrderRate is num
+        ? rawOrderRate.toDouble()
+        : double.tryParse(rawOrderRate?.toString() ?? '');
 
-    final bucket = slabMap[_slabKeyForRate(rate)]!;
+    double taxable;
+    double tax;
+    double orderCgst;
+    double orderSgst;
+    double rate;
+
+    if (!orderIsRegular) {
+      // Never invent 5% tax for Non-GST or Composition orders.
+      taxable = total;
+      tax = 0.0;
+      orderCgst = 0.0;
+      orderSgst = 0.0;
+      rate = 0.0;
+    } else if (parsedTax != null) {
+      final explicitTax = parsedTax;
+      taxable = (total - explicitTax).clamp(0.0, double.infinity);
+      tax = explicitTax;
+      orderCgst = _round2(tax / 2.0);
+      orderSgst = _round2(tax - orderCgst);
+      rate = (explicitTax > 0 && taxable > 0)
+          ? (explicitTax / taxable) * 100.0
+          : 0.0;
+    } else {
+      // orders.total stores the final bill total; always extract tax inclusively.
+      final effectiveOrderRate =
+          (parsedOrderRate != null && parsedOrderRate >= 0)
+              ? parsedOrderRate
+              : settings.defaultGstRate;
+      final calc = calculateBillTax(
+        amount: total,
+        rate: effectiveOrderRate,
+        inclusive: true,
+        registrationType: 'regular',
+      );
+      taxable = calc.taxable;
+      tax = calc.tax;
+      orderCgst = calc.cgst;
+      orderSgst = calc.sgst;
+      rate = effectiveOrderRate;
+    }
+
+    // GST aggregate turnover excludes GST (uses taxable supply value).
+    if (_isInCurrentIndianFy(orderDate, ref)) fyTurnover += taxable;
+    if (_isInCurrentIndianQuarter(orderDate, ref)) quarterTurnover += taxable;
+
+    final bucket = slabMap[orderIsRegular ? _slabKeyForRate(rate) : 'exempt']!;
     bucket.taxable += taxable;
     bucket.tax += tax;
     bucket.transactions++;
-    cgst += tax / 2;
-    sgst += tax / 2;
-    b2cCount++;
-    b2cTaxable += taxable;
+    cgst += orderCgst;
+    sgst += orderSgst;
+    final buyerGstin = (o['buyer_gstin'] ?? '').toString().trim();
+    if (isValidGstin(buyerGstin)) {
+      b2bCount++;
+      b2bTaxable += taxable;
+    } else {
+      b2cCount++;
+      b2cTaxable += taxable;
+    }
 
-    final slabRate = bucket.rate;
-    final row = hsnMap.putIfAbsent(
-      '996331|${slabRate.toInt()}',
-      () => HsnSummaryRow(
-        hsnCode: '996331',
-        description: 'Restaurant & Food Service',
-        rate: slabRate,
-      ),
-    );
-    row.quantity += 1;
-    row.taxableValue += taxable;
-    row.totalTax += tax;
+    if (orderIsRegular) {
+      final slabRate = bucket.rate;
+      final row = hsnMap.putIfAbsent(
+        '996331|${slabRate.toInt()}',
+        () => HsnSummaryRow(
+          hsnCode: '996331',
+          description: 'Restaurant & Food Service',
+          rate: slabRate,
+        ),
+      );
+      row.quantity += 1;
+      row.taxableValue += taxable;
+      row.totalTax += tax;
+    }
   }
 
   final slabs = [
@@ -560,9 +1121,25 @@ GstOverview computeGstOverview(
   ];
   final totalTaxable = slabs.fold<double>(0, (s, b) => s + b.taxable);
   final totalTax = slabs.fold<double>(0, (s, b) => s + b.tax);
-  final effectiveRate = totalTaxable > 0 ? (totalTax / totalTaxable) * 100.0 : 0.0;
+  final effectiveRate =
+      totalTaxable > 0 ? (totalTax / totalTaxable) * 100.0 : 0.0;
   final hsnRows = hsnMap.values.toList()
     ..sort((a, b) => b.taxableValue.compareTo(a.taxableValue));
+
+  final resolvedFyTurnover = fyTurnoverOverride ?? fyTurnover;
+  final resolvedFyComplete =
+      fyTurnoverComplete ?? (fyTurnoverOverride != null ? true : null);
+  final resolvedQuarterComplete =
+      quarterTurnoverComplete ?? fyTurnoverComplete;
+  final itcAllowed = settings.itcAllowed;
+  final eligibleItc = itcAllowed ? purchaseItc : 0.0;
+  final netPayable = (totalTax - eligibleItc).clamp(0.0, double.infinity);
+  final cmp08 = computeCmp08Summary(
+    quarterTurnover: quarterTurnover,
+    fyTurnover: resolvedFyTurnover,
+    stateCode: settings.stateCode,
+    now: ref,
+  );
 
   return GstOverview(
     slabs: slabs,
@@ -577,6 +1154,19 @@ GstOverview computeGstOverview(
     b2cCount: b2cCount,
     b2bTaxable: b2bTaxable,
     b2cTaxable: b2cTaxable,
+    mode: settings.mode,
+    fyTurnover: resolvedFyTurnover,
+    cmp08: cmp08,
+    itcAllowed: itcAllowed,
+    eligibleItc: eligibleItc,
+    netPayable: netPayable,
+    placeOfSupply: settings.stateCode,
+    posOrderCount: posOrderCount,
+    invoiceCount: invoiceCount,
+    defaultGstRate: settings.defaultGstRate,
+    pricesIncludeTax: settings.pricesIncludeTax,
+    fyTurnoverComplete: resolvedFyComplete,
+    quarterTurnoverComplete: resolvedQuarterComplete,
   );
 }
 
@@ -740,8 +1330,7 @@ List<PeriodTrendPoint> computeRecentTrendBuckets(
   }
 
   for (final o in orders) {
-    final status = (o['status'] ?? '').toString().toLowerCase();
-    if (status == 'cancelled' || status == 'deleted' || status == 'held') continue;
+    if (isExcludedFinancialOrderStatus(o['status'])) continue;
     final dt = DateTime.tryParse(o['created_at']?.toString() ?? '');
     if (dt == null) continue;
     final idx = bucketFor(dt);

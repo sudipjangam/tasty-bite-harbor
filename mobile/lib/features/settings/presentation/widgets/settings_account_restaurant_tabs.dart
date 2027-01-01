@@ -4,8 +4,10 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons/lucide_icons.dart';
+import '../../../../core/access/access_controller.dart';
 import '../../../../core/services/app_update_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../financial/data/financial_models.dart';
 import '../../data/settings_service.dart';
 import 'settings_shared.dart';
 
@@ -510,20 +512,19 @@ class _RestaurantTabViewState extends State<RestaurantTabView> {
           ),
           const SizedBox(height: 16),
 
-          // Business Details
+          // Business Details & Editable GST Setup
           Text(
             'Business Details',
             style: GoogleFonts.poppins(fontSize: 13.5, fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 8),
-          SettingsInfoTile(
-            icon: LucideIcons.shield,
-            label: 'GST Number',
-            value: r?['gst_number']?.toString() ?? '',
-            accent: const Color(0xFF4F46E5),
-            bgTint: const Color(0xFFEEF2FF),
+          GstBillingSetupCard(
+            restaurantId: widget.restaurantId,
+            restaurant: r,
+            service: widget.service,
+            onSaved: widget.onSaved,
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           SettingsInfoTile(
             icon: LucideIcons.fileText,
             label: 'Registration Number',
@@ -1026,6 +1027,720 @@ class SubscriptionTabView extends StatelessWidget {
                 ],
               ],
             ),
+    );
+  }
+}
+
+/// Editable Swadeshi-styled GST & Billing Setup Card.
+/// Syncs directly to `restaurants` + `AccessController`.
+class GstBillingSetupCard extends StatefulWidget {
+  final String restaurantId;
+  final Map<String, dynamic>? restaurant;
+  final SettingsService service;
+  final VoidCallback onSaved;
+
+  const GstBillingSetupCard({
+    super.key,
+    required this.restaurantId,
+    required this.restaurant,
+    required this.service,
+    required this.onSaved,
+  });
+
+  @override
+  State<GstBillingSetupCard> createState() => _GstBillingSetupCardState();
+}
+
+class _GstBillingSetupCardState extends State<GstBillingSetupCard> {
+  final _gstinCtrl = TextEditingController();
+  GstRegistrationMode _mode = GstRegistrationMode.none;
+  double _defaultRate = 5.0;
+  bool _pricesIncludeTax = true;
+  String _stateCode = '27-Maharashtra';
+  bool _showBuyerGstin = false;
+  bool _saving = false;
+  bool _dirty = false;
+  int _editGen = 0;
+
+  void _markDirty() {
+    _dirty = true;
+    _editGen++;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _syncFromSource();
+  }
+
+  @override
+  void didUpdateWidget(covariant GstBillingSetupCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.restaurantId != widget.restaurantId) {
+      _dirty = false;
+      _editGen++;
+      _syncFromSource();
+    } else if (!_dirty && oldWidget.restaurant != widget.restaurant) {
+      _syncFromSource();
+    }
+  }
+
+  void _syncFromSource() {
+    final access = AccessController();
+    final mapId = widget.restaurant?['id']?.toString().trim() ?? '';
+    final hasMatchingMap = widget.restaurant != null &&
+        (mapId.isEmpty || mapId == widget.restaurantId);
+    final hasMatchingAccess =
+        widget.restaurantId.isNotEmpty && access.restaurantId == widget.restaurantId;
+    final s = hasMatchingMap
+        ? GstSettings.fromRestaurantMap(widget.restaurant)
+        : hasMatchingAccess
+            ? GstSettings.fromAccessController()
+            : const GstSettings();
+    _mode = s.mode;
+    _gstinCtrl.text = s.gstin;
+    _defaultRate = (s.defaultGstRate == 5 ||
+            s.defaultGstRate == 12 ||
+            s.defaultGstRate == 18 ||
+            s.defaultGstRate == 28)
+        ? s.defaultGstRate
+        : 5.0;
+    _pricesIncludeTax = s.pricesIncludeTax;
+    _stateCode = INDIAN_STATES.contains(s.stateCode)
+        ? s.stateCode
+        : '27-Maharashtra';
+    _showBuyerGstin = s.showBuyerGstinOnPos;
+  }
+
+  @override
+  void dispose() {
+    _gstinCtrl.dispose();
+    super.dispose();
+  }
+
+  void _toast(String msg, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor:
+            isError ? AppColors.destructive : SwadeshiFinColors.emerald,
+        content: Text(msg),
+      ),
+    );
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    if (widget.restaurantId.isEmpty) {
+      _toast('No active restaurant selected.', isError: true);
+      return;
+    }
+    final savedRestaurantId = widget.restaurantId;
+    final saveEditGen = _editGen;
+    final snapshotMode = _mode;
+    final snapshotGstin = _gstinCtrl.text.trim().toUpperCase();
+    final snapshotRate = _defaultRate;
+    final snapshotInclusive = _pricesIncludeTax;
+    final snapshotState = _stateCode;
+    final snapshotShowBuyer = _showBuyerGstin;
+    final dbGstin = snapshotMode == GstRegistrationMode.none
+        ? (snapshotGstin.isEmpty ? null : snapshotGstin)
+        : snapshotGstin;
+
+    if (snapshotMode != GstRegistrationMode.none &&
+        !isValidGstin(snapshotGstin)) {
+      _toast(
+        'Enter a valid 15-character GSTIN (e.g. 27AABCK4821F1Z3).',
+        isError: true,
+      );
+      return;
+    }
+
+    setState(() => _saving = true);
+    try {
+      await widget.service.updateRestaurantGstSettings(
+        savedRestaurantId,
+        gstin: dbGstin,
+        registrationType: snapshotMode.dbValue,
+        defaultGstRate: snapshotRate,
+        pricesIncludeTax: snapshotInclusive,
+        stateCode: snapshotState,
+        showBuyerGstinOnPos: snapshotShowBuyer,
+      );
+      if (AccessController().restaurantId == savedRestaurantId) {
+        AccessController().updateGstSettings(
+          gstin: snapshotGstin,
+          registrationType: snapshotMode.dbValue,
+          defaultGstRate: snapshotRate,
+          pricesIncludeTax: snapshotInclusive,
+          stateCode: snapshotState,
+          showBuyerGstinOnPos: snapshotShowBuyer,
+        );
+      }
+      final sameRestaurant = mounted && widget.restaurantId == savedRestaurantId;
+      final stillClean = sameRestaurant && _editGen == saveEditGen;
+      if (stillClean) setState(() => _dirty = false);
+      widget.onSaved();
+      _toast(
+        !sameRestaurant
+            ? 'Saved settings for previous restaurant'
+            : (stillClean
+                ? 'GST & Billing settings saved'
+                : 'Saved previous values. Tap Save again to apply newer edits.'),
+      );
+    } catch (e) {
+      _toast('Save failed: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cleanedGstin = _gstinCtrl.text.trim().toUpperCase();
+    final gstinValid = isValidGstin(cleanedGstin);
+    final sample = calculateBillTax(
+      amount: 200,
+      rate: _mode == GstRegistrationMode.regular ? _defaultRate : 0,
+      inclusive: _pricesIncludeTax,
+      registrationType: _mode.dbValue,
+    );
+    final isDark = context.isDark;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= 520;
+        final modeItems = [
+          (
+            mode: GstRegistrationMode.none,
+            title: 'Non-GST Cafe',
+            badge: 'Small Cafe',
+            desc: '₹0 tax on bills. Prints Bill of Supply & tracks ₹20L cap.',
+            color: SwadeshiFinColors.emerald,
+          ),
+          (
+            mode: GstRegistrationMode.composition,
+            title: 'Composition 5%',
+            badge: '5% Flat',
+            desc: 'No buyer tax. Pay 5% (2.5% CGST + 2.5% SGST). Quarterly CMP-08 (no ITC).',
+            color: const Color(0xFFB45309),
+          ),
+          (
+            mode: GstRegistrationMode.regular,
+            title: 'Regular GST',
+            badge: 'Most Restaurants',
+            desc: 'CGST/SGST bills, GSTR-1, GSTR-3B & HSN summary.',
+            color: SwadeshiFinColors.navy,
+          ),
+        ];
+
+        Widget buildModeCard(
+          ({
+            GstRegistrationMode mode,
+            String title,
+            String badge,
+            String desc,
+            Color color,
+          }) item,
+        ) {
+          final active = _mode == item.mode;
+          final activeBg = isDark
+              ? item.color.withValues(alpha: 0.2)
+              : item.color.withValues(alpha: 0.08);
+          return InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () => setState(() {
+              _mode = item.mode;
+              _markDirty();
+            }),
+            child: Container(
+              padding: const EdgeInsets.all(11),
+              decoration: BoxDecoration(
+                color: active ? activeBg : context.surfaceMutedColor.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: active ? item.color : context.borderColor,
+                  width: active ? 1.8 : 1,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: item.color,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            item.badge,
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Icon(
+                        active
+                            ? LucideIcons.checkCircle2
+                            : LucideIcons.circle,
+                        size: 16,
+                        color: active ? item.color : context.mutedTextColor,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    item.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.poppins(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: context.textColor,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    item.desc,
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      height: 1.3,
+                      color: context.mutedTextColor,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+
+        return Container(
+          decoration: BoxDecoration(
+            color: context.cardColor,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: context.borderColor),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                height: 3.5,
+                decoration: const BoxDecoration(
+                  gradient: SwadeshiFinColors.orangeGradient,
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            gradient: SwadeshiFinColors.navyGradient,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(
+                            LucideIcons.landmark,
+                            size: 17,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'GST & Billing Setup',
+                                style: GoogleFonts.poppins(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                  color: context.textColor,
+                                ),
+                              ),
+                              Text(
+                                'Controls Web POS, QuickServe, Mobile & GST Reports',
+                                style: GoogleFonts.inter(
+                                  fontSize: 11,
+                                  color: context.mutedTextColor,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+
+                    // 3 Registration Mode Cards
+                    if (wide)
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (int i = 0; i < modeItems.length; i++) ...[
+                            Expanded(child: buildModeCard(modeItems[i])),
+                            if (i < modeItems.length - 1)
+                              const SizedBox(width: 8),
+                          ],
+                        ],
+                      )
+                    else
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (int i = 0; i < modeItems.length; i++) ...[
+                            buildModeCard(modeItems[i]),
+                            if (i < modeItems.length - 1)
+                              const SizedBox(height: 8),
+                          ],
+                        ],
+                      ),
+
+                    // GSTIN & State Code when registered
+                    if (_mode != GstRegistrationMode.none) ...[
+                      const SizedBox(height: 14),
+                      Text(
+                        'Restaurant GSTIN (15 characters)',
+                        style: GoogleFonts.inter(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: context.textColor,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: _gstinCtrl,
+                        maxLength: 15,
+                        textCapitalization: TextCapitalization.characters,
+                        onChanged: (v) {
+                          final upper = v.toUpperCase();
+                          if (upper != v) {
+                            final offset = _gstinCtrl.selection.baseOffset
+                                .clamp(0, upper.length);
+                            _gstinCtrl.value = TextEditingValue(
+                              text: upper,
+                              selection: TextSelection.collapsed(offset: offset),
+                            );
+                          }
+                          final derived = deriveStateCodeFromGstin(upper);
+                          setState(() {
+                            _markDirty();
+                            if (derived != null) _stateCode = derived;
+                          });
+                        },
+                        style: GoogleFonts.jetBrainsMono(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: context.textColor,
+                        ),
+                        decoration: settingsInputDecoration(
+                          context,
+                          hint: '27AABCK4821F1Z3',
+                          prefixIcon: Icon(
+                            gstinValid
+                                ? LucideIcons.checkCircle2
+                                : LucideIcons.shield,
+                            size: 16,
+                            color: gstinValid
+                                ? SwadeshiFinColors.emerald
+                                : context.mutedTextColor,
+                          ),
+                        ).copyWith(counterText: ''),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        gstinValid
+                            ? '✓ Valid GSTIN format'
+                            : 'Enter 15-character GSTIN (e.g. 27AABCK4821F1Z3)',
+                        style: GoogleFonts.inter(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: gstinValid
+                              ? SwadeshiFinColors.emerald
+                              : SwadeshiFinColors.rose,
+                        ),
+                      ),
+                    ],
+
+                    // State selector stays available in ALL modes (drives ₹10L/₹20L & ₹75L/₹1.5 Cr thresholds)
+                    const SizedBox(height: 12),
+                    Text(
+                      'State / Place of Supply',
+                      style: GoogleFonts.inter(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: context.textColor,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    DropdownButtonFormField<String>(
+                      initialValue: _stateCode,
+                      isExpanded: true,
+                      decoration: settingsInputDecoration(
+                        context,
+                        hint: 'Select state',
+                      ),
+                      items: INDIAN_STATES
+                          .map(
+                            (s) => DropdownMenuItem<String>(
+                              value: s,
+                              child: Text(
+                                s,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.inter(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) {
+                          setState(() {
+                            _stateCode = v;
+                            _markDirty();
+                          });
+                        }
+                      },
+                    ),
+
+                    if (_mode != GstRegistrationMode.none) ...[
+                    ],
+
+                    // Regular GST rate + Inclusive/Exclusive + Buyer GSTIN
+                    if (_mode == GstRegistrationMode.regular) ...[
+                      const SizedBox(height: 14),
+                      Text(
+                        'Default GST Rate',
+                        style: GoogleFonts.inter(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: context.textColor,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Builder(
+                        builder: (context) {
+                          final rateOptions = [
+                            (rate: 5.0, label: '5% Food', sub: 'No ITC'),
+                            (rate: 12.0, label: '12%', sub: 'Standard'),
+                            (rate: 18.0, label: '18%', sub: 'With ITC'),
+                            if (_defaultRate == 28.0)
+                              (rate: 28.0, label: '28%', sub: 'With ITC'),
+                          ];
+                          return Row(
+                            children: [
+                              for (int i = 0; i < rateOptions.length; i++) ...[
+                                Expanded(
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(11),
+                                    onTap: () => setState(() {
+                                      _defaultRate = rateOptions[i].rate;
+                                      _markDirty();
+                                    }),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 9,
+                                        horizontal: 6,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: _defaultRate == rateOptions[i].rate
+                                            ? SwadeshiFinColors.navy
+                                            : context.surfaceMutedColor.withValues(alpha: 0.5),
+                                        borderRadius: BorderRadius.circular(11),
+                                        border: Border.all(
+                                          color: _defaultRate == rateOptions[i].rate
+                                              ? SwadeshiFinColors.navy
+                                              : context.borderColor,
+                                        ),
+                                      ),
+                                      child: Column(
+                                        children: [
+                                          Text(
+                                            rateOptions[i].label,
+                                            maxLines: 1,
+                                            softWrap: false,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: GoogleFonts.poppins(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w700,
+                                              color: _defaultRate == rateOptions[i].rate
+                                                  ? Colors.white
+                                                  : context.textColor,
+                                            ),
+                                          ),
+                                          Text(
+                                            rateOptions[i].sub,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: GoogleFonts.inter(
+                                              fontSize: 10,
+                                              color: _defaultRate == rateOptions[i].rate
+                                                  ? Colors.white70
+                                                  : context.mutedTextColor,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                if (i < rateOptions.length - 1)
+                                  const SizedBox(width: 6),
+                              ],
+                            ],
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'Menu Prices Include GST?',
+                        style: GoogleFonts.inter(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: context.textColor,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          for (final inc in const [true, false]) ...[
+                            Expanded(
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(11),
+                                onTap: () => setState(() {
+                                  _pricesIncludeTax = inc;
+                                  _markDirty();
+                                }),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 10,
+                                    horizontal: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: _pricesIncludeTax == inc
+                                        ? SwadeshiFinColors.orangeDeep
+                                        : context.surfaceMutedColor.withValues(alpha: 0.5),
+                                    borderRadius: BorderRadius.circular(11),
+                                    border: Border.all(
+                                      color: _pricesIncludeTax == inc
+                                          ? SwadeshiFinColors.orangeDeep
+                                          : context.borderColor,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    inc ? 'Inclusive (MRP)' : 'Exclusive (+ GST)',
+                                    textAlign: TextAlign.center,
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: GoogleFonts.inter(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: _pricesIncludeTax == inc
+                                          ? Colors.white
+                                          : context.textColor,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            if (inc) const SizedBox(width: 8),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 9,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isDark
+                              ? SwadeshiFinColors.navy.withValues(alpha: 0.25)
+                              : const Color(0xFFEFF6FF),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: SwadeshiFinColors.blue.withValues(alpha: 0.25),
+                          ),
+                        ),
+                        child: Text(
+                          'Sample ₹200 Paneer Masala → Taxable ${fmtInr(sample.taxable, exact: true)} + Tax ${fmtInr(sample.tax, exact: true)} = ${fmtInr(sample.total, exact: true)}',
+                          style: GoogleFonts.inter(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: isDark
+                                ? Colors.white
+                                : SwadeshiFinColors.navyDark,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      SettingsSwitchTile(
+                        icon: LucideIcons.fileText,
+                        title: 'Optional Buyer GSTIN on POS',
+                        subtitle:
+                            'Show B2B customer GSTIN field at checkout for tax invoices',
+                        value: _showBuyerGstin,
+                        activeColor: SwadeshiFinColors.navy,
+                        onChanged: (v) => setState(() {
+                          _showBuyerGstin = v;
+                          _markDirty();
+                        }),
+                      ),
+                    ],
+
+                    const SizedBox(height: 14),
+                    ElevatedButton.icon(
+                      onPressed: _saving ? null : _save,
+                      icon: _saving
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(LucideIcons.checkCircle2, size: 16),
+                      label: const Text('Save GST Settings'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: SwadeshiFinColors.orangeDeep,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

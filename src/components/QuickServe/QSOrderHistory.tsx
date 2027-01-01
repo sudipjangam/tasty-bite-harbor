@@ -38,6 +38,12 @@ import {
   SYNC_COMPLETED_EVENT,
 } from "@/utils/offlineDB";
 import { thermalPrinterService } from "@/services/thermalPrinterService";
+import {
+  type GstRegistrationType,
+  deriveGstConfigFromRestaurant,
+  getDocumentTitle,
+  isMeaningfulGstin,
+} from "@/utils/gstConfig";
 import { cn } from "@/lib/utils";
 
 export interface RecalledOrderItem {
@@ -100,6 +106,34 @@ export const QSOrderHistory: React.FC<QSOrderHistoryProps> = ({
     prevOnlineRef.current = isOnline;
   }, [isOnline, restaurantId, isOpen, queryClient]);
 
+  const { data: restaurantDetails } = useQuery({
+    queryKey: ["restaurant", restaurantId],
+    networkMode: "always",
+    queryFn: async () => {
+      if (!restaurantId) return null;
+      const offlineNow =
+        !isOnline || (typeof navigator !== "undefined" && !navigator.onLine);
+      if (offlineNow) {
+        return (await getCachedRestaurant(restaurantId)) || null;
+      }
+      try {
+        const { data, error } = await supabase
+          .from("restaurants" as any)
+          .select("*")
+          .eq("id", restaurantId)
+          .single();
+        if (error) throw error;
+        return data;
+      } catch (err) {
+        const cached = await getCachedRestaurant(restaurantId);
+        if (cached) return cached;
+        throw err;
+      }
+    },
+    enabled: !!restaurantId && isOpen,
+    staleTime: 60000,
+  });
+
   const { data: todaysOrders = [], isLoading } = useQuery({
     queryKey: ["quickserve-order-history", restaurantId],
     networkMode: "always",
@@ -110,27 +144,42 @@ export const QSOrderHistory: React.FC<QSOrderHistoryProps> = ({
       const dayEnd = endOfDay(today);
       const cacheKey = `qs_past_orders_snapshot_${restaurantId}`;
 
-      const mapLocalToHistory = (lo: OfflineQsrOrder) => ({
-        id: lo.orderId || lo.id,
-        customer_name: lo.customerName || "Walk-in Customer",
-        customer_phone: lo.customerPhone || null,
-        items:
-          lo.formattedItems ||
-          (lo.items || []).map((i) =>
-            formatOrderItemString(
-              i.quantity,
-              i.name,
-              i.price,
-              Array.isArray(i.notes) ? i.notes.join(", ") : i.notes,
+      const mapLocalToHistory = (lo: OfflineQsrOrder) => {
+        const loAny = lo as any;
+        return {
+          id: lo.orderId || lo.id,
+          customer_name: lo.customerName || "Walk-in Customer",
+          customer_phone: lo.customerPhone || null,
+          items:
+            lo.formattedItems ||
+            (lo.items || []).map((i) =>
+              formatOrderItemString(
+                i.quantity,
+                i.name,
+                i.price,
+                Array.isArray(i.notes) ? i.notes.join(", ") : i.notes,
+              ),
             ),
-          ),
-        total: lo.total,
-        status: lo.status,
-        payment_status: lo.paymentStatus || "paid",
-        created_at: lo.createdAt,
-        order_number: lo.orderNumber || null,
-        isOfflinePending: !lo.synced,
-      });
+          total: lo.total,
+          discount_amount:
+            loAny.discount_amount ??
+            lo.fixedDiscountAmount ??
+            (lo.discountType === "amount" ? lo.discount : null) ??
+            null,
+          tax_amount: loAny.tax_amount ?? loAny.taxAmount ?? null,
+          gst_rate: loAny.gst_rate ?? loAny.gstRate ?? null,
+          prices_include_tax:
+            loAny.prices_include_tax ?? loAny.pricesIncludeTax ?? null,
+          gst_registration_type:
+            loAny.gst_registration_type ?? loAny.gstRegistrationType ?? null,
+          buyer_gstin: loAny.buyer_gstin ?? loAny.buyerGstin ?? null,
+          status: lo.status,
+          payment_status: lo.paymentStatus || "paid",
+          created_at: lo.createdAt,
+          order_number: lo.orderNumber || null,
+          isOfflinePending: !lo.synced,
+        };
+      };
 
       const dayStartMs = dayStart.getTime();
       const dayEndMs = dayEnd.getTime();
@@ -215,18 +264,36 @@ export const QSOrderHistory: React.FC<QSOrderHistoryProps> = ({
       }
 
       try {
-        const { data, error } = await supabase
-          .from("orders")
-          .select(
-            "id, customer_name, customer_phone, items, total, discount_amount, payment_method, status, payment_status, created_at, updated_at, order_number",
-          )
-          .eq("restaurant_id", restaurantId)
-          .in("source", ["quickserve", "pos"])
-          .in("payment_status", ["paid", "nc"])
-          .gte("created_at", dayStart.toISOString())
-          .lte("created_at", dayEnd.toISOString())
-          .order("created_at", { ascending: false })
-          .limit(500);
+        const isMissingColError = (err: any) =>
+          err?.code === "42703" ||
+          err?.code === "PGRST204" ||
+          /column|schema cache/i.test(String(err?.message || ""));
+        const runHistoryQuery = (selectCols: string) =>
+          supabase
+            .from("orders")
+            .select(selectCols)
+            .eq("restaurant_id", restaurantId)
+            .in("source", ["quickserve", "pos"])
+            .in("payment_status", ["paid", "nc"])
+            .gte("created_at", dayStart.toISOString())
+            .lte("created_at", dayEnd.toISOString())
+            .order("created_at", { ascending: false })
+            .limit(500);
+
+        const fullSelect =
+          "id, customer_name, customer_phone, items, total, discount_amount, tax_amount, gst_rate, prices_include_tax, gst_registration_type, buyer_gstin, payment_method, status, payment_status, created_at, updated_at, order_number";
+        const taxOnlySelect =
+          "id, customer_name, customer_phone, items, total, discount_amount, tax_amount, payment_method, status, payment_status, created_at, updated_at, order_number";
+        const legacySelect =
+          "id, customer_name, customer_phone, items, total, discount_amount, payment_method, status, payment_status, created_at, updated_at, order_number";
+
+        let { data, error } = await runHistoryQuery(fullSelect);
+        if (error && isMissingColError(error)) {
+          ({ data, error } = await runHistoryQuery(taxOnlySelect));
+          if (error && isMissingColError(error)) {
+            ({ data, error } = await runHistoryQuery(legacySelect));
+          }
+        }
 
         if (error) throw error;
         const rows = data || [];
@@ -262,6 +329,46 @@ export const QSOrderHistory: React.FC<QSOrderHistoryProps> = ({
           ])
         : [undefined, undefined];
 
+      const restaurantMeta: any = restaurantDetails || cachedRestaurant;
+      const gstConfig = deriveGstConfigFromRestaurant(restaurantMeta);
+      const isNC = order.payment_status === "nc" || order.payment_method === "nc";
+      const rawTax = Number(order.tax_amount);
+      const hasSavedTax =
+        order.tax_amount !== null &&
+        order.tax_amount !== undefined &&
+        Number.isFinite(rawTax) &&
+        rawTax > 0;
+      const savedModeRaw = order.gst_registration_type;
+      const resolvedMode: GstRegistrationType = isNC
+        ? "none"
+        : savedModeRaw === "none" ||
+          savedModeRaw === "composition" ||
+          savedModeRaw === "regular"
+        ? savedModeRaw
+        : hasSavedTax
+        ? "regular"
+        : gstConfig.registrationType;
+      const round2 = (value: number) =>
+        Math.round((value + Number.EPSILON) * 100) / 100;
+      const cgst =
+        !isNC && resolvedMode === "regular" && hasSavedTax
+          ? round2(rawTax / 2)
+          : 0;
+      const sgst =
+        !isNC && resolvedMode === "regular" && hasSavedTax
+          ? round2(Math.max(0, rawTax - cgst))
+          : 0;
+      const printGstin =
+        resolvedMode !== "none" && gstConfig.gstin
+          ? gstConfig.gstin
+          : undefined;
+      const printBuyerGstin =
+        !isNC &&
+        resolvedMode === "regular" &&
+        isMeaningfulGstin(order.buyer_gstin)
+          ? String(order.buyer_gstin).trim().toUpperCase()
+          : undefined;
+
       const billNum = order.order_number
         ? `#${String(order.order_number).padStart(3, "0")}`
         : `#${String(order.id || Date.now()).slice(-6)}`;
@@ -272,18 +379,56 @@ export const QSOrderHistory: React.FC<QSOrderHistoryProps> = ({
       );
       const net = Number(order.total) || 0;
       const recordedDiscount = Number(order.discount_amount) || 0;
-      const computedSubtotal =
+      const rawSubtotal =
         itemsSubtotal > 0 ? itemsSubtotal : net + recordedDiscount;
+      const appliedTax = cgst + sgst;
       const computedDiscount =
         recordedDiscount > 0
           ? recordedDiscount
-          : Math.max(0, computedSubtotal - net);
+          : order.prices_include_tax === false && appliedTax > 0
+            ? Math.max(0, round2(rawSubtotal - (net - appliedTax)))
+            : Math.max(0, rawSubtotal - net);
+      const matchesExclusiveSubtotal =
+        Math.abs(rawSubtotal - computedDiscount - (net - appliedTax)) < 0.05;
+      const isTaxIncludedInSubtotal =
+        appliedTax > 0 &&
+        !matchesExclusiveSubtotal &&
+        (order.prices_include_tax === true ||
+          Math.abs(rawSubtotal - computedDiscount - net) < 0.05);
+      const computedSubtotal = isTaxIncludedInSubtotal
+        ? round2(Math.max(0, net - appliedTax) + computedDiscount)
+        : rawSubtotal;
+      const savedRate = Number(order.gst_rate);
+      let resolvedGstRate: number | undefined;
+      if (!isNC && resolvedMode === "regular" && hasSavedTax) {
+        if (
+          order.gst_rate !== null &&
+          order.gst_rate !== undefined &&
+          Number.isFinite(savedRate) &&
+          savedRate > 0
+        ) {
+          resolvedGstRate = savedRate;
+        } else {
+          const taxableBase = net - rawTax;
+          if (taxableBase > 0) {
+            const rawPct = (rawTax / taxableBase) * 100;
+            const nearestSlab = [5, 12, 18, 28].find(
+              (slab) => Math.abs(rawPct - slab) <= 0.25,
+            );
+            resolvedGstRate = nearestSlab ?? round2(rawPct);
+          }
+        }
+      }
       await thermalPrinterService.printReceipt({
         restaurantName:
-          cachedRestaurant?.name || restaurantName || "Restaurant",
-        address: cachedRestaurant?.address,
-        phone: cachedRestaurant?.phone,
-        gstin: cachedRestaurant?.gstin || undefined,
+          restaurantMeta?.name || restaurantName || "Restaurant",
+        address: restaurantMeta?.address,
+        phone: restaurantMeta?.phone,
+        gstin: printGstin,
+        documentTitle: getDocumentTitle(resolvedMode),
+        gstRegistrationType: resolvedMode,
+        gstRate: resolvedGstRate,
+        buyerGstin: printBuyerGstin,
         billNumber: billNum,
         date: created.toLocaleDateString("en-IN", {
           day: "2-digit",
@@ -298,13 +443,13 @@ export const QSOrderHistory: React.FC<QSOrderHistoryProps> = ({
         customerMobile: order.customer_phone || undefined,
         items: parsedItems,
         subtotal: computedSubtotal,
-        cgst: 0,
-        sgst: 0,
+        cgst,
+        sgst,
         discount: computedDiscount,
         netAmount: net,
         currencySymbol,
         upiId:
-          cachedPayment?.upi_id || cachedRestaurant?.upi_id || undefined,
+          cachedPayment?.upi_id || restaurantMeta?.upi_id || undefined,
       });
       toast({ title: "Receipt sent to printer ✓" });
     } catch (err: any) {

@@ -32,6 +32,12 @@ type BluetoothNavigator = Navigator & {
   };
 };
 import { nativePrinterBridge, getPaperWidth, getPaperSize } from "./nativePrinterBridge";
+import {
+  COMPOSITION_DECLARATION,
+  GstRegistrationType,
+  getDocumentTitle,
+  isMeaningfulGstin,
+} from "@/utils/gstConfig";
 
 const isNativeEnv = (): boolean => {
   return Capacitor.isNativePlatform() || typeof (window as any)?.bluetoothSerial !== "undefined";
@@ -60,6 +66,10 @@ export interface ReceiptData {
   address?: string;
   phone?: string;
   gstin?: string;
+  documentTitle?: string;
+  gstRegistrationType?: GstRegistrationType;
+  buyerGstin?: string;
+  gstRate?: number;
   billNumber: string;
   date: string;
   time: string;
@@ -81,6 +91,33 @@ export interface ReceiptData {
 const STORAGE_KEY = "thermal_printer_device_id";
 const CHAR_STORAGE_KEY = "thermal_printer_char_uuid";
 const SERVICE_STORAGE_KEY = "thermal_printer_service_uuid";
+
+function resolveReceiptGstDisplay(data: ReceiptData) {
+  const hasTax = (Number(data.cgst) || 0) + (Number(data.sgst) || 0) > 0;
+  const mode: GstRegistrationType =
+    data.gstRegistrationType ??
+    (isMeaningfulGstin(data.gstin) && hasTax ? "regular" : "none");
+  const title = data.documentTitle || getDocumentTitle(mode);
+  const showGstin = mode !== "none" && isMeaningfulGstin(data.gstin);
+  const showComposition = mode === "composition";
+  const showTaxLines = mode === "regular";
+  const showBuyerGstin =
+    mode === "regular" && isMeaningfulGstin(data.buyerGstin);
+  const halfRateLabel =
+    typeof data.gstRate === "number" && data.gstRate > 0
+      ? ` (${Number((data.gstRate / 2).toFixed(2))}%)`
+      : "";
+  return {
+    mode,
+    title,
+    showGstin,
+    showComposition,
+    showTaxLines,
+    showBuyerGstin,
+    cgstLabel: `CGST${halfRateLabel}:`,
+    sgstLabel: `SGST${halfRateLabel}:`,
+  };
+}
 
 class ThermalPrinterService {
   private device: BluetoothDevice | null = null;
@@ -619,6 +656,7 @@ class ThermalPrinterService {
     const is58 = size === "58";
     const paperMm = is58 ? 58 : 80;
     const bodyWidthMm = is58 ? 50 : 72;
+    const gstInfo = resolveReceiptGstDisplay(data);
 
     const printSymbol = data.currencySymbol === "₹" ? "Rs." : data.currencySymbol;
     const displayTable = data.tableName
@@ -655,10 +693,12 @@ class ThermalPrinterService {
 </style>
 </head>
 <body>
+  <div class="center bold" style="font-size:10px;letter-spacing:0.5px;margin-bottom:1px;">${gstInfo.title}</div>
   <div class="center bold" style="font-size:14px; margin:0; padding:0;">${data.restaurantName}</div>
   ${data.address ? `<div class="center" style="font-size:9px;">${data.address}</div>` : ""}
   ${data.phone ? `<div class="center" style="font-size:9px;">Ph: ${data.phone}</div>` : ""}
-  ${data.gstin ? `<div class="center" style="font-size:9px;">GSTIN: ${data.gstin}</div>` : ""}
+  ${gstInfo.showGstin ? `<div class="center" style="font-size:9px;">GSTIN: ${data.gstin}</div>` : ""}
+  ${gstInfo.showComposition ? `<div class="center" style="font-size:8px;margin-top:1px;">${COMPOSITION_DECLARATION}</div>` : ""}
   <div class="dash"></div>
   <div class="row" style="font-size:10px;">
     <span>Bill#: ${data.billNumber}</span>
@@ -674,6 +714,7 @@ class ThermalPrinterService {
     ${data.customerMobile ? `<span>Ph: ${data.customerMobile}</span>` : `<span></span>`}
   </div>` : ""}
   ${data.customerName && displayTable && data.customerName !== displayTable ? `<div style="font-size:10px;">Guest: ${data.customerName}</div>` : ""}
+  ${gstInfo.showBuyerGstin ? `<div style="font-size:10px;">Buyer GSTIN: ${data.buyerGstin}</div>` : ""}
   <div class="dash"></div>
   <table>
     <tr>
@@ -690,8 +731,8 @@ class ThermalPrinterService {
       <td style="font-size:11px;text-align:right;padding:1px 0;">${data.subtotal.toFixed(2)}</td>
     </tr>
     ${data.discount > 0 ? `<tr><td colspan="3" style="font-size:10px;padding:1px 0;">Discount:</td><td style="font-size:10px;text-align:right;padding:1px 0;">-${data.discount.toFixed(2)}</td></tr>` : ""}
-    ${data.cgst > 0 ? `<tr><td colspan="3" style="font-size:10px;padding:1px 0;">CGST:</td><td style="font-size:10px;text-align:right;padding:1px 0;">${data.cgst.toFixed(2)}</td></tr>` : ""}
-    ${data.sgst > 0 ? `<tr><td colspan="3" style="font-size:10px;padding:1px 0;">SGST:</td><td style="font-size:10px;text-align:right;padding:1px 0;">${data.sgst.toFixed(2)}</td></tr>` : ""}
+    ${gstInfo.showTaxLines && data.cgst > 0 ? `<tr><td colspan="3" style="font-size:10px;padding:1px 0;">${gstInfo.cgstLabel}</td><td style="font-size:10px;text-align:right;padding:1px 0;">${data.cgst.toFixed(2)}</td></tr>` : ""}
+    ${gstInfo.showTaxLines && data.sgst > 0 ? `<tr><td colspan="3" style="font-size:10px;padding:1px 0;">${gstInfo.sgstLabel}</td><td style="font-size:10px;text-align:right;padding:1px 0;">${data.sgst.toFixed(2)}</td></tr>` : ""}
     <tr><td colspan="4"><div class="dash"></div></td></tr>
     <tr>
       <td colspan="2" style="font-size:13px;font-weight:bold;padding:1px 0;">Net Amount:</td>
@@ -864,10 +905,12 @@ class ThermalPrinterService {
     };
 
     let receipt = this.INIT;
+    const gstInfo = resolveReceiptGstDisplay(data);
 
     // Header
     receipt += this.ALIGN_CENTER;
     receipt += this.BOLD_ON;
+    receipt += gstInfo.title + "\n";
     receipt += this.TEXT_DOUBLE_HEIGHT;
     receipt += data.restaurantName + "\n";
     receipt += this.TEXT_NORMAL;
@@ -875,7 +918,8 @@ class ThermalPrinterService {
 
     if (data.address) receipt += data.address + "\n";
     if (data.phone) receipt += `Ph: ${data.phone}\n`;
-    if (data.gstin) receipt += `GSTIN: ${data.gstin}\n`;
+    if (gstInfo.showGstin) receipt += `GSTIN: ${data.gstin}\n`;
+    if (gstInfo.showComposition) receipt += `${COMPOSITION_DECLARATION}\n`;
     receipt += SEP;
 
     // Info
@@ -911,6 +955,9 @@ class ThermalPrinterService {
     if (data.customerName && displayTable && data.customerName !== displayTable) {
       receipt += `Guest: ${data.customerName}\n`;
     }
+    if (gstInfo.showBuyerGstin) {
+      receipt += `Buyer GSTIN: ${data.buyerGstin}\n`;
+    }
     
     receipt += SEP;
 
@@ -932,8 +979,8 @@ class ThermalPrinterService {
 
     // Totals
     receipt += row2("Sub Total:", data.subtotal.toFixed(2));
-    if (data.cgst > 0) receipt += row2("CGST:", data.cgst.toFixed(2));
-    if (data.sgst > 0) receipt += row2("SGST:", data.sgst.toFixed(2));
+    if (gstInfo.showTaxLines && data.cgst > 0) receipt += row2(gstInfo.cgstLabel, data.cgst.toFixed(2));
+    if (gstInfo.showTaxLines && data.sgst > 0) receipt += row2(gstInfo.sgstLabel, data.sgst.toFixed(2));
     if (data.discount > 0) receipt += row2("Discount:", "-" + data.discount.toFixed(2));
     
     receipt += SEP;

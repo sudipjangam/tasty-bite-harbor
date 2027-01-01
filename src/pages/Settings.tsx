@@ -63,6 +63,7 @@ import LocationSettingsTab from "@/components/Settings/LocationSettingsTab";
 import DailyReportScheduleSettings from "@/components/Settings/DailyReportScheduleSettings";
 import { BrandingSettingsTab } from "@/components/Settings/BrandingSettingsTab";
 import { SecuritySettingsTab } from "@/components/Settings/SecuritySettingsTab";
+import { GSTSettingsCard } from "@/components/Financial/GST/GSTSettingsCard";
 import { useCurrencyContext } from "@/contexts/CurrencyContext";
 import { FeatureLock } from "@/components/Auth/FeatureLock";
 import { useRestaurantId } from "@/hooks/useRestaurantId";
@@ -699,14 +700,8 @@ const Settings = () => {
                     Business Details
                   </h3>
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                    <div className="p-4 sm:p-6 bg-gradient-to-br from-indigo-50 to-blue-50 dark:from-indigo-900/30 dark:to-blue-900/30 rounded-2xl border border-indigo-100 dark:border-indigo-800">
-                      <p className="text-sm font-semibold text-indigo-600 flex items-center gap-2 mb-2">
-                        <Shield className="h-4 w-4" />
-                        GST Number
-                      </p>
-                      <p className="font-bold text-base sm:text-lg md:text-xl text-gray-900 dark:text-white break-words">
-                        {restaurant?.gstin || "Not Set"}
-                      </p>
+                    <div className="lg:col-span-2">
+                      <GSTSettingsCard restaurantId={restaurantId} compact />
                     </div>
                     <div className="p-4 sm:p-6 bg-gradient-to-br from-teal-50 to-cyan-50 dark:from-teal-900/30 dark:to-cyan-900/30 rounded-2xl border border-teal-100 dark:border-teal-800">
                       <p className="text-sm font-semibold text-teal-600 flex items-center gap-2 mb-2">
