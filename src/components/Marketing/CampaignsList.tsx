@@ -25,33 +25,26 @@ import { useToast } from '@/hooks/use-toast';
 import { supabase } from '@/integrations/supabase/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCurrencyContext } from '@/contexts/CurrencyContext';
-import EditCampaignDialog from './EditCampaignDialog';
-import { useRestaurantId } from '@/hooks/useRestaurantId';
+import EditCampaignDialog from "./EditCampaignDialog";
+import { useRestaurantId } from "@/hooks/useRestaurantId";
+import { CampaignRecord } from "@/hooks/useMarketingData";
 
-interface Campaign {
-  id: string;
-  name: string;
-  description: string;
-  status: string;
-  start_date: string;
-  end_date: string;
-  discount_percentage: number;
-  discount_amount: number;
-  created_at: string;
-  promotion_code?: string | null;
-  is_active?: boolean | null;
-}
+type Campaign = CampaignRecord;
 
 interface CampaignsListProps {
   campaigns: Campaign[];
+  onSendWA?: (campaign: Campaign) => void;
 }
 
 const getDerivedStatus = (campaign: Campaign): string => {
   const now = new Date();
   const endDate = new Date(campaign.end_date);
   const startDate = new Date(campaign.start_date);
-  if (endDate < now && campaign.status === 'active') return 'expired';
-  if (startDate > now && campaign.status === 'active') return 'scheduled';
+  if (campaign.status === 'active' || campaign.status === 'scheduled') {
+    if (endDate < now) return 'expired';
+    if (startDate > now) return 'scheduled';
+    return 'active';
+  }
   return campaign.status || (campaign.is_active ? 'active' : 'paused');
 };
 
@@ -85,7 +78,7 @@ const statusConfig: Record<string, { badge: string; dot: string; glow: string }>
 
 type StatusFilter = 'all' | 'active' | 'expired' | 'paused' | 'scheduled';
 
-const CampaignsList: React.FC<CampaignsListProps> = ({ campaigns }) => {
+const CampaignsList: React.FC<CampaignsListProps> = ({ campaigns, onSendWA }) => {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { symbol: currencySymbol } = useCurrencyContext();
@@ -96,48 +89,44 @@ const CampaignsList: React.FC<CampaignsListProps> = ({ campaigns }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
 
-  // Track campaign reach: WhatsApp sends + promo code redemptions from orders
+  // Track campaign reach from whatsapp_campaign_sends (single source of truth) + promo code redemptions from orders
   const { data: reachData = { sends: {}, redemptions: {} } } = useQuery({
-    queryKey: ['campaign-reach', campaigns.map(c => c.id).join(',')],
+    queryKey: ["campaign-reach", restaurantId, campaigns.map((c) => c.id).join(",")],
     queryFn: async () => {
-      if (!campaigns.length) return { sends: {}, redemptions: {} };
+      if (!campaigns.length || !restaurantId) return { sends: {}, redemptions: {} };
 
-      // 1. WhatsApp sends count
       const { data: sendData } = await supabase
-        .from('sent_promotions')
-        .select('promotion_campaign_id')
-        .in('promotion_campaign_id', campaigns.map(c => c.id));
+        .from("whatsapp_campaign_sends" as any)
+        .select("campaign_id")
+        .eq("restaurant_id", restaurantId)
+        .in("campaign_id", campaigns.map((c) => c.id));
 
       const sends: Record<string, number> = {};
-      (sendData || []).forEach((row: any) => {
-        const id = row.promotion_campaign_id;
+      ((sendData || []) as any[]).forEach((row) => {
+        const id = row.campaign_id;
         if (id) sends[id] = (sends[id] || 0) + 1;
       });
 
-      // 2. Promo code redemptions from orders
       const codesMap = campaigns
-        .filter(c => c.promotion_code || c.name)
-        .map(c => ({
+        .filter((c) => c.promotion_code)
+        .map((c) => ({
           id: c.id,
-          code: (c.promotion_code || '').toLowerCase(),
-          name: (c.name || '').toLowerCase(),
+          code: (c.promotion_code || "").trim().toLowerCase(),
         }));
 
       const redemptions: Record<string, number> = {};
-
       if (codesMap.length > 0) {
         const { data: orders } = await supabase
-          .from('orders')
-          .select('discount_notes')
-          .eq('restaurant_id', restaurantId)
-          .not('discount_notes', 'is', null);
+          .from("orders")
+          .select("discount_notes")
+          .eq("restaurant_id", restaurantId)
+          .neq("status", "cancelled")
+          .not("discount_notes", "is", null);
 
         (orders || []).forEach((order: any) => {
-          const notes = (order.discount_notes || '').toLowerCase();
-          codesMap.forEach(({ id, code, name }) => {
-            const codeMatch = code && notes.includes(code);
-            const nameMatch = name && name.length >= 3 && notes.includes(name);
-            if (codeMatch || nameMatch) {
+          const notes = (order.discount_notes || "").toLowerCase();
+          codesMap.forEach(({ id, code }) => {
+            if (code && notes.includes(code)) {
               redemptions[id] = (redemptions[id] || 0) + 1;
             }
           });
@@ -146,8 +135,15 @@ const CampaignsList: React.FC<CampaignsListProps> = ({ campaigns }) => {
 
       return { sends, redemptions };
     },
-    enabled: campaigns.length > 0,
+    enabled: campaigns.length > 0 && !!restaurantId,
   });
+
+  // Detect duplicate promo codes across campaigns
+  const codeCounts = campaigns.reduce<Record<string, number>>((acc, c) => {
+    const code = (c.promotion_code || "").trim().toUpperCase();
+    if (code) acc[code] = (acc[code] || 0) + 1;
+    return acc;
+  }, {});
 
   // Filter campaigns
   const filteredCampaigns = campaigns.filter(campaign => {
@@ -195,7 +191,7 @@ const CampaignsList: React.FC<CampaignsListProps> = ({ campaigns }) => {
           start_date: new Date().toISOString().split('T')[0],
           end_date: newEndDate.toISOString().split('T')[0],
           promotion_code: campaign.promotion_code ? `${campaign.promotion_code}_COPY` : null,
-          restaurant_id: (campaign as any).restaurant_id,
+          restaurant_id: campaign.restaurant_id || restaurantId,
           status: 'draft',
           is_active: false,
         }]);
@@ -409,10 +405,21 @@ const CampaignsList: React.FC<CampaignsListProps> = ({ campaigns }) => {
                   </div>
 
                   {/* Right Column: Actions */}
-                  <div className="flex sm:flex-row md:flex-col items-center gap-1.5 shrink-0 self-end md:self-start bg-black/[0.02] dark:bg-white/[0.02] border border-black/[0.05] dark:border-white/[0.05] p-1 rounded-xl">
+                  <div className="flex sm:flex-row md:flex-col items-center gap-1.5 shrink-0 self-end md:self-start bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-1.5 rounded-xl">
+                    {onSendWA && (
+                      <button
+                        type="button"
+                        onClick={() => onSendWA(campaign)}
+                        className="w-8 h-8 rounded-lg flex items-center justify-center bg-[#059669] text-white hover:bg-[#047857] transition-all"
+                        title="Send on WhatsApp"
+                      >
+                        <MessageSquare className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                     <button
+                      type="button"
                       onClick={() => openEdit(campaign)}
-                      className="w-8 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-purple-600 dark:hover:text-purple-400 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-all"
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-[#1e3a8a] hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-all"
                       title="Edit campaign details"
                     >
                       <Edit className="h-3.5 w-3.5" />
@@ -441,9 +448,15 @@ const CampaignsList: React.FC<CampaignsListProps> = ({ campaigns }) => {
                   </div>
                 </div>
 
-                {/* Footer created stamp */}
-                <div className="flex items-center justify-between border-t border-black/[0.03] dark:border-white/[0.03] mt-4 pt-3.5 text-[10px] text-muted-foreground/50 font-medium">
+                {/* Footer created stamp + duplicate warning */}
+                <div className="flex items-center justify-between border-t border-black/[0.03] dark:border-white/[0.03] mt-4 pt-3.5 text-[10px] text-muted-foreground/60 font-medium">
                   <span>Created: {format(new Date(campaign.created_at), 'MMM dd, yyyy')}</span>
+                  {campaign.promotion_code &&
+                    (codeCounts[campaign.promotion_code.trim().toUpperCase()] || 0) > 1 && (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-400 font-bold">
+                        Duplicate promo code
+                      </span>
+                    )}
                 </div>
               </div>
             );
@@ -455,9 +468,11 @@ const CampaignsList: React.FC<CampaignsListProps> = ({ campaigns }) => {
         open={editOpen}
         onOpenChange={setEditOpen}
         campaign={selected}
+        existingCampaigns={campaigns}
         onSaved={() => {
           queryClient.invalidateQueries({ queryKey: ['promotion-campaigns'] });
           queryClient.invalidateQueries({ queryKey: ['marketing-analytics'] });
+          queryClient.invalidateQueries({ queryKey: ['campaign-reach'] });
         }}
       />
 

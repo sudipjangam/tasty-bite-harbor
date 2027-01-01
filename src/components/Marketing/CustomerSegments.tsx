@@ -19,6 +19,7 @@ interface Customer {
 
 interface CustomerSegmentsProps {
   customers: Customer[];
+  onBlastSegment?: (customerIds: string[], segmentTitle: string) => void;
 }
 
 const THIRTY_DAYS_MS = 30 * 24 * 3600 * 1000;
@@ -37,10 +38,12 @@ const hasBirthdaySoon = (c: Customer): boolean => {
   if (!c.birthday) return false;
   try {
     const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const bday = new Date(c.birthday);
-    const thisYearBday = new Date(now.getFullYear(), bday.getMonth(), bday.getDate());
-    if (thisYearBday < now) thisYearBday.setFullYear(thisYearBday.getFullYear() + 1);
-    const daysUntil = (thisYearBday.getTime() - now.getTime()) / (1000 * 3600 * 24);
+    if (Number.isNaN(bday.getTime())) return false;
+    const thisYearBday = new Date(today.getFullYear(), bday.getMonth(), bday.getDate());
+    if (thisYearBday < today) thisYearBday.setFullYear(thisYearBday.getFullYear() + 1);
+    const daysUntil = (thisYearBday.getTime() - today.getTime()) / (1000 * 3600 * 24);
     return daysUntil >= 0 && daysUntil <= 30;
   } catch { return false; }
 };
@@ -63,7 +66,7 @@ interface SegmentConfig {
   colorHex: string;
 }
 
-const CustomerSegments: React.FC<CustomerSegmentsProps> = ({ customers }) => {
+const CustomerSegments: React.FC<CustomerSegmentsProps> = ({ customers, onBlastSegment }) => {
   const { symbol: currencySymbol } = useCurrencyContext();
   const { toast } = useToast();
   const [expandedSegments, setExpandedSegments] = useState<Set<number>>(new Set([0, 1]));
@@ -168,7 +171,11 @@ const CustomerSegments: React.FC<CustomerSegmentsProps> = ({ customers }) => {
       c.last_visit_date || 'Never',
     ]);
 
-    const csv = [headers.join(','), ...rows.map(r => r.map(f => `"${f}"`).join(','))].join('\n');
+    const esc = (raw: string) => {
+      const guarded = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${guarded.replace(/"/g, '""')}"`;
+    };
+    const csv = [headers.join(','), ...rows.map(r => r.map(f => esc(String(f))).join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -278,6 +285,19 @@ const CustomerSegments: React.FC<CustomerSegmentsProps> = ({ customers }) => {
                     {filtered.length} total
                   </span>
                   
+                  {/* One-click Blast Segment */}
+                  {onBlastSegment && filtered.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onBlastSegment(filtered.map((c) => c.id), seg.title)}
+                      className="px-2.5 h-7 rounded-lg flex items-center gap-1 bg-[#059669] hover:bg-[#047857] text-white text-[10px] font-bold transition-all"
+                      title={`Send WhatsApp blast to ${seg.title}`}
+                    >
+                      <MessageSquare className="h-3 w-3" />
+                      Blast
+                    </button>
+                  )}
+
                   {/* CSV Export */}
                   <button
                     onClick={() => exportSegmentCSV(seg)}

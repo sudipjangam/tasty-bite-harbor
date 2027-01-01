@@ -1,18 +1,58 @@
+import { useQuery } from "@tanstack/react-query";
+import { supabase } from "@/integrations/supabase/client";
+import { useRestaurantId } from "./useRestaurantId";
 
-import { useState, useEffect } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { supabase } from '@/integrations/supabase/client';
+export type DateRange = "7d" | "30d" | "90d" | "all";
 
-export type DateRange = '7d' | '30d' | '90d' | 'all';
+// Single source of truth matching supabase/functions/send-whatsapp-unified/index.ts
+export const WA_RATE_MARKETING = 0.93;
+export const WA_RATE_UTILITY = 0.2;
 
-interface AnalyticsData {
+export function isGhostCustomer(c: { name?: string | null; phone?: string | null }): boolean {
+  const name = String(c.name || "").trim();
+  if (!name) return true;
+  if (/^table\s+/i.test(name)) return true;
+  if (/^t\d+$/i.test(name)) return true;
+  if (/^(pos|takeaway\s*customer|walk[\s-]*in(\s*customer)?|guest|jane\s*doe|test\s*customer)$/i.test(name)) {
+    return true;
+  }
+  return false;
+}
+
+export function hasValidPhone(phone: string | null | undefined): boolean {
+  const digits = String(phone || "").replace(/\D/g, "");
+  return digits.length >= 10;
+}
+
+export interface CampaignRecord {
+  id: string;
+  restaurant_id?: string | null;
+  name: string;
+  description: string | null;
+  status: string;
+  discount_percentage: number;
+  discount_amount: number;
+  promotion_code: string | null;
+  start_date: string;
+  end_date: string;
+  is_active: boolean | null;
+  created_at: string;
+}
+
+export interface MarketingAnalyticsData {
   messagesSent: number;
+  messagesAccepted: number;
+  messagesDelivered: number;
+  messagesFailed: number;
   revenueImpact: number;
   specialOccasions: number;
   campaignPerformance: Array<{
     id: string;
     name: string;
     sent: number;
+    accepted: number;
+    delivered: number;
+    failed: number;
     revenue: number;
     cost: number;
     redemptions: number;
@@ -25,16 +65,20 @@ interface AnalyticsData {
   customerLifetimeValue: number;
   churnRate: number;
   channelStats: {
-    whatsapp: { sent: number; delivered: number; failed: number };
+    whatsapp: { sent: number; accepted: number; delivered: number; failed: number };
     sms: { sent: number; delivered: number; failed: number };
     email: { sent: number; delivered: number; failed: number };
   };
   totalRedemptions: number;
   upcomingBirthdays: number;
+  ghostExcludedCount: number;
 }
 
-const EMPTY_ANALYTICS: AnalyticsData = {
+const EMPTY_ANALYTICS: MarketingAnalyticsData = {
   messagesSent: 0,
+  messagesAccepted: 0,
+  messagesDelivered: 0,
+  messagesFailed: 0,
   revenueImpact: 0,
   specialOccasions: 0,
   campaignPerformance: [],
@@ -45,269 +89,323 @@ const EMPTY_ANALYTICS: AnalyticsData = {
   customerLifetimeValue: 0,
   churnRate: 0,
   channelStats: {
-    whatsapp: { sent: 0, delivered: 0, failed: 0 },
+    whatsapp: { sent: 0, accepted: 0, delivered: 0, failed: 0 },
     sms: { sent: 0, delivered: 0, failed: 0 },
     email: { sent: 0, delivered: 0, failed: 0 },
   },
   totalRedemptions: 0,
   upcomingBirthdays: 0,
+  ghostExcludedCount: 0,
 };
 
 const getDateRangeMs = (range: DateRange): number => {
   switch (range) {
-    case '7d': return 7 * 24 * 3600 * 1000;
-    case '30d': return 30 * 24 * 3600 * 1000;
-    case '90d': return 90 * 24 * 3600 * 1000;
-    case 'all': return 365 * 10 * 24 * 3600 * 1000; // 10 years
+    case "7d":
+      return 7 * 24 * 3600 * 1000;
+    case "30d":
+      return 30 * 24 * 3600 * 1000;
+    case "90d":
+      return 90 * 24 * 3600 * 1000;
+    case "all":
+      return 365 * 10 * 24 * 3600 * 1000;
   }
 };
 
-export const useMarketingData = (dateRange: DateRange = '30d') => {
-  const [restaurantId, setRestaurantId] = useState<string | null>(null);
+export const useMarketingData = (dateRange: DateRange = "30d") => {
+  const { restaurantId } = useRestaurantId();
 
-  useEffect(() => {
-    const fetchRestaurantId = async () => {
-      try {
-        const { data: { user } } = await supabase.auth.getUser();
-        if (!user) return;
-        const { data: profile } = await supabase
-          .from('profiles')
-          .select('restaurant_id')
-          .eq('id', user.id)
-          .single();
-        if (profile?.restaurant_id) setRestaurantId(profile.restaurant_id);
-      } catch (error) {
-        console.error('Error fetching restaurant ID:', error);
-      }
-    };
-    fetchRestaurantId();
-  }, []);
-
-  // Campaigns
   const { data: campaigns = [], isLoading: campaignsLoading } = useQuery({
-    queryKey: ['promotion-campaigns', restaurantId],
+    queryKey: ["promotion-campaigns", restaurantId],
     queryFn: async () => {
       if (!restaurantId) return [];
       const { data, error } = await supabase
-        .from('promotion_campaigns')
-        // Egress fix: select only columns displayed/used in campaign UI
-        .select('id, name, description, status, discount_percentage, discount_amount, promotion_code, start_date, end_date, is_active, created_at')
-        .eq('restaurant_id', restaurantId)
-        .order('created_at', { ascending: false });
+        .from("promotion_campaigns")
+        .select(
+          "id, restaurant_id, name, description, status, discount_percentage, discount_amount, promotion_code, start_date, end_date, is_active, created_at",
+        )
+        .eq("restaurant_id", restaurantId)
+        .order("created_at", { ascending: false });
       if (error) throw error;
-      return data;
+      return (data || []) as CampaignRecord[];
     },
     enabled: !!restaurantId,
   });
 
-  // Customers — filter out walk-in table ghost records
-  const { data: customers = [], isLoading: customersLoading } = useQuery({
-    queryKey: ['customers-marketing', restaurantId],
+  const {
+    data: customersRaw = [],
+    isLoading: customersLoading,
+    error: customersError,
+    refetch: refetchCustomers,
+  } = useQuery({
+    queryKey: ["customers-marketing", restaurantId],
     queryFn: async () => {
       if (!restaurantId) return [];
-      const { data, error } = await supabase
-        .from('customers')
-        // Egress fix: select only columns needed for marketing (campaign targeting, display)
-        .select('id, name, phone, email, loyalty_points, loyalty_tier_id, visit_count, total_spent, last_visit_date, loyalty_enrolled')
-        .eq('restaurant_id', restaurantId)
-        .order('created_at', { ascending: false })
-        .limit(1000);
-      if (error) {
-        console.error('Customers query error:', error.message);
-        return [];
+      const rows: any[] = [];
+      const pageSize = 1000;
+      for (let page = 0; page < 50; page++) {
+        const from = page * pageSize;
+        const { data, error } = await supabase
+          .from("customers")
+          .select(
+            "id, name, phone, email, loyalty_points, loyalty_tier_id, visit_count, total_spent, last_visit_date, loyalty_enrolled, birthday",
+          )
+          .eq("restaurant_id", restaurantId)
+          .order("created_at", { ascending: false })
+          .range(from, from + pageSize - 1);
+        if (error) throw error;
+        const batch = data || [];
+        rows.push(...batch);
+        if (batch.length < pageSize) break;
       }
-      // Filter out auto-created walk-in records (names like "Table T2", "Table Stone1")
-      return (data || []).filter(
-        (c) => !(/^table\s/i.test(c.name || ''))
-      );
+      return rows;
     },
     enabled: !!restaurantId,
   });
 
-  // Analytics — uses dateRange param
-  const { data: analytics = EMPTY_ANALYTICS, isLoading: analyticsLoading } = useQuery({
-    queryKey: ['marketing-analytics', restaurantId, dateRange],
-    queryFn: async (): Promise<AnalyticsData> => {
+  const customers = customersRaw.filter((c) => !isGhostCustomer(c));
+  const ghostExcludedCount = customersRaw.length - customers.length;
+
+  const {
+    data: analytics = EMPTY_ANALYTICS,
+    isLoading: analyticsLoading,
+    error: analyticsError,
+    refetch: refetchAnalytics,
+  } = useQuery({
+    queryKey: ["marketing-analytics", restaurantId, dateRange],
+    queryFn: async (): Promise<MarketingAnalyticsData> => {
       if (!restaurantId) return EMPTY_ANALYTICS;
 
       const rangeMs = getDateRangeMs(dateRange);
-      const rangeStart = new Date(Date.now() - rangeMs);
-      const previousStart = new Date(Date.now() - rangeMs * 2);
+      const nowMs = Date.now();
+      const rangeStart = new Date(nowMs - rangeMs);
+      const previousStart = new Date(nowMs - rangeMs * 2);
 
-      // ── Sent Promotions (all time, for campaign perf) ──
-      const { data: allSentPromotions } = await supabase
-        .from('sent_promotions')
-        // Egress fix: select only columns needed for analytics calculation
-        .select('id, promotion_campaign_id, sent_date, sent_status, sent_method')
-        .eq('restaurant_id', restaurantId);
-
-      // Recent sends for messagesSent stat
-      const { data: recentPromotions } = await supabase
-        .from('sent_promotions')
-        .select('id, promotion_campaign_id, sent_date, sent_status, sent_method')
-        .eq('restaurant_id', restaurantId)
-        .gte('sent_date', rangeStart.toISOString());
-
-      const { data: previousPromotions } = await supabase
-        .from('sent_promotions')
-        .select('id, promotion_campaign_id, sent_date, sent_status, sent_method')
-        .eq('restaurant_id', restaurantId)
-        .gte('sent_date', previousStart.toISOString())
-        .lt('sent_date', rangeStart.toISOString());
-
-      // ── Get all campaign promo codes for matching ──
-      const { data: allCampaigns } = await supabase
-        .from('promotion_campaigns')
-        .select('id, name, promotion_code, discount_percentage, discount_amount')
-        .eq('restaurant_id', restaurantId);
-
-      const promoCodes = (allCampaigns || [])
-        .filter(c => c.promotion_code)
-        .map(c => c.promotion_code!.toLowerCase());
-
-      // ── Orders with promo-code-linked discounts (real attribution) ──
-      // We look at discount_notes which contains the applied promo code name
-      const { data: recentOrders } = await supabase
-        .from('orders')
-        .select('id, total, discount_amount, discount_notes, discount_percentage, created_at')
-        .eq('restaurant_id', restaurantId)
-        .gte('created_at', rangeStart.toISOString());
-
-      const { data: previousOrders } = await supabase
-        .from('orders')
-        .select('id, total, discount_amount, discount_notes, discount_percentage')
-        .eq('restaurant_id', restaurantId)
-        .gte('created_at', previousStart.toISOString())
-        .lt('created_at', rangeStart.toISOString());
-
-      // Filter orders that have a matching campaign promo code in discount_notes
-      const isPromoLinked = (order: any): boolean => {
-        if (!order.discount_amount || order.discount_amount <= 0) return false;
-        if (!order.discount_notes) return false;
-        const notes = order.discount_notes.toLowerCase();
-        return promoCodes.some(code => notes.includes(code));
+      const fetchAll = async <T,>(
+        build: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>,
+      ): Promise<T[]> => {
+        const out: T[] = [];
+        const pageSize = 1000;
+        for (let page = 0; page < 50; page++) {
+          const from = page * pageSize;
+          const { data, error } = await build(from, from + pageSize - 1);
+          if (error) throw error;
+          const batch = data || [];
+          out.push(...batch);
+          if (batch.length < pageSize) break;
+        }
+        return out;
       };
 
-      const promoLinkedOrders = (recentOrders || []).filter(isPromoLinked);
-      const previousPromoLinked = (previousOrders || []).filter(isPromoLinked);
+      const matchesPromoCode = (notesRaw: unknown, code: string): boolean => {
+        if (!notesRaw || !code) return false;
+        const escaped = code.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const re = new RegExp(`(?<![a-z0-9_])${escaped}(?![a-z0-9_])`, "i");
+        return re.test(String(notesRaw));
+      };
 
-      // Also count orders with any discount as fallback revenue (but separate metric)
-      const allDiscountedOrders = (recentOrders || []).filter(
-        o => o.discount_amount && o.discount_amount > 0
+      const [
+        waSends,
+        templatesRes,
+        allCampaignsRes,
+        recentOrders,
+        previousOrders,
+        allCustomers,
+        reservationsRes,
+      ] = await Promise.all([
+        fetchAll<{
+          id: string;
+          campaign_id: string | null;
+          template_name: string | null;
+          status: string | null;
+          sent_at: string | null;
+          created_at: string | null;
+        }>((from, to) =>
+          supabase
+            .from("whatsapp_campaign_sends" as any)
+            .select("id, campaign_id, template_name, status, sent_at, created_at")
+            .eq("restaurant_id", restaurantId)
+            .gte("created_at", previousStart.toISOString())
+            .order("created_at", { ascending: false })
+            .range(from, to),
+        ),
+        supabase
+          .from("whatsapp_templates" as any)
+          .select("name, category")
+          .eq("restaurant_id", restaurantId),
+        supabase
+          .from("promotion_campaigns")
+          .select("id, name, promotion_code, discount_percentage, discount_amount")
+          .eq("restaurant_id", restaurantId),
+        fetchAll<any>((from, to) =>
+          supabase
+            .from("orders")
+            .select("id, total, status, discount_amount, discount_notes, created_at")
+            .eq("restaurant_id", restaurantId)
+            .neq("status", "cancelled")
+            .gte("created_at", rangeStart.toISOString())
+            .order("created_at", { ascending: false })
+            .range(from, to),
+        ),
+        fetchAll<any>((from, to) =>
+          supabase
+            .from("orders")
+            .select("id, total, status, discount_amount, discount_notes, created_at")
+            .eq("restaurant_id", restaurantId)
+            .neq("status", "cancelled")
+            .gte("created_at", previousStart.toISOString())
+            .lt("created_at", rangeStart.toISOString())
+            .order("created_at", { ascending: false })
+            .range(from, to),
+        ),
+        fetchAll<any>((from, to) =>
+          supabase
+            .from("customers")
+            .select("id, visit_count, total_spent, last_visit_date, name, phone, birthday")
+            .eq("restaurant_id", restaurantId)
+            .order("created_at", { ascending: false })
+            .range(from, to),
+        ),
+        supabase
+          .from("reservations")
+          .select("special_occasion")
+          .eq("restaurant_id", restaurantId)
+          .not("special_occasion", "is", null),
+      ]);
+
+      if (templatesRes.error) throw templatesRes.error;
+      if (allCampaignsRes.error) throw allCampaignsRes.error;
+      if (reservationsRes.error) throw reservationsRes.error;
+      const tplCategoryMap = new Map<string, string>();
+      for (const t of (templatesRes.data || []) as any[]) {
+        if (t?.name) tplCategoryMap.set(String(t.name), String(t.category || "UTILITY").toUpperCase());
+      }
+      const rateFor = (tplName: string | null | undefined) =>
+        tplCategoryMap.get(String(tplName || "")) === "MARKETING"
+          ? WA_RATE_MARKETING
+          : WA_RATE_UTILITY;
+
+      const sendTime = (row: { sent_at: string | null; created_at: string | null }) =>
+        new Date(row.sent_at || row.created_at || 0).getTime();
+
+      const recentSends = waSends.filter((s) => sendTime(s) >= rangeStart.getTime());
+      const prevSends = waSends.filter(
+        (s) => sendTime(s) >= previousStart.getTime() && sendTime(s) < rangeStart.getTime(),
       );
 
-      // ── All recent orders for avg order value ──
-      const avgOrderValue = recentOrders && recentOrders.length > 0
-        ? recentOrders.reduce((sum, o) => sum + (o.total || 0), 0) / recentOrders.length
-        : 0;
+      let messagesAccepted = 0;
+      let messagesDelivered = 0;
+      let messagesFailed = 0;
+      for (const s of recentSends) {
+        const st = String(s.status || "").toLowerCase();
+        if (st === "delivered" || st === "read") messagesDelivered++;
+        else if (st === "failed") messagesFailed++;
+        else messagesAccepted++;
+      }
 
-      // ── Customer metrics ──
-      const { data: allCustomers } = await supabase
-        .from('customers')
-        .select('visit_count, total_spent, last_visit_date, name, birthday')
-        .eq('restaurant_id', restaurantId);
+      const allCampaigns = (allCampaignsRes.data || []) as Array<{
+        id: string;
+        name: string;
+        promotion_code: string | null;
+      }>;
+      const promoCodes = allCampaigns
+        .map((c) => (c.promotion_code || "").trim().toLowerCase())
+        .filter((c) => c.length > 0);
 
-      const realCustomers = (allCustomers || []).filter(
-        (c) => !(/^table\s/i.test(c.name || ''))
-      );
+      const isPromoLinked = (order: any): boolean => {
+        if (!order.discount_notes) return false;
+        return promoCodes.some((code) => matchesPromoCode(order.discount_notes, code));
+      };
 
-      const totalCustomers = realCustomers.length;
-      const repeatCustomers = realCustomers.filter(c => (c.visit_count || 0) > 1).length;
-      const repeatRate = totalCustomers > 0 ? (repeatCustomers / totalCustomers * 100) : 0;
+      const promoLinkedOrders = recentOrders.filter(isPromoLinked);
+      const previousPromoLinked = previousOrders.filter(isPromoLinked);
 
-      const avgLifetimeValue = totalCustomers > 0
-        ? realCustomers.reduce((sum, c) => sum + (c.total_spent || 0), 0) / totalCustomers
-        : 0;
+      const avgOrderValue =
+        recentOrders.length > 0
+          ? recentOrders.reduce((s, o) => s + (Number(o.total) || 0), 0) / recentOrders.length
+          : 0;
 
-      // Churn
-      const activeCustomers = realCustomers.filter(c => {
+      const realCustomers = allCustomers.filter((c) => !isGhostCustomer(c));
+      const totalCust = realCustomers.length;
+      const repeatCustomers = realCustomers.filter((c) => (c.visit_count || 0) > 1).length;
+      const repeatRate = totalCust > 0 ? (repeatCustomers / totalCust) * 100 : 0;
+      const avgLifetimeValue =
+        totalCust > 0
+          ? realCustomers.reduce((s, c) => s + (Number(c.total_spent) || 0), 0) / totalCust
+          : 0;
+      const activeCustomers = realCustomers.filter((c) => {
         if (!c.last_visit_date) return false;
-        const daysSince = (Date.now() - new Date(c.last_visit_date).getTime()) / (1000 * 3600 * 24);
+        const daysSince = (nowMs - new Date(c.last_visit_date).getTime()) / (1000 * 3600 * 24);
         return daysSince <= 30;
       }).length;
-      const churnRate = totalCustomers > 0 ? ((totalCustomers - activeCustomers) / totalCustomers * 100) : 0;
+      const churnRate = totalCust > 0 ? ((totalCust - activeCustomers) / totalCust) * 100 : 0;
 
-      // Upcoming birthdays (next 30 days)
       const now = new Date();
-      const upcomingBirthdays = realCustomers.filter(c => {
+      const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const upcomingBirthdays = realCustomers.filter((c) => {
         if (!c.birthday) return false;
-        try {
-          const bday = new Date(c.birthday);
-          const thisYearBday = new Date(now.getFullYear(), bday.getMonth(), bday.getDate());
-          if (thisYearBday < now) thisYearBday.setFullYear(thisYearBday.getFullYear() + 1);
-          const daysUntil = (thisYearBday.getTime() - now.getTime()) / (1000 * 3600 * 24);
-          return daysUntil >= 0 && daysUntil <= 30;
-        } catch { return false; }
+        const bday = new Date(c.birthday);
+        if (Number.isNaN(bday.getTime())) return false;
+        const next = new Date(todayStart.getFullYear(), bday.getMonth(), bday.getDate());
+        if (next < todayStart) {
+          next.setFullYear(next.getFullYear() + 1);
+        }
+        const daysUntil = (next.getTime() - todayStart.getTime()) / (1000 * 3600 * 24);
+        return daysUntil >= 0 && daysUntil <= 30;
       }).length;
 
-      // ── Reservations with special occasions ──
-      const { data: reservations } = await supabase
-        .from('reservations')
-        .select('special_occasion')
-        .eq('restaurant_id', restaurantId)
-        .not('special_occasion', 'is', null);
+      const messagesSent = recentSends.length;
+      const messageGrowth =
+        prevSends.length > 0 ? ((messagesSent - prevSends.length) / prevSends.length) * 100 : 0;
 
-      // ── Messages ──
-      const messagesSent = recentPromotions?.length || 0;
-      const previousMessagesSent = previousPromotions?.length || 0;
-      const messageGrowth = previousMessagesSent > 0
-        ? ((messagesSent - previousMessagesSent) / previousMessagesSent * 100)
-        : 0;
+      const recentRevenue = promoLinkedOrders.reduce((s, o) => s + (Number(o.total) || 0), 0);
+      const previousRevenue = previousPromoLinked.reduce((s, o) => s + (Number(o.total) || 0), 0);
+      const revenueGrowth =
+        previousRevenue > 0 ? ((recentRevenue - previousRevenue) / previousRevenue) * 100 : 0;
 
-      // ── Revenue from promo-linked orders only ──
-      const recentRevenue = promoLinkedOrders.reduce((sum, o) => sum + (o.total || 0), 0);
-      const previousRevenue = previousPromoLinked.reduce((sum, o) => sum + (o.total || 0), 0);
-      const revenueGrowth = previousRevenue > 0
-        ? ((recentRevenue - previousRevenue) / previousRevenue * 100)
-        : 0;
-
-      // ── Real Channel Stats from sent_promotions ──
-      const channelStats = {
-        whatsapp: { sent: 0, delivered: 0, failed: 0 },
-        sms: { sent: 0, delivered: 0, failed: 0 },
-        email: { sent: 0, delivered: 0, failed: 0 },
-      };
-
-      (allSentPromotions || []).forEach((sp: any) => {
-        const channel = (sp.sent_method || sp.channel || 'whatsapp').toLowerCase();
-        const status = (sp.sent_status || sp.status || 'sent').toLowerCase();
-        if (channel in channelStats) {
-          const ch = channelStats[channel as keyof typeof channelStats];
-          ch.sent++;
-          if (status === 'delivered' || status === 'sent') ch.delivered++;
-          if (status === 'failed') ch.failed++;
+      const campaignPerformance = allCampaigns.map((campaign) => {
+        const sends = recentSends.filter((sp) => sp.campaign_id === campaign.id);
+        let accepted = 0;
+        let delivered = 0;
+        let failed = 0;
+        let cost = 0;
+        for (const s of sends) {
+          const st = String(s.status || "").toLowerCase();
+          if (st === "delivered" || st === "read") {
+            delivered++;
+            cost += rateFor(s.template_name);
+          } else if (st === "failed") {
+            failed++;
+            // Messages accepted by Meta (sent_at set) were already deducted from wallet
+            // even if a later webhook marks delivery as failed (no auto-refund).
+            if (s.sent_at) {
+              cost += rateFor(s.template_name);
+            }
+          } else {
+            accepted++;
+            cost += rateFor(s.template_name);
+          }
         }
-      });
 
-      // ── Campaign performance with real redemption tracking ──
-      const MSG_COST_UTILITY = 0.12;
-      const MSG_COST_MARKETING = 0.90;
-
-      const campaignPerformance = (allCampaigns || []).map(campaign => {
-        const sends = (allSentPromotions || []).filter(
-          (sp: any) => sp.promotion_campaign_id === campaign.id
-        );
-        const sent = sends.length;
-        const cost = Math.round(sent * MSG_COST_UTILITY * 100) / 100;
-
-        // Real redemptions: count orders where discount_notes contains this campaign's promo code
         let redemptions = 0;
         let revenue = 0;
-        if (campaign.promotion_code) {
-          const code = campaign.promotion_code.toLowerCase();
-          const redeemedOrders = (recentOrders || []).filter(o =>
-            o.discount_notes && o.discount_notes.toLowerCase().includes(code)
+        const code = (campaign.promotion_code || "").trim().toLowerCase();
+        if (code) {
+          const redeemedOrders = recentOrders.filter(
+            (o) => o.discount_notes && matchesPromoCode(o.discount_notes, code),
           );
           redemptions = redeemedOrders.length;
-          revenue = redeemedOrders.reduce((sum, o) => sum + (o.total || 0), 0);
+          revenue = redeemedOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
         }
 
         return {
           id: campaign.id,
           name: campaign.name,
-          sent,
+          sent: sends.length,
+          accepted,
+          delivered,
+          failed,
           revenue: Math.round(revenue),
-          cost,
+          cost: Math.round(cost * 100) / 100,
           redemptions,
           promoCode: campaign.promotion_code || null,
         };
@@ -317,8 +415,11 @@ export const useMarketingData = (dateRange: DateRange = '30d') => {
 
       return {
         messagesSent,
-        revenueImpact: Math.round(recentRevenue || allDiscountedOrders.reduce((s, o) => s + (o.total || 0), 0)),
-        specialOccasions: reservations?.length || 0,
+        messagesAccepted,
+        messagesDelivered,
+        messagesFailed,
+        revenueImpact: Math.round(recentRevenue),
+        specialOccasions: reservationsRes.data?.length || 0,
         campaignPerformance,
         messageGrowth: Math.round(messageGrowth * 10) / 10,
         revenueGrowth: Math.round(revenueGrowth * 10) / 10,
@@ -326,15 +427,37 @@ export const useMarketingData = (dateRange: DateRange = '30d') => {
         repeatCustomerRate: Math.round(repeatRate * 10) / 10,
         customerLifetimeValue: Math.round(avgLifetimeValue),
         churnRate: Math.round(churnRate * 10) / 10,
-        channelStats,
+        channelStats: {
+          whatsapp: {
+            sent: messagesSent,
+            accepted: messagesAccepted,
+            delivered: messagesDelivered,
+            failed: messagesFailed,
+          },
+          sms: { sent: 0, delivered: 0, failed: 0 },
+          email: { sent: 0, delivered: 0, failed: 0 },
+        },
         totalRedemptions,
         upcomingBirthdays,
+        ghostExcludedCount: allCustomers.length - realCustomers.length,
       };
     },
     enabled: !!restaurantId,
   });
 
   const isLoading = campaignsLoading || customersLoading || analyticsLoading;
-
-  return { campaigns, customers, analytics, isLoading, restaurantId };
+  return {
+    campaigns,
+    customers,
+    ghostExcludedCount,
+    analytics,
+    isLoading,
+    restaurantId,
+    analyticsError,
+    customersError,
+    refetch: () => {
+      refetchCustomers();
+      refetchAnalytics();
+    },
+  };
 };

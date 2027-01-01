@@ -25,7 +25,7 @@ interface MarketingAnalyticsProps {
     customerLifetimeValue?: number;
     churnRate?: number;
     channelStats?: {
-      whatsapp: { sent: number; delivered: number; failed: number };
+      whatsapp: { sent: number; accepted?: number; delivered: number; failed: number };
       sms: { sent: number; delivered: number; failed: number };
       email: { sent: number; delivered: number; failed: number };
     };
@@ -68,15 +68,16 @@ const MarketingAnalytics: React.FC<MarketingAnalyticsProps> = ({ analytics, date
   } = analytics;
   const { symbol: currencySymbol } = useCurrencyContext();
 
-  // Calculate real channel rates from data
+  // Calculate real channel acceptance/delivery rates honestly
+  const waTotal = channelStats?.whatsapp.sent || 0;
+  const waOk = (channelStats?.whatsapp.accepted || 0) + (channelStats?.whatsapp.delivered || 0);
   const channels = channelStats ? [
     {
       name: 'WhatsApp',
-      sent: channelStats.whatsapp.sent,
-      rate: channelStats.whatsapp.sent > 0
-        ? Math.round((channelStats.whatsapp.delivered / channelStats.whatsapp.sent) * 100)
-        : 0,
-      barClass: 'bg-gradient-to-r from-emerald-500 to-teal-400',
+      sent: waTotal,
+      rate: waTotal > 0 ? Math.round((waOk / waTotal) * 100) : 0,
+      detail: `${channelStats.whatsapp.accepted || 0} accepted • ${channelStats.whatsapp.delivered} delivered • ${channelStats.whatsapp.failed} failed`,
+      barClass: 'bg-gradient-to-r from-[#059669] to-[#10b981]',
     },
     {
       name: 'SMS',
@@ -84,7 +85,8 @@ const MarketingAnalytics: React.FC<MarketingAnalyticsProps> = ({ analytics, date
       rate: channelStats.sms.sent > 0
         ? Math.round((channelStats.sms.delivered / channelStats.sms.sent) * 100)
         : 0,
-      barClass: 'bg-gradient-to-r from-amber-500 to-orange-400',
+      detail: `${channelStats.sms.delivered} delivered`,
+      barClass: 'bg-gradient-to-r from-[#c2410c] to-[#ea580c]',
     },
     {
       name: 'Email',
@@ -92,7 +94,8 @@ const MarketingAnalytics: React.FC<MarketingAnalyticsProps> = ({ analytics, date
       rate: channelStats.email.sent > 0
         ? Math.round((channelStats.email.delivered / channelStats.email.sent) * 100)
         : 0,
-      barClass: 'bg-gradient-to-r from-blue-500 to-cyan-400',
+      detail: `${channelStats.email.delivered} delivered`,
+      barClass: 'bg-gradient-to-r from-[#0f2547] to-[#1d4ed8]',
     },
   ] : [];
 
@@ -276,11 +279,11 @@ const MarketingAnalytics: React.FC<MarketingAnalyticsProps> = ({ analytics, date
                   <div className="flex items-center justify-between mb-1.5">
                     <span className="text-sm font-medium text-muted-foreground">{ch.name}</span>
                     <div className="flex items-center gap-3">
-                      <span className="text-xs text-muted-foreground/50">
-                        {ch.sent} sent
+                      <span className="text-xs text-muted-foreground">
+                        {ch.sent} sent {ch.detail ? `(${ch.detail})` : ''}
                       </span>
                       <span className="text-sm font-bold text-foreground">
-                        {ch.rate}% delivered
+                        {ch.rate}%
                       </span>
                     </div>
                   </div>

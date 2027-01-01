@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useRestaurantId } from "@/hooks/useRestaurantId";
+import { isGhostCustomer, hasValidPhone } from "@/hooks/useMarketingData";
 
 export interface LoyaltyTier {
   id: string;
@@ -57,25 +58,36 @@ export const useWhatsAppCampaigns = () => {
     enabled: !!restaurantId,
   });
 
-  // Fetch customers with phone numbers (join loyalty_tiers for tier name)
+  // Fetch all customers with valid phone numbers (paginated beyond PostgREST 1,000-row cap)
   const { data: customers = [], isLoading: customersLoading } = useQuery({
     queryKey: ["wa-customers", restaurantId],
     queryFn: async () => {
       if (!restaurantId) return [];
-      const { data, error } = await supabase
-        .from("customers")
-        .select(
-          "id, name, phone, loyalty_tier_id, total_spent, visit_count, loyalty_points, loyalty_tiers(name)",
-        )
-        .eq("restaurant_id", restaurantId)
-        .not("phone", "is", null)
-        .order("name");
-      if (error) throw error;
-      // Map the joined tier name to a flat field
-      return (data || []).map((c: any) => ({
-        ...c,
-        loyalty_tier: c.loyalty_tiers?.name || null,
-      })) as WhatsAppCustomer[];
+      const rows: any[] = [];
+      const pageSize = 1000;
+      for (let page = 0; page < 50; page++) {
+        const from = page * pageSize;
+        const { data, error } = await supabase
+          .from("customers")
+          .select(
+            "id, name, phone, loyalty_tier_id, total_spent, visit_count, loyalty_points, loyalty_tiers(name)",
+          )
+          .eq("restaurant_id", restaurantId)
+          .not("phone", "is", null)
+          .order("name")
+          .range(from, from + pageSize - 1);
+        if (error) throw error;
+        const batch = data || [];
+        rows.push(...batch);
+        if (batch.length < pageSize) break;
+      }
+      // Filter out ghost records (Table X, T3, POS, Takeaway Customer, etc.) and keep valid phones
+      return rows
+        .filter((c: any) => !isGhostCustomer(c) && hasValidPhone(c.phone))
+        .map((c: any) => ({
+          ...c,
+          loyalty_tier: c.loyalty_tiers?.name || null,
+        })) as WhatsAppCustomer[];
     },
     enabled: !!restaurantId,
   });
@@ -270,6 +282,10 @@ export const useWhatsAppCampaigns = () => {
         );
 
         if (error) throw error;
+        // send-whatsapp-unified returns HTTP 200 with { success: false, error } on wallet/provider rejections.
+        if (!data || data.success === false) {
+          throw new Error(data?.error || "WhatsApp message rejected by provider");
+        }
 
         results.success++;
       } catch (err) {
@@ -287,28 +303,30 @@ export const useWhatsAppCampaigns = () => {
       }
     }
 
-    // Refresh send history
+    // Refresh send history and marketing analytics
     queryClient.invalidateQueries({ queryKey: ["wa-send-history"] });
+    queryClient.invalidateQueries({ queryKey: ["marketing-analytics"] });
+    queryClient.invalidateQueries({ queryKey: ["campaign-reach"] });
 
     return results;
   };
 
-  // Analytics from send history
+  // Honest status split matching broadcast history filters
+  const acceptedCount = sendHistory.filter((s) => s.status === "sent").length;
+  const deliveredCount = sendHistory.filter(
+    (s) => s.status === "delivered" || s.status === "read",
+  ).length;
+  const failedCount = sendHistory.filter((s) => s.status === "failed").length;
   const analytics = {
     totalSent: sendHistory.length,
-    successful: sendHistory.filter(
-      (s) => s.status === "sent" || s.status === "delivered",
-    ).length,
-    failed: sendHistory.filter((s) => s.status === "failed").length,
-    delivered: sendHistory.filter((s) => s.status === "delivered").length,
+    accepted: acceptedCount,
+    successful: deliveredCount,
+    failed: failedCount,
+    delivered: deliveredCount,
     read: sendHistory.filter((s) => s.status === "read").length,
     deliveryRate:
       sendHistory.length > 0
-        ? Math.round(
-            (sendHistory.filter((s) => s.status !== "failed").length /
-              sendHistory.length) *
-              100,
-          )
+        ? Math.round(((acceptedCount + deliveredCount) / sendHistory.length) * 100)
         : 0,
   };
 

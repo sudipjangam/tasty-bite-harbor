@@ -24,7 +24,7 @@ import {
   WhatsAppCustomer,
 } from "@/hooks/useWhatsAppCampaigns";
 import { useWhatsAppTemplates } from "@/hooks/useWhatsAppTemplates";
-import TemplateManager from "./TemplateManager";
+import { WA_RATE_MARKETING, WA_RATE_UTILITY, hasValidPhone } from "@/hooks/useMarketingData";
 import { MarketingWallet } from "./Wallet/MarketingWallet";
 import {
   MessageSquare,
@@ -53,7 +53,25 @@ import { format } from "date-fns";
 
 const DEFAULT_FOOTER = "billed by Swadeshi Solutions";
 
-const WhatsAppCampaigns: React.FC = () => {
+interface WhatsAppCampaignsProps {
+  prefillCampaignId?: string | null;
+  prefillPromoCode?: string;
+  prefillOfferText?: string;
+  prefillCustomerIds?: string[];
+  prefillAudienceLabel?: string;
+  prefillNonce?: number;
+  onClearPrefill?: () => void;
+}
+
+const WhatsAppCampaigns: React.FC<WhatsAppCampaignsProps> = ({
+  prefillCampaignId,
+  prefillPromoCode,
+  prefillOfferText,
+  prefillCustomerIds,
+  prefillAudienceLabel,
+  prefillNonce,
+  onClearPrefill,
+}) => {
   const { toast } = useToast();
   const { symbol: currencySymbol } = useCurrencyContext();
   const {
@@ -85,6 +103,8 @@ const WhatsAppCampaigns: React.FC = () => {
   const [showRecipients, setShowRecipients] = useState(false);
   const [recipientSearch, setRecipientSearch] = useState("");
   const [promoCode, setPromoCode] = useState("");
+  const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(null);
+  const [audienceLabel, setAudienceLabel] = useState<string>("");
   const [campaignErrors, setCampaignErrors] = useState<string[]>([]);
   const [showErrors, setShowErrors] = useState(false);
   const [walletBalance, setWalletBalance] = useState(0);
@@ -121,24 +141,61 @@ const WhatsAppCampaigns: React.FC = () => {
   }, [selectAll, selectedTierIds, includeUntiered, customers, getCustomersByTiers, individualCustomerIds]);
 
   const customersWithPhone = useMemo(
-    () => targetCustomers.filter((c) => c.phone && c.phone.trim().length >= 10),
+    () => targetCustomers.filter((c) => hasValidPhone(c.phone)),
     [targetCustomers],
   );
 
   // Filtered customers for the multi-select picker
   const filteredPickerCustomers = useMemo(() => {
-    if (!customerSearchQuery) return customers.filter(c => c.phone && c.phone.trim().length >= 10);
+    if (!customerSearchQuery) return customers.filter(c => hasValidPhone(c.phone));
     const q = customerSearchQuery.toLowerCase();
-    return customers.filter(c => 
-      c.phone && c.phone.trim().length >= 10 &&
+    return customers.filter(c =>
+      hasValidPhone(c.phone) &&
       ((c.name || "").toLowerCase().includes(q) || (c.phone || "").includes(q))
     );
   }, [customers, customerSearchQuery]);
 
-  // Calculate cost based on template category (UTILITY: ₹0.12, MARKETING: ₹0.90) — case insensitive
+  // Clear campaign/audience context when switching outlets
+  React.useEffect(() => {
+    setSelectedCampaignId(null);
+    setPromoCode("");
+    setDiscountText("");
+    setAudienceLabel("");
+    setIndividualCustomerIds(new Set());
+    setSelectAll(true);
+  }, [restaurantId]);
+
+  // Sync 1-click handoff values from Campaigns or Segments tab
+  React.useEffect(() => {
+    if (!prefillNonce) return;
+    if (prefillCustomerIds && prefillCustomerIds.length > 0) {
+      setSelectAll(false);
+      setSelectedTierIds([]);
+      setIncludeUntiered(false);
+      setIndividualCustomerIds(new Set(prefillCustomerIds));
+      setAudienceLabel(prefillAudienceLabel || "Selected Segment");
+    } else {
+      // Campaign handoff: always reset both code and offer so prior campaign values never leak
+      setSelectedCampaignId(prefillCampaignId || null);
+      setPromoCode(prefillPromoCode || "");
+      setDiscountText(prefillOfferText || "");
+      setAudienceLabel("");
+    }
+    onClearPrefill?.();
+  }, [
+    prefillNonce,
+    prefillCampaignId,
+    prefillPromoCode,
+    prefillOfferText,
+    prefillCustomerIds,
+    prefillAudienceLabel,
+    onClearPrefill,
+  ]);
+
+  // Calculate cost using single source of truth rates matching send-whatsapp-unified
   const selectedTemplateObj = approvedTemplates.find(t => t.name === selectedTemplate);
   const isMarketingTemplate = selectedTemplateObj?.category?.toUpperCase() === 'MARKETING';
-  const costPerMsg = isMarketingTemplate ? 0.90 : 0.12;
+  const costPerMsg = isMarketingTemplate ? WA_RATE_MARKETING : WA_RATE_UTILITY;
   const estimatedCost = customersWithPhone.length * costPerMsg;
 
   const handleTierToggle = (tierId: string) => {
@@ -160,6 +217,7 @@ const WhatsAppCampaigns: React.FC = () => {
     setSelectedTierIds([]);
     setIncludeUntiered(false);
     setIndividualCustomerIds(new Set());
+    setAudienceLabel("");
   };
 
   const toggleIndividualCustomer = (customerId: string) => {
@@ -214,7 +272,7 @@ const WhatsAppCampaigns: React.FC = () => {
       setCampaignErrors([]);
       const results = await sendCampaign(
         customersWithPhone,
-        null,
+        selectedCampaignId,
         promoCode || undefined,
         discountText || promoMessage || undefined,
         (sent, total) => setSendProgress({ sent, total }),
@@ -229,7 +287,7 @@ const WhatsAppCampaigns: React.FC = () => {
       if (results.success > 0) {
         toast({
           title: "Campaign Sent! ✅",
-          description: `${results.success} message${results.success > 1 ? "s" : ""} sent successfully${results.failed > 0 ? `, ${results.failed} failed` : ""}.`,
+          description: `${results.success} message${results.success > 1 ? "s" : ""} accepted by WhatsApp${results.failed > 0 ? `, ${results.failed} failed` : ""}.`,
         });
       }
 
@@ -261,7 +319,7 @@ const WhatsAppCampaigns: React.FC = () => {
       customer_name: customersWithPhone[0]?.name || "John Doe",
       restaurant_name: restaurant?.name || "Tasty Bite Harbor",
       amount: discountText || "20% Off",
-      discount_code: "SAVE20",
+      discount_code: promoCode || "SAVE20",
       order_date: new Date().toLocaleDateString("en-IN", {
         day: "2-digit",
         month: "short",
@@ -356,11 +414,18 @@ const WhatsAppCampaigns: React.FC = () => {
       textColor: "text-blue-500 dark:text-blue-400",
     },
     {
+      title: "Accepted",
+      value: analytics.accepted,
+      gradient: "from-[#1e3a8a] to-[#0284c7] shadow-sm",
+      icon: <Clock className="h-5 w-5 text-white" />,
+      textColor: "text-[#1e3a8a] dark:text-blue-400",
+    },
+    {
       title: "Delivered",
-      value: analytics.successful,
-      gradient: "from-green-600 to-emerald-400 shadow-[0_0_15px_rgba(52,211,153,0.3)]",
+      value: analytics.delivered,
+      gradient: "from-[#065f46] to-[#10b981] shadow-sm",
       icon: <CheckCircle2 className="h-5 w-5 text-white" />,
-      textColor: "text-green-500 dark:text-green-400",
+      textColor: "text-[#059669] dark:text-emerald-400",
     },
     {
       title: "Failed",
@@ -389,11 +454,8 @@ const WhatsAppCampaigns: React.FC = () => {
           />
         )}
 
-        {/* Template Manager Section */}
-        <TemplateManager />
-
         {/* ── Stats Strip ── */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           {statsConfig.map((stat, idx) => (
             <div
               key={idx}
@@ -462,6 +524,11 @@ const WhatsAppCampaigns: React.FC = () => {
                     <Label className="text-xs font-extrabold uppercase tracking-wider text-gray-700 dark:text-gray-300">
                       Target Audience
                     </Label>
+                    {audienceLabel && individualCustomerIds.size > 0 && (
+                      <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-none text-[10px]">
+                        {audienceLabel} ({individualCustomerIds.size})
+                      </Badge>
+                    )}
                   </div>
                   <div className="flex items-center gap-2">
                     <button
@@ -983,7 +1050,9 @@ const WhatsAppCampaigns: React.FC = () => {
                   <div className="flex items-center justify-between text-xs text-muted-foreground font-semibold">
                     <span>Rate type:</span>
                     <span className="text-foreground uppercase text-[10px] font-bold bg-black/[0.03] dark:bg-white/[0.04] px-1.5 py-0.5 rounded-md">
-                      {isMarketingTemplate ? "Marketing (₹0.90)" : "Utility (₹0.12)"}
+                      {isMarketingTemplate
+                        ? `Marketing (₹${WA_RATE_MARKETING.toFixed(2)})`
+                        : `Utility (₹${WA_RATE_UTILITY.toFixed(2)})`}
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-xs border-t border-dashed border-black/[0.06] dark:border-white/[0.06] pt-2">
@@ -1127,10 +1196,11 @@ const WhatsAppCampaigns: React.FC = () => {
                     const count = status === 'all'
                       ? sendHistory.length
                       : status === 'delivered'
-                        ? sendHistory.filter(s => s.status === 'delivered').length
+                        ? sendHistory.filter(s => s.status === 'delivered' || s.status === 'read').length
                         : status === 'sent'
                           ? sendHistory.filter(s => s.status === 'sent').length
                           : sendHistory.filter(s => s.status === 'failed').length;
+                    const label = status === 'sent' ? 'Accepted' : status.charAt(0).toUpperCase() + status.slice(1);
 
                     return (
                       <button
@@ -1144,7 +1214,7 @@ const WhatsAppCampaigns: React.FC = () => {
                           }
                         `}
                       >
-                        <span>{status.charAt(0).toUpperCase() + status.slice(1)}</span>
+                        <span>{label}</span>
                         <span className="text-[9px] bg-black/[0.04] dark:bg-white/[0.06] px-1 rounded-md text-muted-foreground">{count}</span>
                       </button>
                     );
@@ -1161,7 +1231,11 @@ const WhatsAppCampaigns: React.FC = () => {
                 ) : (
                   sendHistory
                     .filter(send => {
-                      if (historyStatusFilter !== 'all' && send.status !== historyStatusFilter) return false;
+                      if (historyStatusFilter === 'delivered') {
+                        if (send.status !== 'delivered' && send.status !== 'read') return false;
+                      } else if (historyStatusFilter !== 'all' && send.status !== historyStatusFilter) {
+                        return false;
+                      }
                       if (historySearch) {
                         const q = historySearch.toLowerCase();
                         return (
@@ -1178,13 +1252,13 @@ const WhatsAppCampaigns: React.FC = () => {
                       >
                         <div className="flex items-center gap-3.5 min-w-0">
                           <div className={`w-8.5 h-8.5 rounded-xl flex items-center justify-center flex-shrink-0 ${
-                            send.status === "sent" || send.status === "delivered"
+                            send.status === "sent" || send.status === "delivered" || send.status === "read"
                               ? "bg-green-500/10 text-green-600 dark:text-green-400"
                               : send.status === "failed"
                                 ? "bg-red-500/10 text-red-600 dark:text-red-400"
                                 : "bg-amber-500/10 text-amber-600 dark:text-amber-400"
                           }`}>
-                            {send.status === "sent" || send.status === "delivered" ? (
+                            {send.status === "sent" || send.status === "delivered" || send.status === "read" ? (
                               <CheckCircle2 className="h-4.5 w-4.5" />
                             ) : send.status === "failed" ? (
                               <XCircle className="h-4.5 w-4.5" />
@@ -1205,7 +1279,7 @@ const WhatsAppCampaigns: React.FC = () => {
                           <Badge
                             className={`
                               border-none text-[9px] font-bold px-1.5 py-0.5 uppercase tracking-wider
-                              ${send.status === "sent" || send.status === "delivered"
+                              ${send.status === "sent" || send.status === "delivered" || send.status === "read"
                                 ? "bg-green-500/15 text-green-600 dark:text-green-400"
                                 : send.status === "failed"
                                   ? "bg-red-500/15 text-red-600 dark:text-red-400"
@@ -1213,7 +1287,7 @@ const WhatsAppCampaigns: React.FC = () => {
                               }
                             `}
                           >
-                            {send.status}
+                            {send.status === "sent" ? "accepted" : send.status}
                           </Badge>
                           <p className="text-[10px] text-muted-foreground mt-1">
                             {format(new Date(send.sent_at), "MMM dd, hh:mm a")}

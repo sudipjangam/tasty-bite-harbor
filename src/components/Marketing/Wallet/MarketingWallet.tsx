@@ -10,6 +10,7 @@ import {
   ChevronDown,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { WA_RATE_MARKETING, WA_RATE_UTILITY } from "@/hooks/useMarketingData";
 
 interface Wallet {
   balance: number;
@@ -70,12 +71,12 @@ export function MarketingWallet({
       if (txError) throw txError;
       setTransactions(txData || []);
 
-      // Fetch total sent from whatsapp_campaign_sends
+      // Fetch total accepted/delivered sends from whatsapp_campaign_sends
       const { count, error: countError } = await supabase
         .from("whatsapp_campaign_sends")
         .select("*", { count: "exact", head: true })
         .eq("restaurant_id", restaurantId)
-        .eq("status", "sent");
+        .in("status", ["sent", "delivered", "read"]);
 
       if (!countError && count !== null) {
         setTotalSent(count);
@@ -134,19 +135,60 @@ export function MarketingWallet({
     }
   }, [restaurantId]);
 
+  const razorpayLoadRef = React.useRef<Promise<boolean> | null>(null);
+
   const loadRazorpay = () => {
-    return new Promise((resolve) => {
-      const script = document.createElement("script");
-      script.src = "https://checkout.razorpay.com/v1/checkout.js";
-      script.onload = () => resolve(true);
-      script.onerror = () => resolve(false);
-      document.body.appendChild(script);
+    if ((window as any).Razorpay) return Promise.resolve(true);
+    if (razorpayLoadRef.current) return razorpayLoadRef.current;
+
+    const existing = document.querySelector(
+      'script[src="https://checkout.razorpay.com/v1/checkout.js"]',
+    ) as HTMLScriptElement | null;
+    if (existing?.dataset.failed === "true") {
+      existing.remove();
+    }
+
+    const promise = new Promise<boolean>((resolve) => {
+      const current = document.querySelector(
+        'script[src="https://checkout.razorpay.com/v1/checkout.js"]',
+      ) as HTMLScriptElement | null;
+      const script = current || document.createElement("script");
+
+      const handleLoad = () => {
+        if ((window as any).Razorpay) {
+          script.dataset.loaded = "true";
+          resolve(true);
+        } else {
+          script.dataset.failed = "true";
+          script.remove();
+          razorpayLoadRef.current = null;
+          resolve(false);
+        }
+      };
+      const handleError = () => {
+        script.dataset.failed = "true";
+        script.remove();
+        razorpayLoadRef.current = null;
+        resolve(false);
+      };
+
+      script.addEventListener("load", handleLoad, { once: true });
+      script.addEventListener("error", handleError, { once: true });
+
+      if (!current) {
+        script.src = "https://checkout.razorpay.com/v1/checkout.js";
+        script.async = true;
+        document.body.appendChild(script);
+      }
     });
+
+    razorpayLoadRef.current = promise;
+    return promise;
   };
 
   const handleRecharge = async () => {
-    const amount = parseInt(rechargeAmount);
-    if (isNaN(amount) || amount < 100) {
+    const amount = Number(rechargeAmount);
+    if (!Number.isFinite(amount) || amount < 100) {
       toast({
         title: "Invalid Amount",
         description: "Minimum recharge amount is ₹100",
@@ -267,81 +309,68 @@ export function MarketingWallet({
   }
 
   return (
-    <div className="flex flex-col rounded-2xl border border-yellow-500/20 overflow-hidden">
-      {/* ── Compact Banner ── */}
-      <div className="flex flex-wrap items-center gap-3 px-4 py-3 bg-gradient-to-r from-yellow-500/8 to-amber-500/5 dark:from-yellow-500/10 dark:to-amber-500/5">
+    <div className="flex flex-col rounded-2xl border border-[#1e3a8a]/25 dark:border-blue-400/25 overflow-hidden shadow-sm">
+      {/* ── Swadeshi Navy→Orange Compact Wallet Banner ── */}
+      <div className="flex flex-wrap items-center gap-3 px-4 py-3 bg-gradient-to-r from-[#0f2547] via-[#1e3a8a] to-[#ea580c] text-white">
         {/* Balance */}
-        <div className="flex items-center gap-2 mr-2">
-          <div className="w-8 h-8 rounded-xl bg-yellow-500/15 dark:bg-yellow-500/20 flex items-center justify-center flex-shrink-0">
-            <CreditCard className="w-4 h-4 text-yellow-600 dark:text-yellow-400" />
+        <div className="flex items-center gap-2.5 mr-2">
+          <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center flex-shrink-0">
+            <CreditCard className="w-4 h-4 text-white" />
           </div>
           <div>
-            <p className="text-[10px] font-semibold text-yellow-700/70 dark:text-yellow-400/70 uppercase tracking-wider leading-none mb-0.5">
-              Wallet Balance
+            <p className="text-[10px] font-bold text-white/75 uppercase tracking-wider leading-none mb-0.5">
+              WA Wallet Balance
             </p>
             <div className="flex items-baseline gap-0.5">
-              <IndianRupee className="w-3.5 h-3.5 text-yellow-600 dark:text-yellow-400" />
-              <span className="text-xl font-black text-yellow-700 dark:text-yellow-300 leading-none">
+              <IndianRupee className="w-3.5 h-3.5 text-white" />
+              <span className="text-xl font-black text-white leading-none tabular-nums">
                 {wallet?.balance?.toFixed(2) ?? "0.00"}
               </span>
             </div>
           </div>
         </div>
 
-        {/* Divider */}
-        <div className="hidden sm:block w-px h-8 bg-yellow-500/20" />
-
-        {/* Rate tags */}
-        <div className="hidden md:flex items-center gap-2">
-          <span className="text-[10px] font-semibold text-gray-500 dark:text-gray-400 bg-black/[0.04] dark:bg-white/[0.06] px-2 py-1 rounded-lg">
-            Marketing ₹0.93/msg
+        {/* Rate tags (single source of truth) */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[10px] font-bold text-white/95 bg-white/15 px-2 py-1 rounded-lg">
+            Marketing ₹{WA_RATE_MARKETING.toFixed(2)}/msg
           </span>
-          <span className="text-[10px] font-semibold text-gray-500 dark:text-gray-400 bg-black/[0.04] dark:bg-white/[0.06] px-2 py-1 rounded-lg">
-            Utility ₹0.20/msg
+          <span className="text-[10px] font-bold text-white/95 bg-white/15 px-2 py-1 rounded-lg">
+            Utility ₹{WA_RATE_UTILITY.toFixed(2)}/msg
+          </span>
+          <span className="text-[10px] font-bold text-white/90 bg-white/10 px-2 py-1 rounded-lg">
+            Sent: {totalSent}
           </span>
         </div>
 
-        {/* Divider */}
-        <div className="hidden sm:block w-px h-8 bg-yellow-500/20" />
-
-        {/* Total sent */}
-        <div className="flex items-center gap-1.5">
-          <span className="text-[10px] text-gray-500 dark:text-gray-400">Sent:</span>
-          <span className="text-[10px] font-bold text-gray-700 dark:text-gray-300">{totalSent}</span>
-        </div>
-
-        {/* Spacer */}
         <div className="flex-1" />
 
-        {/* History toggle */}
+        {/* History toggle — visible on ALL viewports (desktop + mobile/Capacitor) */}
         <button
-          onClick={() => setShowTransactions(v => !v)}
-          className="hidden lg:flex items-center gap-1.5 text-[10px] text-gray-500 dark:text-gray-400 hover:text-yellow-600 dark:hover:text-yellow-400 transition-colors"
+          type="button"
+          onClick={() => setShowTransactions((v) => !v)}
+          className="flex items-center gap-1.5 text-[11px] font-semibold text-white/90 hover:text-white bg-white/10 px-2.5 py-1.5 rounded-lg transition-colors"
         >
           <History className="w-3.5 h-3.5" />
           {transactions.length > 0 ? (
             <span>
-              Last:{" "}
-              <span className={`font-bold ${transactions[0].transaction_type === "deposit" ? "text-green-600 dark:text-green-400" : "text-red-500 dark:text-red-400"}`}>
-                {transactions[0].transaction_type === "deposit" ? "+" : "-"}₹{Math.abs(transactions[0].amount).toFixed(2)}
-              </span>
-              {" · "}{new Date(transactions[0].created_at).toLocaleDateString("en-IN", { day: "2-digit", month: "short" })}
+              {transactions[0].transaction_type === "deposit" ? "+" : "-"}₹
+              {Math.abs(transactions[0].amount).toFixed(2)}
             </span>
-          ) : "No transactions"}
+          ) : (
+            "History"
+          )}
           <ChevronDown
             className={`w-3 h-3 transition-transform duration-200 ${showTransactions ? "rotate-180" : ""}`}
           />
         </button>
-
-        {/* Divider */}
-        <div className="hidden lg:block w-px h-8 bg-yellow-500/20" />
 
         {/* Recharge controls */}
         <div className="flex items-center gap-2">
           <select
             value={rechargeAmount}
             onChange={(e) => setRechargeAmount(e.target.value)}
-            className="h-8 text-xs bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-2 focus:outline-none focus:ring-1 focus:ring-yellow-500 cursor-pointer"
+            className="h-8 text-xs font-bold text-[#0f2547] bg-white border-0 rounded-lg px-2 focus:outline-none cursor-pointer"
           >
             <option value="100">₹100</option>
             <option value="500">₹500</option>
@@ -353,7 +382,7 @@ export function MarketingWallet({
             onClick={handleRecharge}
             disabled={isRecharging}
             size="sm"
-            className="h-8 text-xs bg-yellow-600 hover:bg-yellow-700 text-white px-3 rounded-lg shadow-sm shadow-yellow-500/20 gap-1.5"
+            className="h-8 text-xs font-bold bg-white hover:bg-slate-100 text-[#0f2547] px-3 rounded-lg shadow-sm gap-1.5"
           >
             {isRecharging ? (
               <Loader2 className="w-3 h-3 animate-spin" />

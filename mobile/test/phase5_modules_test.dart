@@ -7,6 +7,7 @@ import 'package:swadeshi_pos/core/offline/offline_sync_manager.dart';
 import 'package:swadeshi_pos/core/theme/app_theme.dart';
 import 'package:swadeshi_pos/features/ai/presentation/ai_assistant_screen.dart';
 import 'package:swadeshi_pos/features/franchise/presentation/franchise_screen.dart';
+import 'package:swadeshi_pos/features/marketing/data/marketing_service.dart';
 import 'package:swadeshi_pos/features/marketing/presentation/marketing_screen.dart';
 import 'package:swadeshi_pos/features/security/presentation/security_screen.dart';
 import 'package:swadeshi_pos/features/users/presentation/users_roles_screen.dart';
@@ -69,21 +70,28 @@ void main() {
         MaterialApp(
           theme: AppTheme.lightTheme,
           home: const MarketingScreen(
-            initialCampaigns: [
-              {
-                'id': 'c1',
-                'name': 'Festive 20',
-                'promotion_code': 'FESTIVE20',
-                'discount_percentage': 20,
-                'is_active': true,
-              },
-            ],
-            initialSentPromos: [],
+            initialBundle: MarketingBundle(
+              campaigns: [
+                {
+                  'id': 'c1',
+                  'name': 'Festive 20',
+                  'promotion_code': 'FESTIVE20',
+                  'discount_percentage': 20,
+                  'is_active': true,
+                },
+              ],
+              waSends: [],
+              templates: [],
+              customers: [],
+              orders: [],
+              walletBalance: 0,
+              walletTxns: [],
+            ),
           ),
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Marketing & Campaigns'), findsOneWidget);
+      expect(find.text('Marketing'), findsOneWidget);
       expect(find.text('Festive 20'), findsOneWidget);
 
       await tester.pumpWidget(
