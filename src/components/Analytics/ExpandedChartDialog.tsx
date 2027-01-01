@@ -233,7 +233,9 @@ const ExpandedChartDialog = ({
                         <td className="p-3">
                           ₹{item.revenue.toLocaleString()}
                         </td>
-                        <td className="p-3">{item.profit_margin}%</td>
+                        <td className="p-3">
+                          {item.profit_margin != null ? `${item.profit_margin}%` : "N/A"}
+                        </td>
                         <td className="p-3">{item.in_stock ? "Yes" : "No"}</td>
                         <td className="p-3 capitalize">{item.trend}</td>
                       </tr>

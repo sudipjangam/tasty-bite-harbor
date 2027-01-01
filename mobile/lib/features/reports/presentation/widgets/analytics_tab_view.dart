@@ -128,9 +128,35 @@ class AnalyticsTabView extends StatelessWidget {
         const SizedBox(height: 10),
         Align(
           alignment: Alignment.centerLeft,
-          child: ReportsDateRangePill(
-            range: range,
-            onChanged: onRangeChanged,
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              ReportsDateRangePill(
+                range: range,
+                onChanged: onRangeChanged,
+              ),
+              TextButton.icon(
+                onPressed: () => Navigator.pushNamed(context, '/analytics'),
+                icon: const Icon(LucideIcons.sparkles, size: 14, color: Color(0xFFEA580C)),
+                label: Text(
+                  'Open Analytics Hub',
+                  style: GoogleFonts.inter(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: const Color(0xFFEA580C),
+                  ),
+                ),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  backgroundColor: const Color(0xFFEA580C).withValues(alpha: 0.10),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 12),

@@ -1,63 +1,88 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import SwadeshiLoader from "@/styles/Loader/SwadeshiLoader";
 import { useAnalyticsData } from "@/hooks/useAnalyticsData";
+import { useRestaurantId } from "@/hooks/useRestaurantId";
 import AnalyticsHeader from "@/components/Analytics/AnalyticsHeader";
 import StatCards from "@/components/Analytics/StatCards";
-import ChartCards from "@/components/Analytics/ChartCards";
 import ExpandedChartDialog from "@/components/Analytics/ExpandedChartDialog";
 import BusinessDashboard from "@/components/Analytics/BusinessDashboard";
 import { HotelMetricsCards } from "@/components/Analytics/HotelMetricsCards";
 import { ConsolidatedRevenueChart } from "@/components/Analytics/ConsolidatedRevenueChart";
 import AIChartBuilder from "@/components/Analytics/AIChartBuilder";
+import RevenueHighchart from "@/components/Analytics/RevenueHighchart";
+import RevenueByCategoryChart from "@/components/Analytics/RevenueByCategoryChart";
+import TimeSeriesAnalysis from "@/components/Analytics/TimeSeriesAnalysis";
+import TopProducts from "@/components/Analytics/TopProducts";
+import SalesPrediction from "@/components/Analytics/SalesPrediction";
 import { format, subDays, startOfDay, endOfDay } from "date-fns";
 import { loadPDFEngine, loadPDFTableEngine, loadXLSXEngine } from "@/utils/lazyExportLoaders";
 import { useToast } from "@/components/ui/use-toast";
-import Watermark from "@/components/Layout/Watermark";
 import { fetchAllowedComponents } from "@/utils/subscriptionUtils";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import {
-  TrendingUp,
+  LayoutDashboard,
   BarChart3,
   Sparkles,
   Building2,
-  ChevronDown,
-  ChevronUp,
   QrCode,
   Nfc,
   Eye,
   MousePointerClick,
   UtensilsCrossed,
+  Maximize,
+  ArrowRight,
+  CreditCard,
 } from "lucide-react";
 import { useFinancialTabAccess } from "@/hooks/useFinancialTabAccess";
-import { usePlanType } from "@/hooks/usePlanType";
-import PlanInsightsCard from "@/components/Dashboard/PlanInsightsCard";
 import { FeatureLock } from "@/components/Auth/FeatureLock";
 import { DateRange } from "react-day-picker";
 import { Button } from "@/components/ui/button";
+import { useCurrencyContext } from "@/contexts/CurrencyContext";
+
+type AnalyticsTab = "overview" | "sales" | "stands" | "forecast" | "business";
+
+const SLICE_COLORS = ["#1e3a8a", "#ea580c", "#059669", "#1d4ed8", "#d97706", "#64748b"];
+
+const ExpandableCard = ({
+  id,
+  onExpand,
+  children,
+}: {
+  id: string;
+  onExpand: (id: string) => void;
+  children: React.ReactNode;
+}) => (
+  <div className="relative group h-full">
+    <Button
+      variant="ghost"
+      size="icon"
+      onClick={() => onExpand(id)}
+      className="absolute top-3 right-3 z-10 h-8 w-8 opacity-0 group-hover:opacity-100 bg-white/90 dark:bg-slate-900/90 shadow-sm transition-opacity"
+      title="Expand chart"
+    >
+      <Maximize className="h-4 w-4" />
+    </Button>
+    <div className="h-full [&>*]:h-full">{children}</div>
+  </div>
+);
 
 const Analytics = () => {
   const { toast } = useToast();
   const { hasHotelAccess } = useFinancialTabAccess();
-  const { label: planLabel } = usePlanType();
+  const { restaurantId } = useRestaurantId();
+  const { symbol: currencySymbol } = useCurrencyContext();
 
+  const [activeTab, setActiveTab] = useState<AnalyticsTab>("overview");
   const [expandedChart, setExpandedChart] = useState<string | null>(null);
   const [showDataTable, setShowDataTable] = useState(false);
-  const [analyticsView, setAnalyticsView] = useState<"charts" | "business">(
-    "charts",
-  );
-  const [showRevenueBreakdown, setShowRevenueBreakdown] = useState(false);
 
-  // Global date range state — default last 30 days
   const [dateRange, setDateRange] = useState<DateRange>({
-    from: subDays(new Date(), 30),
+    from: subDays(new Date(), 29),
     to: new Date(),
   });
 
-  // Pass date range to hook
-  const { data, isLoading } = useAnalyticsData(dateRange);
-
-  const [restaurantId, setRestaurantId] = useState<string | null>(null);
+  const { data, isLoading, error: analyticsError, refetch } = useAnalyticsData(dateRange);
 
   const { data: allowedComponents = [] } = useQuery({
     queryKey: ["allowedComponents", restaurantId],
@@ -66,13 +91,12 @@ const Analytics = () => {
     enabled: !!restaurantId,
   });
 
-  // Venue & NFC/QR stand engagement query
   const { data: venueEngagement } = useQuery({
     queryKey: [
       "venue-engagement-analytics",
       restaurantId,
-      dateRange.from?.toISOString(),
-      dateRange.to?.toISOString(),
+      dateRange.from ? format(dateRange.from, "yyyy-MM-dd") : "",
+      dateRange.to ? format(dateRange.to, "yyyy-MM-dd") : "",
     ],
     enabled: !!restaurantId,
     queryFn: async () => {
@@ -99,7 +123,7 @@ const Analytics = () => {
           .eq("restaurant_id", restaurantId)
           .gte("created_at", startISO)
           .lte("created_at", endISO)
-          .limit(2000);
+          .limit(5000);
         if (!eventErr && Array.isArray(eventRows)) {
           events = eventRows;
         }
@@ -108,20 +132,16 @@ const Analytics = () => {
       }
 
       const stands = (qrRows || []) as Array<{
-        is_active?: boolean;
+        id?: string;
+        name?: string;
         entity_type?: string;
+        is_active?: boolean;
         qr_scan_count?: number | null;
         nfc_tap_count?: number | null;
       }>;
 
-      const totalQrScans = stands.reduce(
-        (sum, row) => sum + (Number(row.qr_scan_count) || 0),
-        0,
-      );
-      const totalNfcTaps = stands.reduce(
-        (sum, row) => sum + (Number(row.nfc_tap_count) || 0),
-        0,
-      );
+      const totalQrScans = stands.reduce((s, r) => s + (Number(r.qr_scan_count) || 0), 0);
+      const totalNfcTaps = stands.reduce((s, r) => s + (Number(r.nfc_tap_count) || 0), 0);
 
       let pageViews = 0;
       let menuViews = 0;
@@ -144,7 +164,18 @@ const Analytics = () => {
 
       const topTargets = Object.entries(targetCounts)
         .sort((a, b) => b[1] - a[1])
-        .slice(0, 6);
+        .slice(0, 8);
+
+      const standRows = stands
+        .map((st, idx) => ({
+          id: st.id || String(idx),
+          name: st.name || `Stand ${idx + 1}`,
+          type: st.entity_type || "table",
+          active: st.is_active !== false,
+          qr: Number(st.qr_scan_count) || 0,
+          nfc: Number(st.nfc_tap_count) || 0,
+        }))
+        .sort((a, b) => b.qr + b.nfc - (a.qr + a.nfc));
 
       return {
         standCount: stands.filter((s) => s.is_active !== false).length,
@@ -156,53 +187,16 @@ const Analytics = () => {
         qrEvents,
         nfcEvents,
         topTargets,
+        standRows,
       };
     },
   });
 
-  const hasBusinessDashboardAccess =
-    allowedComponents.includes("business_dashboard");
-
-  useEffect(() => {
-    getRestaurantId();
-  }, []);
-
-  const getRestaurantId = async () => {
-    try {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      if (session) {
-        const { data: profile } = await supabase
-          .from("profiles")
-          .select("restaurant_id")
-          .eq("id", session.user.id)
-          .single();
-
-        if (profile?.restaurant_id) {
-          setRestaurantId(profile.restaurant_id);
-        }
-      }
-    } catch (error) {
-      console.error("Error fetching restaurant ID:", error);
-    }
-  };
-
-  // Use real category data from the hook, fallback to mock data if needed
-  const categoryData = data?.categoryData || [
-    { name: "Main Course", value: 45000, percentage: 35 },
-    { name: "Appetizers", value: 25000, percentage: 19 },
-    { name: "Desserts", value: 18000, percentage: 14 },
-    { name: "Beverages", value: 22000, percentage: 17 },
-    { name: "Specials", value: 20000, percentage: 15 },
-  ];
-
-  // Use real customer time data from database (via useAnalyticsData hook)
-  const customerTimeData = data?.customerTimeData || [];
+  const hasBusinessDashboardAccess = allowedComponents.includes("business_dashboard");
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-50 via-purple-50 to-indigo-100 dark:from-gray-900 dark:via-slate-900 dark:to-purple-950 flex items-center justify-center">
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center">
         <SwadeshiLoader
           loadingText="loading"
           words={["charts", "insights", "reports", "analytics", "charts"]}
@@ -214,95 +208,109 @@ const Analytics = () => {
 
   if (!data) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-50 via-purple-50 to-indigo-100 dark:from-gray-900 dark:via-slate-900 dark:to-purple-950 p-6">
-        <div className="bg-white/80 backdrop-blur-xl border border-white/20 rounded-3xl shadow-2xl p-8 transform hover:scale-[1.01] transition-all duration-300">
-          <div className="flex items-center gap-4 mb-4">
-            <div className="p-3 bg-gradient-to-r from-purple-600 via-indigo-600 to-pink-600 rounded-2xl shadow-xl">
-              <Sparkles className="h-8 w-8 text-white" />
+      <FeatureLock feature="reports.analytics" interceptClicks={true}>
+        <div className="min-h-screen bg-slate-50 dark:bg-slate-950 p-2.5 sm:p-4 lg:p-6 space-y-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 border-t-[3px] border-t-[#1e3a8a] rounded-2xl shadow-sm p-3.5 sm:p-4">
+            <AnalyticsHeader
+              exportToExcel={() => {}}
+              exportToPDF={() => {}}
+              dateRange={dateRange}
+              onDateRangeChange={(range) => {
+                if (range) setDateRange(range);
+              }}
+            />
+          </div>
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-6 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 bg-gradient-to-br from-[#0f2547] to-[#1e3a8a] rounded-xl">
+                <Sparkles className="h-6 w-6 text-white" />
+              </div>
+              <div>
+                <h2 className="text-base font-extrabold text-[#0f2547] dark:text-white">
+                  {analyticsError ? "Could not load analytics" : "No analytics data yet"}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {analyticsError
+                    ? analyticsError instanceof Error
+                      ? analyticsError.message
+                      : "Please narrow the date range or retry."
+                    : "No completed orders or bills found for the selected range."}
+                </p>
+              </div>
             </div>
-            <div>
-              <h1 className="text-4xl font-bold bg-gradient-to-r from-purple-600 via-indigo-600 to-pink-600 bg-clip-text text-transparent">
-                Analytics & Reports
-              </h1>
-              <p className="text-gray-600 dark:text-gray-400 mt-2">
-                No data available.
-              </p>
-            </div>
+            <Button
+              size="sm"
+              onClick={() => void refetch()}
+              className="bg-[#ea580c] hover:bg-[#c2410c] text-white text-xs font-bold"
+            >
+              Retry
+            </Button>
           </div>
         </div>
-      </div>
+      </FeatureLock>
     );
   }
 
-  // Use consolidated revenue for accurate totals
+  const categoryData = data.categoryData || [];
+  const customerTimeData = data.customerTimeData || [];
   const totalRevenue = data.consolidatedRevenue?.grandTotal || 0;
-  const restaurantRevenue =
-    data.consolidatedRevenue?.totalRestaurantRevenue || 0;
+  const restaurantRevenue = data.consolidatedRevenue?.totalRestaurantRevenue || 0;
   const hotelRevenue = data.consolidatedRevenue?.totalHotelRevenue || 0;
   const totalOrders = data.revenueStats.reduce(
-    (sum, stat) => sum + stat.order_count,
+    (sum, stat) => sum + Number(stat.order_count || 0),
     0,
   );
-  const averageOrderValue =
-    totalOrders > 0 ? restaurantRevenue / totalOrders : 0;
-
-  // Calculate orders today
+  const averageOrderValue = totalOrders > 0 ? restaurantRevenue / totalOrders : 0;
   const today = format(new Date(), "yyyy-MM-dd");
   const ordersToday =
-    data.revenueStats.find(
-      (stat) => format(new Date(stat.date), "yyyy-MM-dd") === today,
-    )?.order_count || 0;
+    Number(
+      data.revenueStats.find((stat) => String(stat.date).slice(0, 10) === today)
+        ?.order_count || 0,
+    );
 
   const exportToExcel = async () => {
     try {
       const XLSX = await loadXLSXEngine();
       const wb = XLSX.utils.book_new();
 
-      const revenueData = data.revenueStats.map((item) => ({
+      const revenueRows = data.revenueStats.map((item) => ({
         Date: format(new Date(item.date), "MMM dd, yyyy"),
         Revenue: Number(item.total_revenue).toFixed(2),
-        Orders: item.order_count,
-        "Average Order Value": Number(item.average_order_value).toFixed(2),
+        Orders: Number(item.order_count || 0),
+        "Average Order Value": Number(item.average_order_value || 0).toFixed(2),
       }));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(revenueRows), "Revenue");
 
-      const revenueSheet = XLSX.utils.json_to_sheet(revenueData);
-      XLSX.utils.book_append_sheet(wb, revenueSheet, "Revenue");
-
-      const customerData = data.customerInsights.map((customer) => ({
-        Name: customer.customer_name,
-        Visits: customer.visit_count,
-        "Total Spent": Number(customer.total_spent).toFixed(2),
-        "Average Order": Number(customer.average_order_value).toFixed(2),
-        "First Visit": format(new Date(customer.first_visit), "MMM dd, yyyy"),
-        "Last Visit": format(new Date(customer.last_visit), "MMM dd, yyyy"),
+      const channelRows = data.channelBreakdown.map((c) => ({
+        Channel: c.label,
+        Orders: c.count,
+        Revenue: c.amount.toFixed(2),
+        Share: `${c.percentage}%`,
       }));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(channelRows), "Channels");
 
-      const customerSheet = XLSX.utils.json_to_sheet(customerData);
-      XLSX.utils.book_append_sheet(wb, customerSheet, "Customer Insights");
-
-      const productData = data.topProducts.map((product) => ({
-        Name: product.name,
-        Orders: product.orders,
-        Revenue: product.revenue.toFixed(2),
-        "Profit Margin": `${product.profit_margin}%`,
-        "In Stock": product.in_stock ? "Yes" : "No",
-        Trend: product.trend,
+      const customerRows = data.customerInsights.map((c) => ({
+        Name: c.customer_name,
+        Visits: c.visit_count,
+        "Total Spent": Number(c.total_spent).toFixed(2),
+        "Average Order": Number(c.average_order_value).toFixed(2),
       }));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(customerRows), "Customers");
 
-      const productSheet = XLSX.utils.json_to_sheet(productData);
-      XLSX.utils.book_append_sheet(wb, productSheet, "Top Products");
+      const productRows = data.topProducts.map((p) => ({
+        Name: p.name,
+        Category: p.category || "Other",
+        Sold: p.orders,
+        Revenue: p.revenue.toFixed(2),
+        "Profit Margin": p.profit_margin != null ? `${p.profit_margin}%` : "N/A",
+        "In Stock": p.in_stock ? "Yes" : "No",
+        Trend: p.trend,
+      }));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(productRows), "Top Items");
 
-      const fileName = `Analytics_Report_${format(
-        new Date(),
-        "yyyy-MM-dd",
-      )}.xlsx`;
-
+      const fileName = `Analytics_Report_${format(new Date(), "yyyy-MM-dd")}.xlsx`;
       XLSX.writeFile(wb, fileName);
-
-      toast({
-        title: "Excel Export Successful",
-        description: `Report saved as ${fileName}`,
-      });
+      toast({ title: "Excel Export Successful", description: `Saved ${fileName}` });
     } catch (error) {
       console.error("Excel export error:", error);
       toast({
@@ -317,146 +325,80 @@ const Analytics = () => {
     try {
       const { jsPDF, html2canvas } = await loadPDFEngine();
       const { autoTable } = await loadPDFTableEngine();
-      const doc = new jsPDF({
-        orientation: "portrait",
-        unit: "mm",
-        format: "a4",
-      });
+      const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
 
       doc.setProperties({
         title: "Business Analytics Report",
-        author: "Restaurant Management System",
+        author: "Swadeshi Solutions",
         creator: "Swadeshi Solutions",
         subject: "Analytics Report",
       });
 
-      doc.setFillColor(0, 179, 167);
-      doc.rect(0, 0, 210, 20, "F");
+      // Swadeshi Royal Navy Header
+      doc.setFillColor(15, 37, 71);
+      doc.rect(0, 0, 210, 22, "F");
+      doc.setFillColor(234, 88, 12);
+      doc.rect(0, 22, 210, 2, "F");
       doc.setTextColor(255, 255, 255);
-      doc.setFontSize(16);
+      doc.setFontSize(15);
       doc.setFont("helvetica", "bold");
       doc.text("BUSINESS ANALYTICS REPORT", 14, 14);
 
-      doc.setTextColor(0, 0, 0);
-      doc.setFontSize(18);
-      doc.text("Analytics Report", 14, 30);
-
+      doc.setTextColor(15, 37, 71);
       doc.setFontSize(11);
       doc.setFont("helvetica", "normal");
-      doc.text(`Generated on: ${format(new Date(), "MMMM dd, yyyy")}`, 14, 38);
+      doc.text(`Generated on: ${format(new Date(), "MMMM dd, yyyy")}`, 14, 32);
 
-      doc.setFillColor(240, 240, 240);
-      doc.rect(14, 44, 182, 30, "F");
-      doc.setFontSize(12);
+      doc.setFillColor(244, 246, 251);
+      doc.rect(14, 38, 182, 28, "F");
       doc.setFont("helvetica", "bold");
-      doc.text("Performance Summary", 18, 52);
+      doc.text("Performance Summary", 18, 46);
       doc.setFont("helvetica", "normal");
       doc.setFontSize(10);
+      doc.text(`Total Revenue: ₹${totalRevenue.toFixed(2)}`, 18, 54);
+      doc.text(`Total Orders: ${totalOrders}`, 105, 54);
+      doc.text(`Avg Order Value: ₹${averageOrderValue.toFixed(2)}`, 18, 61);
+      doc.text(`Active Customers: ${data.uniqueCustomersInRange}`, 105, 61);
 
-      doc.text(`Total Revenue: ₹${totalRevenue.toFixed(2)}`, 18, 60);
-      doc.text(`Total Orders: ${totalOrders}`, 90, 60);
-      doc.text(`Average Order Value: ₹${averageOrderValue.toFixed(2)}`, 18, 68);
-      doc.text(`Active Customers: ${data.customerInsights.length}`, 90, 68);
-
+      let tableStartY = 74;
       try {
-        const revenueChartElement = document.getElementById("revenue-chart");
-        if (revenueChartElement) {
-          const canvas = await html2canvas(revenueChartElement);
-          const imgData = canvas.toDataURL("image/png");
-          doc.addImage(imgData, "PNG", 14, 80, 180, 90);
-          doc.text("Revenue Trend", 14, 78);
+        const el = document.getElementById("revenue-chart");
+        if (el) {
+          const canvas = await html2canvas(el);
+          doc.addImage(canvas.toDataURL("image/png"), "PNG", 14, 72, 182, 82);
+          tableStartY = 162;
         }
-      } catch (chartError) {
-        console.warn("Could not add chart to PDF:", chartError);
+      } catch (chartErr) {
+        console.warn("Could not capture revenue chart for PDF:", chartErr);
       }
 
-      doc.setFontSize(14);
-      doc.setFont("helvetica", "bold");
-      doc.text("Revenue Data", 14, 180);
-
-      const revenueTableColumn = [
-        "Date",
-        "Revenue",
-        "Orders",
-        "Avg Order Value",
-      ];
-      const revenueTableRows = data.revenueStats
-        .slice(0, 10)
-        .map((item) => [
+      autoTable(doc, {
+        head: [["Date", "Revenue", "Orders", "Avg Order Value"]],
+        body: data.revenueStats.slice(0, 15).map((item) => [
           format(new Date(item.date), "MMM dd, yyyy"),
           `₹${Number(item.total_revenue).toFixed(2)}`,
-          item.order_count.toString(),
-          `₹${Number(item.average_order_value).toFixed(2)}`,
-        ]);
-
-      autoTable(doc, {
-        head: [revenueTableColumn],
-        body: revenueTableRows,
-        startY: 185,
+          String(item.order_count || 0),
+          `₹${Number(item.average_order_value || 0).toFixed(2)}`,
+        ]),
+        startY: tableStartY,
         theme: "grid",
-        styles: { fontSize: 8, cellPadding: 1 },
-        headStyles: { fillColor: [0, 179, 167], textColor: 255 },
-        alternateRowStyles: { fillColor: [245, 245, 245] },
-      });
-
-      doc.addPage();
-
-      doc.setFillColor(0, 179, 167);
-      doc.rect(0, 0, 210, 20, "F");
-      doc.setTextColor(255, 255, 255);
-      doc.setFontSize(16);
-      doc.setFont("helvetica", "bold");
-      doc.text("BUSINESS ANALYTICS REPORT", 14, 14);
-
-      doc.setTextColor(0, 0, 0);
-      doc.setFontSize(14);
-      doc.text("Top Customer Insights", 14, 30);
-
-      const customerTableColumn = [
-        "Customer",
-        "Visits",
-        "Total Spent",
-        "Avg Order",
-      ];
-      const customerTableRows = data.customerInsights
-        .slice(0, 15)
-        .map((item) => [
-          item.customer_name,
-          item.visit_count.toString(),
-          `₹${Number(item.total_spent).toFixed(2)}`,
-          `₹${Number(item.average_order_value).toFixed(2)}`,
-        ]);
-
-      autoTable(doc, {
-        head: [customerTableColumn],
-        body: customerTableRows,
-        startY: 35,
-        theme: "grid",
-        styles: { fontSize: 8, cellPadding: 1 },
-        headStyles: { fillColor: [0, 179, 167], textColor: 255 },
-        alternateRowStyles: { fillColor: [245, 245, 245] },
+        styles: { fontSize: 8, cellPadding: 2 },
+        headStyles: { fillColor: [15, 37, 71], textColor: 255 },
+        alternateRowStyles: { fillColor: [248, 250, 252] },
       });
 
       const pageCount = doc.getNumberOfPages();
       for (let i = 1; i <= pageCount; i++) {
         doc.setPage(i);
         doc.setFontSize(8);
-        doc.setTextColor(150, 150, 150);
-        doc.text("Powered by Swadeshi Solutions", 170, 285, { align: "right" });
-        doc.setFontSize(10);
-        doc.text(`Page ${i} of ${pageCount}`, 100, 285, { align: "center" });
+        doc.setTextColor(120, 130, 145);
+        doc.text("Powered by Swadeshi Solutions", 196, 287, { align: "right" });
+        doc.text(`Page ${i} of ${pageCount}`, 14, 287);
       }
 
-      const fileName = `Analytics_Report_${format(
-        new Date(),
-        "yyyy-MM-dd",
-      )}.pdf`;
+      const fileName = `Analytics_Report_${format(new Date(), "yyyy-MM-dd")}.pdf`;
       doc.save(fileName);
-
-      toast({
-        title: "PDF Export Successful",
-        description: `Report saved as ${fileName}`,
-      });
+      toast({ title: "PDF Export Successful", description: `Saved ${fileName}` });
     } catch (error) {
       console.error("PDF export error:", error);
       toast({
@@ -467,16 +409,22 @@ const Analytics = () => {
     }
   };
 
+  const tabs: Array<{ id: AnalyticsTab; label: string; icon: any; badge?: string }> = [
+    { id: "overview", label: "Overview", icon: LayoutDashboard },
+    { id: "sales", label: "Sales & Menu", icon: BarChart3 },
+    { id: "stands", label: "NFC / QR Stands", icon: QrCode },
+    { id: "forecast", label: "Forecast & AI", icon: Sparkles },
+    ...(hasBusinessDashboardAccess
+      ? [{ id: "business" as const, label: "Business P&L", icon: Building2, badge: "PRO" }]
+      : []),
+  ];
+
   return (
     <FeatureLock feature="reports.analytics" interceptClicks={true}>
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-purple-50 to-indigo-100 dark:from-gray-950 dark:via-purple-950/50 dark:to-indigo-950 animate-fade-in">
-      <div className="p-4 md:p-6">
-        {/* Compact Header with Date Range */}
-        <div className="bg-white/80 dark:bg-gray-900/80 backdrop-blur-xl border border-white/20 dark:border-purple-500/20 rounded-2xl shadow-xl dark:shadow-purple-500/10 p-5 mb-6">
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 p-2.5 sm:p-4 lg:p-6">
+        {/* Swadeshi Top Header + 5-Tab Bar */}
+        <div className="mb-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 border-t-[3px] border-t-[#1e3a8a] rounded-2xl shadow-sm p-3.5 sm:p-4 space-y-3">
           <AnalyticsHeader
-            analyticsView={analyticsView}
-            setAnalyticsView={setAnalyticsView}
-            hasBusinessDashboardAccess={hasBusinessDashboardAccess}
             exportToExcel={exportToExcel}
             exportToPDF={exportToPDF}
             dateRange={dateRange}
@@ -484,208 +432,451 @@ const Analytics = () => {
               if (range) setDateRange(range);
             }}
           />
+
+          <div className="flex overflow-x-auto gap-1.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+            {tabs.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap border ${
+                    isActive
+                      ? "bg-[#0f2547] text-white border-[#0f2547] shadow-sm"
+                      : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-[#1e3a8a]"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{tab.label}</span>
+                  {tab.badge && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold ${
+                        isActive
+                          ? "bg-[#ea580c] text-white"
+                          : "bg-[#ea580c]/15 text-[#ea580c]"
+                      }`}
+                    >
+                      {tab.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        <div className="space-y-6">
-          {analyticsView === "charts" ? (
+        {/* Tab Body */}
+        <div className="space-y-4">
+          {activeTab === "overview" && (
             <>
-              {/* Compact KPI Stats Row */}
               <StatCards
                 totalRevenue={totalRevenue}
                 totalOrders={totalOrders}
                 ordersToday={ordersToday}
                 averageOrderValue={averageOrderValue}
+                uniqueCustomers={data.uniqueCustomersInRange}
+                totalCustomersInDb={data.totalCustomersInDb}
+                prevPeriod={data.prevPeriod}
+                sparklines={data.sparklines}
                 restaurantRevenue={restaurantRevenue}
                 hotelRevenue={hasHotelAccess ? hotelRevenue : undefined}
               />
 
-              {/* Venue Microsite & NFC/QR Stand Engagement */}
-              {venueEngagement && (
-                <div className="bg-white/80 dark:bg-gray-900/80 backdrop-blur-xl border border-white/20 dark:border-purple-500/20 rounded-2xl shadow-lg p-5 space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div>
-                      <h2 className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                        <Nfc className="h-5 w-5 text-purple-600" />
-                        Venue Microsite &amp; NFC / QR Stand Engagement
-                      </h2>
-                      <p className="text-xs text-muted-foreground">
-                        Cumulative stand counters across {venueEngagement.standCount} active stands + range event funnel
-                      </p>
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <div className="lg:col-span-8 min-h-[380px]">
+                  <ExpandableCard id="revenue" onExpand={setExpandedChart}>
+                    <div id="revenue-chart">
+                      <RevenueHighchart data={data.revenueStats} />
                     </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                    <div className="rounded-xl bg-gradient-to-br from-blue-500 to-cyan-600 text-white p-4 shadow-sm">
-                      <div className="flex items-center justify-between text-xs font-medium opacity-90">
-                        <span>QR Code Scans</span>
-                        <QrCode className="h-4 w-4" />
-                      </div>
-                      <div className="text-2xl font-bold mt-1">
-                        {venueEngagement.totalQrScans}
-                      </div>
-                      <p className="text-[11px] opacity-85 mt-0.5">
-                        {venueEngagement.qrEvents} events in range (?src=qr)
-                      </p>
-                    </div>
-
-                    <div className="rounded-xl bg-gradient-to-br from-purple-500 to-fuchsia-600 text-white p-4 shadow-sm">
-                      <div className="flex items-center justify-between text-xs font-medium opacity-90">
-                        <span>NFC Stand Taps</span>
-                        <Nfc className="h-4 w-4" />
-                      </div>
-                      <div className="text-2xl font-bold mt-1">
-                        {venueEngagement.totalNfcTaps}
-                      </div>
-                      <p className="text-[11px] opacity-85 mt-0.5">
-                        {venueEngagement.nfcEvents} events in range (?src=nfc)
-                      </p>
-                    </div>
-
-                    <div className="rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white p-4 shadow-sm">
-                      <div className="flex items-center justify-between text-xs font-medium opacity-90">
-                        <span>Menu Opens</span>
-                        <UtensilsCrossed className="h-4 w-4" />
-                      </div>
-                      <div className="text-2xl font-bold mt-1">
-                        {venueEngagement.menuViews}
-                      </div>
-                      <p className="text-[11px] opacity-85 mt-0.5">
-                        {venueEngagement.pageViews} venue page views
-                      </p>
-                    </div>
-
-                    <div className="rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white p-4 shadow-sm">
-                      <div className="flex items-center justify-between text-xs font-medium opacity-90">
-                        <span>Microsite Button Clicks</span>
-                        <MousePointerClick className="h-4 w-4" />
-                      </div>
-                      <div className="text-2xl font-bold mt-1">
-                        {venueEngagement.buttonClicks}
-                      </div>
-                      <p className="text-[11px] opacity-85 mt-0.5">
-                        Call, WhatsApp, Review, Maps
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Source Split & Top Actions Breakdown */}
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
-                    <div className="p-4 rounded-xl bg-gray-50/80 dark:bg-gray-800/60 border border-gray-200/70 dark:border-gray-700 space-y-2.5">
-                      <div className="flex items-center justify-between text-xs font-semibold text-gray-700 dark:text-gray-300">
-                        <span className="flex items-center gap-1.5">
-                          <Eye className="h-3.5 w-3.5 text-indigo-500" />
-                          Source Breakdown (QR vs NFC)
-                        </span>
-                        <span className="text-muted-foreground">
-                          {venueEngagement.totalQrScans + venueEngagement.totalNfcTaps} total touches
-                        </span>
-                      </div>
-                      {(() => {
-                        const totalTouches =
-                          venueEngagement.totalQrScans + venueEngagement.totalNfcTaps;
-                        const qrPct =
-                          totalTouches > 0
-                            ? Math.round((venueEngagement.totalQrScans / totalTouches) * 100)
-                            : 0;
-                        const nfcPct = totalTouches > 0 ? 100 - qrPct : 0;
-                        return (
-                          <>
-                            <div className="h-3 w-full rounded-full bg-gray-200 dark:bg-gray-700 overflow-hidden flex">
-                              <div
-                                className="bg-blue-500 h-full transition-all"
-                                style={{ width: `${qrPct}%` }}
-                              />
-                              <div
-                                className="bg-purple-500 h-full transition-all"
-                                style={{ width: `${nfcPct}%` }}
-                              />
-                            </div>
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="text-blue-600 dark:text-blue-400 font-medium">
-                                QR Scans: {venueEngagement.totalQrScans} ({qrPct}%)
-                              </span>
-                              <span className="text-purple-600 dark:text-purple-400 font-medium">
-                                NFC Taps: {venueEngagement.totalNfcTaps} ({nfcPct}%)
-                              </span>
-                            </div>
-                          </>
-                        );
-                      })()}
-                    </div>
-
-                    <div className="p-4 rounded-xl bg-gray-50/80 dark:bg-gray-800/60 border border-gray-200/70 dark:border-gray-700 space-y-2">
-                      <p className="text-xs font-semibold text-gray-700 dark:text-gray-300">
-                        Top Microsite Actions (Selected Range)
-                      </p>
-                      {venueEngagement.topTargets.length > 0 ? (
-                        <div className="flex flex-wrap gap-2">
-                          {venueEngagement.topTargets.map(([target, count]) => (
-                            <span
-                              key={target}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700"
-                            >
-                              <span className="capitalize">{target.replace(/_/g, " ")}</span>
-                              <span className="font-bold text-purple-600 dark:text-purple-400">
-                                {count}
-                              </span>
-                            </span>
-                          ))}
-                        </div>
-                      ) : (
-                        <p className="text-xs text-muted-foreground">
-                          No microsite button clicks recorded in this date range yet.
-                        </p>
-                      )}
-                    </div>
-                  </div>
+                  </ExpandableCard>
                 </div>
-              )}
 
-              {/* Hotel Performance Section - Only for plans with hotel access */}
-              {hasHotelAccess &&
-                data.hotelMetrics &&
-                data.hotelMetrics.totalRooms > 0 && (
-                  <HotelMetricsCards metrics={data.hotelMetrics} />
-                )}
-
-              {/* Collapsible Revenue Breakdown Chart */}
-              {data.consolidatedRevenue && (
-                <div>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="mb-2 text-xs text-muted-foreground hover:text-foreground"
-                    onClick={() => setShowRevenueBreakdown(!showRevenueBreakdown)}
-                  >
-                    {showRevenueBreakdown ? (
-                      <ChevronUp className="h-4 w-4 mr-1" />
+                <div className="lg:col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm flex flex-col justify-between gap-4">
+                  <div>
+                    <div className="flex items-center justify-between mb-3">
+                      <div>
+                        <h3 className="text-sm font-extrabold text-[#0f2547] dark:text-white">
+                          Payment Mode Mix
+                        </h3>
+                        <p className="text-xs text-slate-500">Settled bills in period</p>
+                      </div>
+                      <CreditCard className="h-4 w-4 text-[#1e3a8a] dark:text-blue-400" />
+                    </div>
+                    {data.paymentBreakdown.length === 0 ? (
+                      <div className="py-10 text-center text-xs text-slate-500 border border-dashed border-slate-200 dark:border-slate-700 rounded-xl">
+                        No settled payments yet
+                      </div>
                     ) : (
-                      <ChevronDown className="h-4 w-4 mr-1" />
+                      <div className="space-y-3">
+                        {data.paymentBreakdown.map((p, i) => (
+                          <div key={p.label}>
+                            <div className="flex items-center justify-between text-xs mb-1">
+                              <span className="font-bold text-slate-800 dark:text-slate-100">
+                                {p.label}
+                              </span>
+                              <span className="tabular-nums font-semibold text-slate-600 dark:text-slate-300">
+                                {currencySymbol}
+                                {Math.round(p.amount).toLocaleString("en-IN")} ({p.percentage}%)
+                              </span>
+                            </div>
+                            <div className="h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                              <div
+                                className="h-full rounded-full"
+                                style={{
+                                  width: `${p.percentage}%`,
+                                  backgroundColor: SLICE_COLORS[i % SLICE_COLORS.length],
+                                }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     )}
-                    {showRevenueBreakdown ? "Hide" : "Show"} Revenue Breakdown Chart
-                  </Button>
-                  {showRevenueBreakdown && (
-                    <ConsolidatedRevenueChart
-                      data={data.consolidatedRevenue}
-                      showHotelData={hasHotelAccess}
-                    />
+                  </div>
+
+                  {venueEngagement && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("stands")}
+                      className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs hover:border-[#ea580c] transition-colors"
+                    >
+                      <span className="font-semibold text-slate-600 dark:text-slate-300">
+                        QR + NFC Touches ({venueEngagement.standCount} stands)
+                      </span>
+                      <span className="font-extrabold text-[#ea580c] inline-flex items-center gap-1 tabular-nums">
+                        {venueEngagement.totalQrScans + venueEngagement.totalNfcTaps}
+                        <ArrowRight className="h-3 w-3" />
+                      </span>
+                    </button>
                   )}
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <div className="lg:col-span-7">
+                  <TopProducts data={data.topProducts.slice(0, 5)} />
+                </div>
+
+                <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-3">
+                  <h3 className="text-sm font-extrabold text-[#0f2547] dark:text-white">
+                    Jump to Analytics Tool
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {[
+                      {
+                        tab: "sales" as const,
+                        title: "Channel & Menu Split",
+                        sub: "Dine-in, QSR, Categories",
+                        border: "border-l-[#1e3a8a]",
+                      },
+                      {
+                        tab: "stands" as const,
+                        title: "NFC / QR Funnel",
+                        sub: `${venueEngagement?.standCount ?? 0} active stands`,
+                        border: "border-l-[#ea580c]",
+                      },
+                      {
+                        tab: "forecast" as const,
+                        title: "Sales Forecast",
+                        sub: "7D / 14D / 30D outlook",
+                        border: "border-l-[#059669]",
+                      },
+                      {
+                        tab: "forecast" as const,
+                        title: "AI Chart Builder",
+                        sub: "Manual + prompt mode",
+                        border: "border-l-[#1d4ed8]",
+                      },
+                    ].map((card) => (
+                      <button
+                        key={card.title}
+                        type="button"
+                        onClick={() => setActiveTab(card.tab)}
+                        className={`text-left p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 border-l-[3px] ${card.border} hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors`}
+                      >
+                        <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                          {card.title}
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">{card.sub}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
+          {activeTab === "sales" && (
+            <>
+              {hasHotelAccess && data.hotelMetrics && data.hotelMetrics.totalRooms > 0 && (
+                <HotelMetricsCards metrics={data.hotelMetrics} />
               )}
 
-              {/* Chart Widgets Grid */}
-              <ChartCards
-                filteredData={data.revenueStats}
-                categoryData={categoryData}
-                customerTimeData={customerTimeData}
-                topProducts={data.topProducts}
-                salesPrediction={data.salesPrediction}
-                setExpandedChart={setExpandedChart}
-                orders={data.recentOrders}
-                menuItems={data.menuItems}
-              />
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
+                  <div className="flex items-center justify-between mb-3">
+                    <div>
+                      <h3 className="text-sm font-extrabold text-[#0f2547] dark:text-white">
+                        Revenue by Channel
+                      </h3>
+                      <p className="text-xs text-slate-500">Completed orders by service mode</p>
+                    </div>
+                    <span className="text-sm font-extrabold text-[#0f2547] dark:text-white tabular-nums">
+                      {currencySymbol}
+                      {Math.round(totalRevenue).toLocaleString("en-IN")}
+                    </span>
+                  </div>
+                  {data.channelBreakdown.length === 0 ? (
+                    <div className="py-10 text-center text-xs text-slate-500 border border-dashed border-slate-200 dark:border-slate-700 rounded-xl">
+                      No channel data in selected period
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {data.channelBreakdown.map((ch, idx) => (
+                        <div key={ch.label}>
+                          <div className="flex items-center justify-between text-xs mb-1">
+                            <span className="font-bold text-slate-800 dark:text-slate-100">
+                              {ch.label} ({ch.count})
+                            </span>
+                            <span className="tabular-nums font-semibold">
+                              {currencySymbol}
+                              {Math.round(ch.amount).toLocaleString("en-IN")} ({ch.percentage}%)
+                            </span>
+                          </div>
+                          <div className="h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full rounded-full"
+                              style={{
+                                width: `${ch.percentage}%`,
+                                backgroundColor: SLICE_COLORS[idx % SLICE_COLORS.length],
+                              }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
 
-              {/* AI Custom Chart Builder */}
+                <div className="lg:col-span-7 min-h-[380px]">
+                  <ExpandableCard id="category" onExpand={setExpandedChart}>
+                    <div id="category-chart">
+                      <RevenueByCategoryChart
+                        data={categoryData}
+                        orders={data.recentOrders}
+                        menuItems={data.menuItems}
+                      />
+                    </div>
+                  </ExpandableCard>
+                </div>
+              </div>
+
+              {data.consolidatedRevenue && (
+                <ConsolidatedRevenueChart
+                  data={data.consolidatedRevenue}
+                  showHotelData={hasHotelAccess}
+                />
+              )}
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <ExpandableCard id="customer" onExpand={setExpandedChart}>
+                  <div className="min-h-[380px]">
+                    <TimeSeriesAnalysis
+                      data={customerTimeData}
+                      title="Customer Growth"
+                      description="Daily unique customers over selected period"
+                      valuePrefix=""
+                      valueSuffix=" customers"
+                      color="#059669"
+                    />
+                  </div>
+                </ExpandableCard>
+                <ExpandableCard id="products" onExpand={setExpandedChart}>
+                  <div className="min-h-[380px]">
+                    <TopProducts data={data.topProducts} />
+                  </div>
+                </ExpandableCard>
+              </div>
+            </>
+          )}
+
+          {activeTab === "stands" && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="rounded-2xl bg-gradient-to-br from-[#0f2547] via-[#1e3a8a] to-[#1d4ed8] text-white p-4 shadow-sm">
+                  <div className="flex items-center justify-between text-xs font-semibold text-white/85">
+                    <span>QR Code Scans</span>
+                    <QrCode className="h-4 w-4" />
+                  </div>
+                  <div className="text-2xl font-extrabold tabular-nums mt-1">
+                    {venueEngagement?.totalQrScans ?? 0}
+                  </div>
+                  <p className="text-[11px] text-white/75 mt-0.5">
+                    {venueEngagement?.qrEvents ?? 0} events in range (?src=qr)
+                  </p>
+                </div>
+
+                <div className="rounded-2xl bg-gradient-to-br from-[#1e3a8a] via-[#2563eb] to-[#0284c7] text-white p-4 shadow-sm">
+                  <div className="flex items-center justify-between text-xs font-semibold text-white/85">
+                    <span>NFC Stand Taps</span>
+                    <Nfc className="h-4 w-4" />
+                  </div>
+                  <div className="text-2xl font-extrabold tabular-nums mt-1">
+                    {venueEngagement?.totalNfcTaps ?? 0}
+                  </div>
+                  <p className="text-[11px] text-white/75 mt-0.5">
+                    {venueEngagement?.nfcEvents ?? 0} events in range (?src=nfc)
+                  </p>
+                </div>
+
+                <div className="rounded-2xl bg-gradient-to-br from-[#065f46] via-[#059669] to-[#10b981] text-white p-4 shadow-sm">
+                  <div className="flex items-center justify-between text-xs font-semibold text-white/85">
+                    <span>Menu Opens</span>
+                    <UtensilsCrossed className="h-4 w-4" />
+                  </div>
+                  <div className="text-2xl font-extrabold tabular-nums mt-1">
+                    {venueEngagement?.menuViews ?? 0}
+                  </div>
+                  <p className="text-[11px] text-white/75 mt-0.5">
+                    {venueEngagement?.pageViews ?? 0} venue page views
+                  </p>
+                </div>
+
+                <div className="rounded-2xl bg-gradient-to-br from-[#c2410c] via-[#ea580c] to-[#f97316] text-white p-4 shadow-sm">
+                  <div className="flex items-center justify-between text-xs font-semibold text-white/85">
+                    <span>Button Clicks</span>
+                    <MousePointerClick className="h-4 w-4" />
+                  </div>
+                  <div className="text-2xl font-extrabold tabular-nums mt-1">
+                    {venueEngagement?.buttonClicks ?? 0}
+                  </div>
+                  <p className="text-[11px] text-white/75 mt-0.5">
+                    Call, WhatsApp, Review, Maps
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-4">
+                  <div>
+                    <div className="flex items-center justify-between text-xs font-bold mb-2">
+                      <span className="flex items-center gap-1.5 text-[#0f2547] dark:text-white">
+                        <Eye className="h-3.5 w-3.5 text-[#1e3a8a]" />
+                        Source Breakdown (QR vs NFC)
+                      </span>
+                      <span className="text-slate-500 tabular-nums">
+                        {(venueEngagement?.totalQrScans ?? 0) +
+                          (venueEngagement?.totalNfcTaps ?? 0)}{" "}
+                        touches
+                      </span>
+                    </div>
+                    {(() => {
+                      const qr = venueEngagement?.totalQrScans ?? 0;
+                      const nfc = venueEngagement?.totalNfcTaps ?? 0;
+                      const tot = qr + nfc;
+                      const qrPct = tot > 0 ? Math.round((qr / tot) * 100) : 0;
+                      const nfcPct = tot > 0 ? 100 - qrPct : 0;
+                      return (
+                        <>
+                          <div className="h-3.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex">
+                            <div className="bg-[#1e3a8a] h-full" style={{ width: `${qrPct}%` }} />
+                            <div className="bg-[#ea580c] h-full" style={{ width: `${nfcPct}%` }} />
+                          </div>
+                          <div className="flex items-center justify-between text-xs font-bold mt-2">
+                            <span className="text-[#1e3a8a] dark:text-blue-400">
+                              QR Scans: {qr} ({qrPct}%)
+                            </span>
+                            <span className="text-[#ea580c]">
+                              NFC Taps: {nfc} ({nfcPct}%)
+                            </span>
+                          </div>
+                        </>
+                      );
+                    })()}
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
+                    <p className="text-xs font-bold text-[#0f2547] dark:text-white mb-2">
+                      Top Microsite Actions (Selected Range)
+                    </p>
+                    {venueEngagement && venueEngagement.topTargets.length > 0 ? (
+                      <div className="flex flex-wrap gap-2">
+                        {venueEngagement.topTargets.map(([target, count]) => (
+                          <span
+                            key={target}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                          >
+                            <span className="capitalize">{target.replace(/_/g, " ")}</span>
+                            <span className="font-extrabold text-[#ea580c]">{count}</span>
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-500">
+                        No microsite button clicks recorded in this date range yet.
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm overflow-x-auto">
+                  <h3 className="text-sm font-extrabold text-[#0f2547] dark:text-white mb-3">
+                    Stand-by-Stand Activity ({venueEngagement?.standCount ?? 0} active)
+                  </h3>
+                  {venueEngagement && venueEngagement.standRows.length > 0 ? (
+                    <table className="w-full text-xs text-left">
+                      <thead>
+                        <tr className="text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                          <th className="py-2 pr-2">Stand</th>
+                          <th className="py-2 pr-2">Type</th>
+                          <th className="py-2 text-right">QR</th>
+                          <th className="py-2 text-right">NFC</th>
+                          <th className="py-2 text-right">Total</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {venueEngagement.standRows.map((row) => (
+                          <tr
+                            key={row.id}
+                            className="border-b border-slate-100 dark:border-slate-800/60 last:border-0"
+                          >
+                            <td className="py-2 pr-2 font-bold text-slate-900 dark:text-white">
+                              {row.name}
+                            </td>
+                            <td className="py-2 pr-2 capitalize text-slate-500">{row.type}</td>
+                            <td className="py-2 text-right tabular-nums font-semibold">
+                              {row.qr}
+                            </td>
+                            <td className="py-2 text-right tabular-nums font-semibold">
+                              {row.nfc}
+                            </td>
+                            <td className="py-2 text-right tabular-nums font-extrabold text-[#ea580c]">
+                              {row.qr + row.nfc}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  ) : (
+                    <p className="text-xs text-slate-500 py-6 text-center">
+                      No QR or NFC stands configured yet.
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === "forecast" && (
+            <div className="space-y-4">
+              <ExpandableCard id="forecast" onExpand={setExpandedChart}>
+                <div id="forecast-chart">
+                  <SalesPrediction data={data.salesPrediction} />
+                </div>
+              </ExpandableCard>
+
               <AIChartBuilder
                 orders={data.recentOrders}
                 menuItems={data.menuItems}
@@ -694,29 +885,30 @@ const Analytics = () => {
                 topProducts={data.topProducts}
                 dateRange={dateRange}
               />
+            </div>
+          )}
 
-              <ExpandedChartDialog
-                expandedChart={expandedChart}
-                setExpandedChart={setExpandedChart}
-                showDataTable={showDataTable}
-                setShowDataTable={setShowDataTable}
-                filteredData={data.revenueStats}
-                categoryData={categoryData}
-                customerTimeData={customerTimeData}
-                topProducts={data.topProducts}
-                salesPrediction={data.salesPrediction}
-                orders={data.recentOrders}
-                menuItems={data.menuItems}
-              />
-            </>
-          ) : (
-            <div className="bg-white/80 backdrop-blur-xl border border-white/20 rounded-3xl shadow-2xl p-8 transform hover:scale-[1.01] transition-all duration-300">
+          {activeTab === "business" && hasBusinessDashboardAccess && (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-4 sm:p-6">
               <BusinessDashboard />
             </div>
           )}
         </div>
+
+        <ExpandedChartDialog
+          expandedChart={expandedChart}
+          setExpandedChart={setExpandedChart}
+          showDataTable={showDataTable}
+          setShowDataTable={setShowDataTable}
+          filteredData={data.revenueStats}
+          categoryData={categoryData}
+          customerTimeData={customerTimeData}
+          topProducts={data.topProducts}
+          salesPrediction={data.salesPrediction}
+          orders={data.recentOrders}
+          menuItems={data.menuItems}
+        />
       </div>
-    </div>
     </FeatureLock>
   );
 };

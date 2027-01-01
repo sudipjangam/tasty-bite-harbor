@@ -37,6 +37,7 @@ import 'features/pos/presentation/quickserve_pos_screen.dart';
 import 'features/quickserve/presentation/quickserve_counter_screen.dart';
 import 'features/recipes/presentation/recipe_management_screen.dart';
 import 'features/reports/presentation/reports_screen.dart';
+import 'features/analytics/presentation/analytics_screen.dart';
 import 'features/reservations/presentation/reservations_screen.dart';
 import 'features/rooms/presentation/rooms_screen.dart';
 import 'features/security/presentation/security_screen.dart';
@@ -137,7 +138,7 @@ class SwadeshiPosApp extends StatelessWidget {
               '/staff': (context) => const StaffScreen(initialTab: 0),
               '/shifts': (context) => const StaffScreen(initialTab: 2),
               '/reports': (context) => const ReportsScreen(initialTab: 0),
-              '/analytics': (context) => const ReportsScreen(initialTab: 0),
+              '/analytics': (context) => const AnalyticsScreen(),
               '/reservations': (context) => const ReservationsScreen(),
               '/aggregators': (context) => const AggregatorsScreen(),
               '/nc-orders': (context) => const NCOrdersScreen(),
