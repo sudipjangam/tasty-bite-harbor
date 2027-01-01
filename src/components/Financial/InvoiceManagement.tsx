@@ -331,17 +331,17 @@ export const InvoiceManagement = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center">
-        <div>
-          <h2 className="text-2xl font-bold">Invoice Management</h2>
-          <p className="text-muted-foreground">Create and manage customer invoices</p>
+      <div className="flex flex-wrap justify-between items-center gap-3">
+        <div className="min-w-0">
+          <h2 className="text-xl sm:text-2xl font-bold truncate">Invoice Management</h2>
+          <p className="text-xs sm:text-sm text-muted-foreground">Create and manage customer invoices</p>
         </div>
         
         <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
           <DialogTrigger asChild>
-            <Button>
-              <Plus className="mr-2 h-4 w-4" />
-              Create Invoice
+            <Button className="shrink-0 bg-gradient-to-r from-[#f97316] to-[#ea580c] hover:from-[#ea580c] hover:to-[#c2410c] text-white whitespace-nowrap">
+              <Plus className="mr-1.5 h-4 w-4" />
+              New Invoice
             </Button>
           </DialogTrigger>
           <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">

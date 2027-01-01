@@ -245,91 +245,91 @@ export const BudgetManagement = () => {
           </Button>
         </div>
       )}
-      {/* Modern Header */}
-      <div className="bg-gradient-to-r from-emerald-500/10 via-teal-500/10 to-cyan-500/10 dark:from-emerald-900/30 dark:via-teal-900/30 dark:to-cyan-900/30 rounded-2xl p-6 border border-emerald-200/50 dark:border-emerald-800/50">
-        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-          <div className="flex items-center gap-4">
-            <div className="p-3 bg-gradient-to-br from-emerald-500 to-teal-600 rounded-2xl shadow-lg">
-              <Target className="h-8 w-8 text-white" />
+      {/* Swadeshi-aligned Header */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 border-t-[3px] border-t-amber-500">
+        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2.5 bg-gradient-to-br from-amber-500 to-orange-600 rounded-xl shadow-sm shrink-0">
+              <Target className="h-6 w-6 text-white" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-2xl font-bold bg-gradient-to-r from-emerald-600 to-teal-600 bg-clip-text text-transparent">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white truncate">
                   Budget Management
                 </h2>
                 {budgets.length > 0 && (
-                  <Badge variant="secondary" className="bg-emerald-100 text-emerald-700 dark:bg-emerald-900 dark:text-emerald-300">
+                  <Badge variant="secondary" className="bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/50">
                     {budgets.length} Budget{budgets.length !== 1 ? 's' : ''}
                   </Badge>
                 )}
               </div>
-              <p className="text-muted-foreground">
-                Track your budget vs actual performance
+              <p className="text-xs sm:text-sm text-muted-foreground truncate">
+                Track monthly limits vs actual spend
               </p>
             </div>
           </div>
-          <Button onClick={() => setIsCreateOpen(true)} className="bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600">
+          <Button onClick={() => setIsCreateOpen(true)} className="bg-gradient-to-r from-[#f97316] to-[#ea580c] hover:from-[#ea580c] hover:to-[#c2410c] text-white shrink-0">
             <PlusCircle className="mr-2 h-4 w-4" />
-            Create Budget
+            New Budget
           </Button>
         </div>
       </div>
 
       {/* Budget Overview Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <Card className="bg-gradient-to-br from-blue-500/10 to-indigo-500/10 dark:from-blue-900/30 dark:to-indigo-900/30 border-blue-200/50 dark:border-blue-800/50">
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium text-blue-700 dark:text-blue-300">Total Budget</CardTitle>
-            <div className="p-2 bg-blue-500/20 rounded-xl">
-              <Target className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+      <div className="grid grid-cols-3 gap-2.5 sm:gap-4">
+        <Card className="bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 border-t-[3px] border-t-[#1e3a8a]">
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 p-3 sm:p-4 pb-1 sm:pb-2">
+            <CardTitle className="text-[11px] sm:text-sm font-medium text-slate-600 dark:text-slate-300 truncate">Total Budget</CardTitle>
+            <div className="hidden sm:flex p-1.5 bg-indigo-50 dark:bg-indigo-950/60 rounded-lg shrink-0">
+              <Target className="h-4 w-4 text-[#1e3a8a] dark:text-indigo-300" />
             </div>
           </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-blue-900 dark:text-blue-100">
+          <CardContent className="p-3 sm:p-4 pt-0">
+            <div className="text-sm sm:text-2xl font-bold text-[#1e3a8a] dark:text-indigo-200 tabular-nums truncate">
               <CurrencyDisplay amount={totalBudgeted} />
             </div>
-            <p className="text-xs text-blue-600/70 dark:text-blue-400/70 mt-1">
-              {budgets.length > 0 ? 'Active budgets' : 'No budgets created'}
+            <p className="text-[10px] sm:text-xs text-muted-foreground mt-0.5 truncate">
+              {budgets.length > 0 ? 'Active' : 'No budgets'}
             </p>
           </CardContent>
         </Card>
 
-        <Card className="bg-gradient-to-br from-purple-500/10 to-pink-500/10 dark:from-purple-900/30 dark:to-pink-900/30 border-purple-200/50 dark:border-purple-800/50">
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium text-purple-700 dark:text-purple-300">Actual Spent</CardTitle>
-            <div className="p-2 bg-purple-500/20 rounded-xl">
-              <TrendingUp className="h-4 w-4 text-purple-600 dark:text-purple-400" />
+        <Card className="bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 border-t-[3px] border-t-[#f97316]">
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 p-3 sm:p-4 pb-1 sm:pb-2">
+            <CardTitle className="text-[11px] sm:text-sm font-medium text-slate-600 dark:text-slate-300 truncate">Actual Spent</CardTitle>
+            <div className="hidden sm:flex p-1.5 bg-orange-50 dark:bg-orange-950/60 rounded-lg shrink-0">
+              <TrendingUp className="h-4 w-4 text-[#ea580c] dark:text-orange-400" />
             </div>
           </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-purple-900 dark:text-purple-100">
+          <CardContent className="p-3 sm:p-4 pt-0">
+            <div className="text-sm sm:text-2xl font-bold text-[#ea580c] dark:text-orange-300 tabular-nums truncate">
               <CurrencyDisplay amount={totalActual} />
             </div>
-            <p className="text-xs text-purple-600/70 dark:text-purple-400/70 mt-1">
-              {usedPercentage.toFixed(1)}% of budget used
+            <p className="text-[10px] sm:text-xs text-muted-foreground mt-0.5 truncate">
+              {usedPercentage.toFixed(1)}% used
             </p>
           </CardContent>
         </Card>
 
-        <Card className={`bg-gradient-to-br ${remaining >= 0 ? 'from-green-500/10 to-emerald-500/10 dark:from-green-900/30 dark:to-emerald-900/30 border-green-200/50 dark:border-green-800/50' : 'from-red-500/10 to-orange-500/10 dark:from-red-900/30 dark:to-orange-900/30 border-red-200/50 dark:border-red-800/50'}`}>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className={`text-sm font-medium ${remaining >= 0 ? 'text-green-700 dark:text-green-300' : 'text-red-700 dark:text-red-300'}`}>
-              {remaining >= 0 ? 'Remaining' : 'Over Budget'}
+        <Card className={`bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 border-t-[3px] ${remaining >= 0 ? 'border-t-emerald-600' : 'border-t-rose-600'}`}>
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 p-3 sm:p-4 pb-1 sm:pb-2">
+            <CardTitle className="text-[11px] sm:text-sm font-medium text-slate-600 dark:text-slate-300 truncate">
+              {remaining >= 0 ? 'Remaining' : 'Over Limit'}
             </CardTitle>
-            <div className={`p-2 rounded-xl ${remaining >= 0 ? 'bg-green-500/20' : 'bg-red-500/20'}`}>
+            <div className={`hidden sm:flex p-1.5 rounded-lg shrink-0 ${remaining >= 0 ? 'bg-emerald-50 dark:bg-emerald-950/60' : 'bg-rose-50 dark:bg-rose-950/60'}`}>
               {remaining >= 0 ? (
-                <TrendingDown className="h-4 w-4 text-green-600 dark:text-green-400" />
+                <TrendingDown className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
               ) : (
-                <AlertTriangle className="h-4 w-4 text-red-600 dark:text-red-400" />
+                <AlertTriangle className="h-4 w-4 text-rose-600 dark:text-rose-400" />
               )}
             </div>
           </CardHeader>
-          <CardContent>
-            <div className={`text-2xl font-bold ${remaining >= 0 ? 'text-green-900 dark:text-green-100' : 'text-red-900 dark:text-red-100'}`}>
+          <CardContent className="p-3 sm:p-4 pt-0">
+            <div className={`text-sm sm:text-2xl font-bold tabular-nums truncate ${remaining >= 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-600 dark:text-rose-400'}`}>
               <CurrencyDisplay amount={Math.abs(remaining)} />
             </div>
-            <p className={`text-xs mt-1 ${remaining >= 0 ? 'text-green-600/70 dark:text-green-400/70' : 'text-red-600/70 dark:text-red-400/70'}`}>
-              {(100 - usedPercentage).toFixed(1)}% {remaining >= 0 ? 'remaining' : 'exceeded'}
+            <p className="text-[10px] sm:text-xs text-muted-foreground mt-0.5 truncate">
+              {Math.abs(100 - usedPercentage).toFixed(1)}% {remaining >= 0 ? 'left' : 'over'}
             </p>
           </CardContent>
         </Card>
@@ -348,7 +348,7 @@ export const BudgetManagement = () => {
                 <CardHeader>
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-3">
-                      <div className="p-2 bg-gradient-to-br from-emerald-500 to-teal-500 rounded-xl">
+                      <div className="p-2 bg-gradient-to-br from-[#1e3a8a] to-[#1d4ed8] rounded-xl shrink-0">
                         <LayoutDashboard className="h-5 w-5 text-white" />
                       </div>
                       <div>

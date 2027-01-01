@@ -44,89 +44,77 @@ export const GSTDashboard: React.FC<GSTDashboardProps> = ({ period }) => {
 
   return (
     <div className="space-y-6">
-      {/* Main Metrics */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* Main Metrics — compact 2x2 grid on mobile */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {/* Total Taxable Value */}
-        <Card className="bg-gradient-to-br from-blue-500/10 to-indigo-500/10 dark:from-blue-900/30 dark:to-indigo-900/30 border-blue-200/50 dark:border-blue-800/50 backdrop-blur-sm">
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium text-blue-700 dark:text-blue-300">
-              Total Taxable Value
+        <Card className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 border-t-[3px] border-t-[#1e3a8a] shadow-sm">
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1 px-3.5 pt-3.5">
+            <CardTitle className="text-xs font-semibold text-[#1e3a8a] dark:text-blue-300 truncate">
+              Taxable Value
             </CardTitle>
-            <div className="p-2 bg-blue-500/20 rounded-xl">
-              <Calculator className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-            </div>
+            <Calculator className="h-4 w-4 text-[#1e3a8a] dark:text-blue-400 shrink-0" />
           </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-blue-900 dark:text-blue-100">
+          <CardContent className="px-3.5 pb-3.5">
+            <div className="text-lg sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white truncate">
               <CurrencyDisplay amount={totals.totalTaxable} />
             </div>
-            <p className="text-xs text-blue-600/70 dark:text-blue-400/70 mt-1">
+            <p className="text-xs text-muted-foreground mt-0.5 truncate">
               {gstData?.periodLabel || 'This Period'}
             </p>
           </CardContent>
         </Card>
 
         {/* Output Tax (GST Collected) */}
-        <Card className="bg-gradient-to-br from-emerald-500/10 to-teal-500/10 dark:from-emerald-900/30 dark:to-teal-900/30 border-emerald-200/50 dark:border-emerald-800/50 backdrop-blur-sm">
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium text-emerald-700 dark:text-emerald-300">
-              Output Tax (Collected)
+        <Card className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 border-t-[3px] border-t-emerald-600 shadow-sm">
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1 px-3.5 pt-3.5">
+            <CardTitle className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 truncate">
+              Output Tax
             </CardTitle>
-            <div className="p-2 bg-emerald-500/20 rounded-xl">
-              <TrendingUp className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-            </div>
+            <TrendingUp className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
           </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-emerald-900 dark:text-emerald-100">
+          <CardContent className="px-3.5 pb-3.5">
+            <div className="text-lg sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white truncate">
               <CurrencyDisplay amount={totals.totalTax} />
             </div>
-            <div className="flex items-center gap-2 mt-1">
-              <span className="text-xs text-emerald-600/70 dark:text-emerald-400/70">
-                CGST: <CurrencyDisplay amount={totals.totalCGST} />
-              </span>
-              <span className="text-xs text-emerald-600/70 dark:text-emerald-400/70">
-                SGST: <CurrencyDisplay amount={totals.totalSGST} />
-              </span>
+            <div className="flex flex-wrap items-center gap-x-2 mt-0.5 text-[11px] text-muted-foreground tabular-nums">
+              <span>C: <CurrencyDisplay amount={totals.totalCGST} /></span>
+              <span>S: <CurrencyDisplay amount={totals.totalSGST} /></span>
             </div>
           </CardContent>
         </Card>
 
         {/* Effective Tax Rate */}
-        <Card className="bg-gradient-to-br from-purple-500/10 to-pink-500/10 dark:from-purple-900/30 dark:to-pink-900/30 border-purple-200/50 dark:border-purple-800/50 backdrop-blur-sm">
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium text-purple-700 dark:text-purple-300">
+        <Card className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 border-t-[3px] border-t-blue-600 shadow-sm">
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1 px-3.5 pt-3.5">
+            <CardTitle className="text-xs font-semibold text-blue-700 dark:text-blue-300 truncate">
               Effective Rate
             </CardTitle>
-            <div className="p-2 bg-purple-500/20 rounded-xl">
-              <FileText className="h-4 w-4 text-purple-600 dark:text-purple-400" />
-            </div>
+            <FileText className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
           </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-purple-900 dark:text-purple-100">
+          <CardContent className="px-3.5 pb-3.5">
+            <div className="text-lg sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
               {totals.effectiveRate.toFixed(2)}%
             </div>
-            <p className="text-xs text-purple-600/70 dark:text-purple-400/70 mt-1">
-              Weighted average
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Weighted avg
             </p>
           </CardContent>
         </Card>
 
         {/* Net Liability */}
-        <Card className="bg-gradient-to-br from-orange-500/10 to-red-500/10 dark:from-orange-900/30 dark:to-red-900/30 border-orange-200/50 dark:border-orange-800/50 backdrop-blur-sm">
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium text-orange-700 dark:text-orange-300">
-              Net GST Liability
+        <Card className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 border-t-[3px] border-t-orange-500 shadow-sm">
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1 px-3.5 pt-3.5">
+            <CardTitle className="text-xs font-semibold text-orange-600 dark:text-orange-300 truncate">
+              Net Liability
             </CardTitle>
-            <div className="p-2 bg-orange-500/20 rounded-xl">
-              <TrendingDown className="h-4 w-4 text-orange-600 dark:text-orange-400" />
-            </div>
+            <TrendingDown className="h-4 w-4 text-orange-600 dark:text-orange-400 shrink-0" />
           </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-orange-900 dark:text-orange-100">
+          <CardContent className="px-3.5 pb-3.5">
+            <div className="text-lg sm:text-2xl font-bold tabular-nums text-orange-600 dark:text-orange-400 truncate">
               <CurrencyDisplay amount={totals.totalTax} />
             </div>
-            <p className="text-xs text-orange-600/70 dark:text-orange-400/70 mt-1">
-              To be paid (No ITC data yet)
+            <p className="text-xs text-muted-foreground mt-0.5 truncate">
+              Before ITC offset
             </p>
           </CardContent>
         </Card>
@@ -225,34 +213,70 @@ export const GSTDashboard: React.FC<GSTDashboardProps> = ({ period }) => {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             {Object.entries(gstData?.summary || {}).map(([key, data]) => {
-              const rate = key === 'gst5' ? '5%' : key === 'gst12' ? '12%' : key === 'gst18' ? '18%' : 'Other';
-              const color = key === 'gst5' ? 'green' : key === 'gst12' ? 'blue' : key === 'gst18' ? 'purple' : 'gray';
-              
+              const SLAB_META: Record<
+                string,
+                { label: string; cardCls: string; titleCls: string; taxCls: string }
+              > = {
+                exempt: {
+                  label: '0% Exempt',
+                  cardCls: 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40',
+                  titleCls: 'text-slate-700 dark:text-slate-200',
+                  taxCls: 'text-slate-700 dark:text-slate-200',
+                },
+                gst5: {
+                  label: '5%',
+                  cardCls: 'border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30',
+                  titleCls: 'text-emerald-700 dark:text-emerald-300',
+                  taxCls: 'text-emerald-700 dark:text-emerald-300',
+                },
+                gst12: {
+                  label: '12%',
+                  cardCls: 'border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30',
+                  titleCls: 'text-blue-700 dark:text-blue-300',
+                  taxCls: 'text-blue-700 dark:text-blue-300',
+                },
+                gst18: {
+                  label: '18%',
+                  cardCls: 'border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/30',
+                  titleCls: 'text-[#1e3a8a] dark:text-indigo-300',
+                  taxCls: 'text-[#1e3a8a] dark:text-indigo-300',
+                },
+                gst28: {
+                  label: '28%',
+                  cardCls: 'border-orange-200 dark:border-orange-800 bg-orange-50/70 dark:bg-orange-950/30',
+                  titleCls: 'text-orange-700 dark:text-orange-300',
+                  taxCls: 'text-orange-700 dark:text-orange-300',
+                },
+              };
+              const meta = SLAB_META[key] || {
+                label: key.toUpperCase(),
+                cardCls: 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40',
+                titleCls: 'text-slate-700 dark:text-slate-300',
+                taxCls: 'text-slate-700 dark:text-slate-300',
+              };
+
               return (
-                <div 
-                  key={key} 
-                  className={`p-4 rounded-xl border-2 border-${color}-200 dark:border-${color}-800 bg-gradient-to-br from-${color}-50 to-${color}-100/50 dark:from-${color}-900/30 dark:to-${color}-800/20`}
-                >
-                  <div className="flex items-center justify-between mb-2">
-                    <span className={`text-lg font-bold text-${color}-700 dark:text-${color}-300`}>
-                      GST @ {rate}
+                <div key={key} className={`p-3.5 rounded-xl border ${meta.cardCls}`}>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className={`text-sm font-bold ${meta.titleCls}`}>
+                      GST @ {meta.label}
                     </span>
-                    <Badge variant="outline" className="text-xs">
+                    <Badge variant="outline" className="text-[11px] shrink-0">
                       {data.transactions} txns
                     </Badge>
                   </div>
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-sm">
-                      <span className="text-muted-foreground">Taxable:</span>
-                      <span className="font-medium">
+                  <div className="space-y-1 text-xs">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-muted-foreground">Taxable</span>
+                      <span className="font-medium tabular-nums">
                         <CurrencyDisplay amount={data.taxableAmount} />
                       </span>
                     </div>
-                    <div className="flex justify-between text-sm">
-                      <span className="text-muted-foreground">Tax:</span>
-                      <span className={`font-bold text-${color}-600 dark:text-${color}-400`}>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-muted-foreground">Tax</span>
+                      <span className={`font-bold tabular-nums ${meta.taxCls}`}>
                         <CurrencyDisplay amount={data.taxAmount} />
                       </span>
                     </div>

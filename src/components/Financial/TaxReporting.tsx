@@ -8,7 +8,6 @@ import {
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Badge } from "@/components/ui/badge";
 import {
   Select,
   SelectContent,
@@ -18,7 +17,6 @@ import {
 } from "@/components/ui/select";
 import {
   FileText,
-  Download,
   Calculator,
   LayoutDashboard,
   FileSpreadsheet,
@@ -26,7 +24,6 @@ import {
   Package,
   Calendar,
   HelpCircle,
-  Sparkles,
 } from "lucide-react";
 import {
   GSTDashboard,
@@ -47,37 +44,28 @@ export const TaxReporting = () => {
   return (
     <div className="space-y-6">
       {/* Modern Header */}
-      <div className="bg-gradient-to-r from-indigo-500/10 via-purple-500/10 to-pink-500/10 dark:from-indigo-900/30 dark:via-purple-900/30 dark:to-pink-900/30 rounded-2xl p-6 border border-indigo-200/50 dark:border-indigo-800/50">
-        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-          <div className="flex items-center gap-4">
-            <div className="p-3 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-2xl shadow-lg">
-              <FileText className="h-8 w-8 text-white" />
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 border-t-[3px] border-t-[#1e3a8a]">
+        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2.5 bg-gradient-to-br from-[#1e3a8a] to-[#1d4ed8] rounded-xl shadow-sm shrink-0">
+              <FileText className="h-6 w-6 text-white" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-2xl font-bold bg-gradient-to-r from-indigo-600 to-purple-600 bg-clip-text text-transparent">
-                  GST Reporting
-                </h2>
-                <Badge
-                  variant="secondary"
-                  className="bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-300"
-                >
-                  <Sparkles className="h-3 w-3 mr-1" />
-                  Phase 1
-                </Badge>
-              </div>
-              <p className="text-muted-foreground">
-                GST returns, tax compliance, and filing management
+            <div className="min-w-0">
+              <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white truncate">
+                GST Reporting
+              </h2>
+              <p className="text-xs sm:text-sm text-muted-foreground truncate">
+                Returns, tax compliance &amp; filing dates
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 w-full sm:w-auto">
             <Select
               value={selectedPeriod}
               onValueChange={(v) => setSelectedPeriod(v as GSTReportPeriod)}
             >
-              <SelectTrigger className="w-[180px] bg-white dark:bg-gray-800">
+              <SelectTrigger className="w-full sm:w-[175px] bg-white dark:bg-slate-800">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -92,63 +80,61 @@ export const TaxReporting = () => {
         </div>
       </div>
 
-      {/* Tab Navigation */}
+      {/* Wrapped Tab Grid — zero horizontal clipping */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <div className="overflow-x-auto pb-2">
-          <TabsList className="flex md:grid md:grid-cols-7 w-max md:w-full bg-white/80 dark:bg-gray-800/80 backdrop-blur-sm rounded-xl p-1 border border-gray-200/50 dark:border-gray-700/50 h-auto gap-1">
-            <TabsTrigger
-              value="dashboard"
-              className="flex flex-col items-center gap-0.5 md:gap-1 py-2 md:py-3 px-3 md:px-4 min-w-[52px] data-[state=active]:bg-gradient-to-r data-[state=active]:from-blue-500/20 data-[state=active]:to-indigo-500/20 rounded-lg"
-            >
-              <LayoutDashboard className="h-4 w-4" />
-              <span className="text-[10px] md:text-xs whitespace-nowrap">
-                Dashboard
-              </span>
-            </TabsTrigger>
-            <TabsTrigger
-              value="gstr1"
-              className="flex flex-col items-center gap-0.5 md:gap-1 py-2 md:py-3 px-3 md:px-4 min-w-[52px] data-[state=active]:bg-gradient-to-r data-[state=active]:from-green-500/20 data-[state=active]:to-emerald-500/20 rounded-lg"
-            >
-              <FileSpreadsheet className="h-4 w-4" />
-              <span className="text-[10px] md:text-xs">GSTR-1</span>
-            </TabsTrigger>
-            <TabsTrigger
-              value="gstr3b"
-              className="flex flex-col items-center gap-0.5 md:gap-1 py-2 md:py-3 px-3 md:px-4 min-w-[52px] data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-500/20 data-[state=active]:to-pink-500/20 rounded-lg"
-            >
-              <Calculator className="h-4 w-4" />
-              <span className="text-[10px] md:text-xs">GSTR-3B</span>
-            </TabsTrigger>
-            <TabsTrigger
-              value="itc"
-              className="flex flex-col items-center gap-0.5 md:gap-1 py-2 md:py-3 px-3 md:px-4 min-w-[52px] data-[state=active]:bg-gradient-to-r data-[state=active]:from-teal-500/20 data-[state=active]:to-cyan-500/20 rounded-lg"
-            >
-              <ShoppingCart className="h-4 w-4" />
-              <span className="text-[10px] md:text-xs">ITC</span>
-            </TabsTrigger>
-            <TabsTrigger
-              value="hsn"
-              className="flex flex-col items-center gap-0.5 md:gap-1 py-2 md:py-3 px-3 md:px-4 min-w-[52px] data-[state=active]:bg-gradient-to-r data-[state=active]:from-orange-500/20 data-[state=active]:to-amber-500/20 rounded-lg"
-            >
-              <Package className="h-4 w-4" />
-              <span className="text-[10px] md:text-xs">HSN</span>
-            </TabsTrigger>
-            <TabsTrigger
-              value="calendar"
-              className="flex flex-col items-center gap-0.5 md:gap-1 py-2 md:py-3 px-3 md:px-4 min-w-[52px] data-[state=active]:bg-gradient-to-r data-[state=active]:from-red-500/20 data-[state=active]:to-rose-500/20 rounded-lg"
-            >
-              <Calendar className="h-4 w-4" />
-              <span className="text-[10px] md:text-xs">Calendar</span>
-            </TabsTrigger>
-            <TabsTrigger
-              value="help"
-              className="flex flex-col items-center gap-0.5 md:gap-1 py-2 md:py-3 px-3 md:px-4 min-w-[52px] data-[state=active]:bg-gradient-to-r data-[state=active]:from-gray-500/20 data-[state=active]:to-slate-500/20 rounded-lg"
-            >
-              <HelpCircle className="h-4 w-4" />
-              <span className="text-[10px] md:text-xs">Help</span>
-            </TabsTrigger>
-          </TabsList>
-        </div>
+        <TabsList className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-7 w-full bg-slate-100 dark:bg-slate-800 rounded-xl p-1 h-auto gap-1">
+          <TabsTrigger
+            value="dashboard"
+            className="flex flex-col items-center gap-0.5 py-2 px-2 data-[state=active]:bg-[#1e3a8a] data-[state=active]:text-white rounded-lg"
+          >
+            <LayoutDashboard className="h-4 w-4" />
+            <span className="text-[11px] font-semibold whitespace-nowrap">
+              Summary
+            </span>
+          </TabsTrigger>
+          <TabsTrigger
+            value="gstr1"
+            className="flex flex-col items-center gap-0.5 py-2 px-2 data-[state=active]:bg-[#1e3a8a] data-[state=active]:text-white rounded-lg"
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            <span className="text-[11px] font-semibold whitespace-nowrap">GSTR-1</span>
+          </TabsTrigger>
+          <TabsTrigger
+            value="gstr3b"
+            className="flex flex-col items-center gap-0.5 py-2 px-2 data-[state=active]:bg-[#1e3a8a] data-[state=active]:text-white rounded-lg"
+          >
+            <Calculator className="h-4 w-4" />
+            <span className="text-[11px] font-semibold whitespace-nowrap">GSTR-3B</span>
+          </TabsTrigger>
+          <TabsTrigger
+            value="itc"
+            className="flex flex-col items-center gap-0.5 py-2 px-2 data-[state=active]:bg-[#1e3a8a] data-[state=active]:text-white rounded-lg"
+          >
+            <ShoppingCart className="h-4 w-4" />
+            <span className="text-[11px] font-semibold whitespace-nowrap">ITC</span>
+          </TabsTrigger>
+          <TabsTrigger
+            value="hsn"
+            className="flex flex-col items-center gap-0.5 py-2 px-2 data-[state=active]:bg-[#1e3a8a] data-[state=active]:text-white rounded-lg"
+          >
+            <Package className="h-4 w-4" />
+            <span className="text-[11px] font-semibold whitespace-nowrap">HSN</span>
+          </TabsTrigger>
+          <TabsTrigger
+            value="calendar"
+            className="flex flex-col items-center gap-0.5 py-2 px-2 data-[state=active]:bg-[#1e3a8a] data-[state=active]:text-white rounded-lg"
+          >
+            <Calendar className="h-4 w-4" />
+            <span className="text-[11px] font-semibold whitespace-nowrap">Dates</span>
+          </TabsTrigger>
+          <TabsTrigger
+            value="help"
+            className="flex flex-col items-center gap-0.5 py-2 px-2 data-[state=active]:bg-[#1e3a8a] data-[state=active]:text-white rounded-lg"
+          >
+            <HelpCircle className="h-4 w-4" />
+            <span className="text-[11px] font-semibold whitespace-nowrap">Guide</span>
+          </TabsTrigger>
+        </TabsList>
 
         {/* Tab Contents */}
         <div className="mt-6">

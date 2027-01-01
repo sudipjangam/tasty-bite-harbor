@@ -45,94 +45,76 @@ export const ProfitLossStatement = () => {
     return ((current - previous) / previous) * 100;
   };
 
-  // Colorful stat card styles for P&L metrics
-  const metricCardStyles = [
-    {
-      bgGradient:
-        "from-emerald-50 via-teal-50 to-cyan-50 dark:from-emerald-950/30 dark:to-teal-950/30",
-      iconBg: "bg-gradient-to-br from-emerald-500 to-teal-600",
-      borderColor: "border-emerald-200/50 dark:border-emerald-700/30",
-      textColor: "text-emerald-700 dark:text-emerald-300",
-      shadow:
-        "shadow-[0_8px_25px_rgba(16,185,129,0.15)] hover:shadow-[0_12px_35px_rgba(16,185,129,0.25)]",
-    },
-    {
-      bgGradient:
-        "from-violet-50 via-purple-50 to-fuchsia-50 dark:from-violet-950/30 dark:to-purple-950/30",
-      iconBg: "bg-gradient-to-br from-violet-500 to-purple-600",
-      borderColor: "border-violet-200/50 dark:border-violet-700/30",
-      textColor: "text-violet-700 dark:text-violet-300",
-      shadow:
-        "shadow-[0_8px_25px_rgba(139,92,246,0.15)] hover:shadow-[0_12px_35px_rgba(139,92,246,0.25)]",
-    },
-    {
-      bgGradient:
-        "from-sky-50 via-blue-50 to-indigo-50 dark:from-sky-950/30 dark:to-blue-950/30",
-      iconBg: "bg-gradient-to-br from-sky-500 to-blue-600",
-      borderColor: "border-sky-200/50 dark:border-sky-700/30",
-      textColor: "text-sky-700 dark:text-sky-300",
-      shadow:
-        "shadow-[0_8px_25px_rgba(14,165,233,0.15)] hover:shadow-[0_12px_35px_rgba(14,165,233,0.25)]",
-    },
-    {
-      bgGradient:
-        "from-amber-50 via-orange-50 to-rose-50 dark:from-amber-950/30 dark:to-orange-950/30",
-      iconBg: "bg-gradient-to-br from-amber-500 to-orange-600",
-      borderColor: "border-amber-200/50 dark:border-amber-700/30",
-      textColor: "text-amber-700 dark:text-amber-300",
-      shadow:
-        "shadow-[0_8px_25px_rgba(245,158,11,0.15)] hover:shadow-[0_12px_35px_rgba(245,158,11,0.25)]",
-    },
-  ];
-
   const renderMetricCard = (
     title: string,
     current: number,
     previous?: number,
     isPositiveGood = true,
     cardIndex = 0,
+    isPercent = false,
   ) => {
-    const change = previous ? getPercentageChange(current, previous) : 0;
+    const change =
+      previous !== undefined && previous !== 0
+        ? getPercentageChange(current, previous)
+        : 0;
+    const hasPrevious = previous !== undefined && previous !== 0;
     const isPositive = change > 0;
     const isGood = isPositiveGood ? isPositive : !isPositive;
-    const styles = metricCardStyles[cardIndex % metricCardStyles.length];
+    const topBorders = [
+      "border-t-emerald-600",
+      "border-t-[#1e3a8a]",
+      "border-t-blue-600",
+      "border-t-orange-500",
+    ];
+    const valueText = isPercent
+      ? `${current.toFixed(1)}%`
+      : formatCurrency(current);
+    const prevText =
+      previous !== undefined
+        ? isPercent
+          ? `${previous.toFixed(1)}%`
+          : formatCurrency(previous)
+        : "";
 
     return (
       <Card
-        className={`bg-gradient-to-br ${styles.bgGradient} border ${styles.borderColor} ${styles.shadow} transition-all duration-500 hover:scale-[1.02] overflow-hidden relative`}
+        className={cn(
+          "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 border-t-[3px] shadow-sm overflow-hidden",
+          topBorders[cardIndex % topBorders.length],
+        )}
       >
-        {/* Decorative corner accent */}
-        <div className="absolute top-0 right-0 w-20 h-20 bg-gradient-to-bl from-white/40 to-transparent rounded-bl-full" />
-
-        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2 relative z-10">
-          <CardTitle className="text-sm font-semibold text-gray-600 dark:text-gray-300">
+        <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0 pb-1.5 px-3.5 pt-3.5">
+          <CardTitle className="text-xs font-semibold text-slate-600 dark:text-slate-300 truncate">
             {title}
           </CardTitle>
-          {previous && (
+          {hasPrevious && (
             <div
               className={cn(
-                "flex items-center text-xs px-2 py-1 rounded-full font-semibold",
-                isGood
-                  ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300"
-                  : "bg-rose-100 text-rose-700 dark:bg-rose-900/50 dark:text-rose-300",
+                "flex items-center text-[11px] px-1.5 py-0.5 rounded-full font-semibold shrink-0 tabular-nums",
+                change === 0
+                  ? "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                  : isGood
+                    ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+                    : "bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300",
               )}
             >
-              {isPositive ? (
-                <TrendingUp className="h-3 w-3 mr-1" />
-              ) : (
-                <TrendingDown className="h-3 w-3 mr-1" />
-              )}
+              {change !== 0 &&
+                (isPositive ? (
+                  <TrendingUp className="h-3 w-3 mr-0.5" />
+                ) : (
+                  <TrendingDown className="h-3 w-3 mr-0.5" />
+                ))}
               {Math.abs(change).toFixed(1)}%
             </div>
           )}
         </CardHeader>
-        <CardContent className="relative z-10">
-          <div className={`text-2xl font-bold ${styles.textColor}`}>
-            {formatCurrency(current)}
+        <CardContent className="px-3.5 pb-3.5">
+          <div className="text-lg sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white truncate">
+            {valueText}
           </div>
-          {previous && (
-            <p className="text-xs text-muted-foreground mt-1">
-              Previous: {formatCurrency(previous)}
+          {previous !== undefined && previous !== 0 && (
+            <p className="text-xs text-muted-foreground mt-0.5 tabular-nums truncate">
+              Previous: {prevText}
             </p>
           )}
         </CardContent>
@@ -216,8 +198,8 @@ export const ProfitLossStatement = () => {
         </div>
       </div>
 
-      {/* Key Metrics with Colorful Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* Key Metrics — compact 2x2 on mobile */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {renderMetricCard(
           "Total Revenue",
           plData.revenue.totalRevenue,
@@ -245,6 +227,7 @@ export const ProfitLossStatement = () => {
           previousData?.profitMargin,
           true,
           3,
+          true,
         )}
       </div>
 
@@ -350,39 +333,33 @@ export const ProfitLossStatement = () => {
                     {formatCurrency(plData.operatingExpenses.marketing)}
                   </span>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-4">
                   <span>Maintenance</span>
-                  <span>
+                  <span className="tabular-nums">
                     {formatCurrency(plData.operatingExpenses.maintenance)}
                   </span>
                 </div>
-                <div className="flex justify-between">
-                  <span>Non-Chargeable (NC) Orders</span>
-                  <span>
-                    {formatCurrency(plData.operatingExpenses.nonChargeableOrders)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-4">
                   <span>Other Expenses</span>
-                  <span>{formatCurrency(plData.operatingExpenses.other)}</span>
+                  <span className="tabular-nums">{formatCurrency(plData.operatingExpenses.other)}</span>
                 </div>
-                <div className="flex justify-between items-center">
-                  <span className="flex items-center gap-2">
+                <div className="flex justify-between items-center gap-4">
+                  <span className="flex items-center gap-2 min-w-0">
                     <span>Non-Chargeable (NC) Orders</span>
                     {plData.ncOrderCount > 0 && (
-                      <Badge variant="secondary" className="text-xs">
+                      <Badge variant="secondary" className="text-xs shrink-0">
                         {plData.ncOrderCount}{" "}
                         {plData.ncOrderCount === 1 ? "order" : "orders"}
                       </Badge>
                     )}
                   </span>
-                  <span>
+                  <span className="tabular-nums shrink-0">
                     {formatCurrency(plData.operatingExpenses.nonChargeableOrders)}
                   </span>
                 </div>
-                <div className="flex justify-between font-semibold border-t pt-2">
+                <div className="flex justify-between gap-4 font-semibold border-t pt-2">
                   <span>Total Operating Expenses</span>
-                  <span>
+                  <span className="tabular-nums shrink-0">
                     {formatCurrency(plData.operatingExpenses.totalExpenses)}
                   </span>
                 </div>

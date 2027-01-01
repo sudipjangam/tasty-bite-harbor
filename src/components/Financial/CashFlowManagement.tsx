@@ -111,15 +111,30 @@ export const CashFlowManagement = () => {
     }
   };
 
-  const getOverdueInvoices = () => {
+  const parseCalendarDay = (value?: string | null) => {
+    if (!value) return null;
+    const raw = String(value);
+    const d = new Date(raw.length === 10 ? `${raw}T00:00:00` : raw);
+    if (Number.isNaN(d.getTime())) return null;
+    d.setHours(0, 0, 0, 0);
+    return d;
+  };
+
+  const getUnpaidInvoices = () => {
     if (!financialData?.invoices) return [];
-    const today = new Date();
     return financialData.invoices.filter(
       (invoice) =>
-        new Date(invoice.due_date) < today &&
-        invoice.status !== "paid" &&
-        invoice.status !== "cancelled",
+        invoice.status !== "paid" && invoice.status !== "cancelled",
     );
+  };
+
+  const getOverdueInvoices = () => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return getUnpaidInvoices().filter((invoice) => {
+      const due = parseCalendarDay(invoice.due_date);
+      return due !== null && due < today;
+    });
   };
 
   const getTotalReceivables = () => {
@@ -203,45 +218,36 @@ export const CashFlowManagement = () => {
         </Button>
       </div>
 
-      {/* Cash Flow Summary Cards with 3D Effects */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {/* Cash Flow Summary Cards — compact 3-col strip */}
+      <div className="grid grid-cols-3 gap-2.5 sm:gap-4">
         {/* Total Receivables Card */}
-        <Card className="bg-gradient-to-br from-sky-50 via-blue-50 to-indigo-50 dark:from-sky-950/30 dark:to-blue-950/30 border border-sky-200/50 dark:border-sky-700/30 shadow-[0_8px_25px_rgba(14,165,233,0.15)] hover:shadow-[0_12px_35px_rgba(14,165,233,0.25)] transition-all duration-500 hover:scale-[1.02] overflow-hidden relative">
-          <div className="absolute top-0 right-0 w-20 h-20 bg-gradient-to-bl from-white/40 to-transparent rounded-bl-full" />
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2 relative z-10">
-            <CardTitle className="text-sm font-semibold text-gray-600 dark:text-gray-300">
-              Total Receivables
+        <Card className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 border-t-[3px] border-t-blue-700 shadow-sm">
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1 px-3 pt-3 sm:px-5 sm:pt-4">
+            <CardTitle className="text-xs font-semibold text-blue-700 dark:text-blue-300 truncate">
+              Receivables
             </CardTitle>
-            <div className="p-2 bg-gradient-to-br from-sky-500 to-blue-600 rounded-xl shadow-lg">
-              <DollarSign className="h-4 w-4 text-white" />
-            </div>
+            <DollarSign className="h-4 w-4 text-blue-700 dark:text-blue-400 hidden sm:block" />
           </CardHeader>
-          <CardContent className="relative z-10">
-            <div className="text-2xl font-bold text-sky-700 dark:text-sky-300">
+          <CardContent className="px-3 pb-3 sm:px-5 sm:pb-4">
+            <div className="text-base sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white truncate">
               <CurrencyDisplay amount={totalReceivables} />
             </div>
-            <p className="text-xs text-muted-foreground mt-1">
-              From{" "}
-              {financialData?.invoices?.filter((i) => i.status !== "paid")
-                .length || 0}{" "}
-              unpaid invoices
+            <p className="text-[11px] sm:text-xs text-muted-foreground mt-0.5 truncate">
+              {financialData?.invoices?.filter((i) => i.status !== "paid" && i.status !== "cancelled").length || 0} unpaid
             </p>
           </CardContent>
         </Card>
 
         {/* Overdue Amount Card */}
-        <Card className="bg-gradient-to-br from-rose-50 via-red-50 to-pink-50 dark:from-rose-950/30 dark:to-red-950/30 border border-rose-200/50 dark:border-rose-700/30 shadow-[0_8px_25px_rgba(239,68,68,0.15)] hover:shadow-[0_12px_35px_rgba(239,68,68,0.25)] transition-all duration-500 hover:scale-[1.02] overflow-hidden relative">
-          <div className="absolute top-0 right-0 w-20 h-20 bg-gradient-to-bl from-white/40 to-transparent rounded-bl-full" />
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2 relative z-10">
-            <CardTitle className="text-sm font-semibold text-gray-600 dark:text-gray-300">
-              Overdue Amount
+        <Card className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 border-t-[3px] border-t-rose-600 shadow-sm">
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1 px-3 pt-3 sm:px-5 sm:pt-4">
+            <CardTitle className="text-xs font-semibold text-rose-700 dark:text-rose-300 truncate">
+              Overdue
             </CardTitle>
-            <div className="p-2 bg-gradient-to-br from-rose-500 to-red-600 rounded-xl shadow-lg">
-              <AlertTriangle className="h-4 w-4 text-white" />
-            </div>
+            <AlertTriangle className="h-4 w-4 text-rose-600 dark:text-rose-400 hidden sm:block" />
           </CardHeader>
-          <CardContent className="relative z-10">
-            <div className="text-2xl font-bold text-rose-700 dark:text-rose-300">
+          <CardContent className="px-3 pb-3 sm:px-5 sm:pb-4">
+            <div className="text-base sm:text-2xl font-bold tabular-nums text-rose-600 dark:text-rose-400 truncate">
               <CurrencyDisplay
                 amount={overdueInvoices.reduce(
                   (sum, invoice) =>
@@ -250,25 +256,22 @@ export const CashFlowManagement = () => {
                 )}
               />
             </div>
-            <p className="text-xs text-muted-foreground mt-1">
-              From {overdueInvoices.length} overdue invoices
+            <p className="text-[11px] sm:text-xs text-muted-foreground mt-0.5 truncate">
+              {overdueInvoices.length} late
             </p>
           </CardContent>
         </Card>
 
         {/* This Month Payments Card */}
-        <Card className="bg-gradient-to-br from-emerald-50 via-green-50 to-teal-50 dark:from-emerald-950/30 dark:to-green-950/30 border border-emerald-200/50 dark:border-emerald-700/30 shadow-[0_8px_25px_rgba(16,185,129,0.15)] hover:shadow-[0_12px_35px_rgba(16,185,129,0.25)] transition-all duration-500 hover:scale-[1.02] overflow-hidden relative">
-          <div className="absolute top-0 right-0 w-20 h-20 bg-gradient-to-bl from-white/40 to-transparent rounded-bl-full" />
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2 relative z-10">
-            <CardTitle className="text-sm font-semibold text-gray-600 dark:text-gray-300">
-              This Month Payments
+        <Card className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 border-t-[3px] border-t-emerald-600 shadow-sm">
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1 px-3 pt-3 sm:px-5 sm:pt-4">
+            <CardTitle className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 truncate">
+              Collected
             </CardTitle>
-            <div className="p-2 bg-gradient-to-br from-emerald-500 to-teal-600 rounded-xl shadow-lg">
-              <TrendingUp className="h-4 w-4 text-white" />
-            </div>
+            <TrendingUp className="h-4 w-4 text-emerald-600 dark:text-emerald-400 hidden sm:block" />
           </CardHeader>
-          <CardContent className="relative z-10">
-            <div className="text-2xl font-bold text-emerald-700 dark:text-emerald-300">
+          <CardContent className="px-3 pb-3 sm:px-5 sm:pb-4">
+            <div className="text-base sm:text-2xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400 truncate">
               <CurrencyDisplay
                 amount={recentPayments.reduce(
                   (sum, payment) => sum + payment.amount,
@@ -276,36 +279,34 @@ export const CashFlowManagement = () => {
                 )}
               />
             </div>
-            <p className="text-xs text-muted-foreground mt-1">
-              From {recentPayments.length} payments received
+            <p className="text-[11px] sm:text-xs text-muted-foreground mt-0.5 truncate">
+              {recentPayments.length} received
             </p>
           </CardContent>
         </Card>
       </div>
 
       <Tabs defaultValue="receivables" className="w-full">
-        <div className="overflow-x-auto">
-          <TabsList className="flex md:grid md:grid-cols-3 w-max md:w-full gap-1 bg-gradient-to-r from-cyan-100/80 via-blue-50/80 to-indigo-100/80 dark:from-gray-700/80 dark:via-gray-800/80 dark:to-gray-700/80 rounded-xl p-1 shadow-inner">
-            <TabsTrigger
-              value="receivables"
-              className="text-xs md:text-sm px-3 md:px-4 whitespace-nowrap data-[state=active]:bg-white data-[state=active]:shadow-lg data-[state=active]:border-cyan-300"
-            >
-              Receivables
-            </TabsTrigger>
-            <TabsTrigger
-              value="payments"
-              className="text-xs md:text-sm px-3 md:px-4 whitespace-nowrap data-[state=active]:bg-white data-[state=active]:shadow-lg data-[state=active]:border-emerald-300"
-            >
-              Recent Payments
-            </TabsTrigger>
-            <TabsTrigger
-              value="forecast"
-              className="text-xs md:text-sm px-3 md:px-4 whitespace-nowrap data-[state=active]:bg-white data-[state=active]:shadow-lg data-[state=active]:border-violet-300"
-            >
-              Cash Forecast
-            </TabsTrigger>
-          </TabsList>
-        </div>
+        <TabsList className="grid grid-cols-3 w-full gap-1 bg-slate-100 dark:bg-slate-800 rounded-xl p-1 h-auto">
+          <TabsTrigger
+            value="receivables"
+            className="text-xs sm:text-sm py-2 rounded-lg truncate data-[state=active]:bg-white dark:data-[state=active]:bg-slate-900 data-[state=active]:text-blue-700 dark:data-[state=active]:text-blue-300 data-[state=active]:shadow-sm"
+          >
+            Receivables
+          </TabsTrigger>
+          <TabsTrigger
+            value="payments"
+            className="text-xs sm:text-sm py-2 rounded-lg truncate data-[state=active]:bg-white dark:data-[state=active]:bg-slate-900 data-[state=active]:text-emerald-700 dark:data-[state=active]:text-emerald-300 data-[state=active]:shadow-sm"
+          >
+            Payments
+          </TabsTrigger>
+          <TabsTrigger
+            value="forecast"
+            className="text-xs sm:text-sm py-2 rounded-lg truncate data-[state=active]:bg-white dark:data-[state=active]:bg-slate-900 data-[state=active]:text-orange-600 dark:data-[state=active]:text-orange-300 data-[state=active]:shadow-sm"
+          >
+            Forecast
+          </TabsTrigger>
+        </TabsList>
 
         <TabsContent value="receivables" className="mt-6">
           <Card>
@@ -423,22 +424,76 @@ export const CashFlowManagement = () => {
         </TabsContent>
 
         <TabsContent value="forecast" className="mt-6">
-          <Card>
-            <CardHeader>
-              <CardTitle>Cash Flow Forecast</CardTitle>
-              <CardDescription>
-                Projected cash inflows and outflows for the next 30 days
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="text-center py-8 text-muted-foreground">
-                Cash flow forecasting feature coming soon...
-                <br />
-                This will show projected income from pending invoices and
-                scheduled expenses.
-              </div>
-            </CardContent>
-          </Card>
+          {(() => {
+            const today = new Date();
+            today.setHours(0, 0, 0, 0);
+            const in30Days = new Date(today);
+            in30Days.setDate(in30Days.getDate() + 30);
+            const ago30Days = new Date(today);
+            ago30Days.setDate(ago30Days.getDate() - 30);
+
+            const unpaidInvoices = getUnpaidInvoices();
+            const dueWithin30d = unpaidInvoices
+              .filter((invoice) => {
+                const d = parseCalendarDay(invoice.due_date);
+                return d !== null && d >= today && d <= in30Days;
+              })
+              .reduce(
+                (sum, invoice) =>
+                  sum + Math.max(0, invoice.total_amount - invoice.paid_amount),
+                0,
+              );
+
+            const overdueTotal = unpaidInvoices
+              .filter((invoice) => {
+                const d = parseCalendarDay(invoice.due_date);
+                return d !== null && d < today;
+              })
+              .reduce(
+                (sum, invoice) =>
+                  sum + Math.max(0, invoice.total_amount - invoice.paid_amount),
+                0,
+              );
+
+            const collected30d = (financialData?.payments || [])
+              .filter((p) => {
+                if (!p.payment_date) return false;
+                const d = new Date(p.payment_date + (p.payment_date.length === 10 ? "T00:00:00" : ""));
+                return d >= ago30Days;
+              })
+              .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+
+            return (
+              <Card>
+                <CardHeader>
+                  <CardTitle>Cash Flow Forecast</CardTitle>
+                  <CardDescription>
+                    30-day horizon from invoices due next 30 days &amp; last 30-day collections
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3 text-sm">
+                  <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100 dark:border-slate-800">
+                    <span className="text-muted-foreground">Expected inflows (due within 30d)</span>
+                    <span className="font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                      +{formatCurrency(dueWithin30d)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100 dark:border-slate-800">
+                    <span className="text-muted-foreground">Overdue balance (past due date)</span>
+                    <span className="font-semibold tabular-nums text-rose-600 dark:text-rose-400">
+                      {formatCurrency(overdueTotal)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-3 pt-1 font-bold">
+                    <span>Collected (last 30 days)</span>
+                    <span className="tabular-nums text-blue-700 dark:text-blue-400">
+                      {formatCurrency(collected30d)}
+                    </span>
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })()}
         </TabsContent>
       </Tabs>
     </div>
