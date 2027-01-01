@@ -246,6 +246,10 @@ class OfflineSyncManager {
     for (final m in mirrors) {
       final id = m['id']?.toString() ?? '';
       if (id.isEmpty) continue;
+      if (m['_pendingDelete'] == true) {
+        byId.remove(id);
+        continue;
+      }
       if (byId.containsKey(id)) {
         byId[id] = {...byId[id]!, ...m};
       } else {
@@ -334,6 +338,13 @@ class OfflineSyncManager {
           final payload = Map<String, dynamic>.from(item['payload'] as Map);
           final targetId = payload['id']?.toString();
           if (targetId != null && targetId.isNotEmpty) {
+            // Remove deleted expense from cached snapshot before pruning its tombstone mirror.
+            if (item['type'] == 'expense' && item['operation'] == 'delete') {
+              final rid = payload['restaurant_id']?.toString() ?? '';
+              if (rid.isNotEmpty) {
+                await removeSnapshotRow('expenses', rid, targetId);
+              }
+            }
             syncedIds.add(targetId);
           }
 
@@ -802,7 +813,11 @@ class OfflineSyncManager {
         break;
 
       case 'expense':
-        await _upsertOrUpdateTable(client, 'expenses', operation, clean);
+        if (operation == 'delete' && clean['id'] != null) {
+          await client.from('expenses').delete().eq('id', clean['id']);
+        } else {
+          await _upsertOrUpdateTable(client, 'expenses', operation, clean);
+        }
         break;
 
       case 'supplier':

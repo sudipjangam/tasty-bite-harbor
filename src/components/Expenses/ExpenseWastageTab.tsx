@@ -238,36 +238,48 @@ const ExpenseWastageTab = () => {
         </div>
       </div>
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <div className="bg-gradient-to-br from-red-500 via-red-600 to-rose-700 rounded-2xl p-5 text-white shadow-xl shadow-red-500/30 transform hover:scale-[1.02] transition-all">
-          <p className="text-red-100 text-sm font-medium">Total Wastage</p>
-          <p className="text-3xl font-bold mt-1">
+      {/* KPI Cards — high-contrast Swadeshi gradients (fixes invisible 3rd card) */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div
+          className="rounded-2xl p-4 text-white shadow-md"
+          style={{ background: "linear-gradient(135deg, #dc2626, #b91c1c)" }}
+        >
+          <p className="text-white/90 text-xs font-semibold">Total Wastage</p>
+          <p className="text-2xl sm:text-3xl font-extrabold tabular-nums mt-1">
             {currencySymbol}
-            {Math.round(totalCost).toLocaleString()}
+            {Math.round(totalCost).toLocaleString("en-IN")}
           </p>
-          <p className="text-red-200 text-sm mt-2">{dateRange.label}</p>
+          <p className="text-white/80 text-xs mt-1.5">{dateRange.label}</p>
         </div>
-        <div className="bg-gradient-to-br from-orange-500 via-orange-600 to-amber-700 rounded-2xl p-5 text-white shadow-xl shadow-orange-500/30 transform hover:scale-[1.02] transition-all">
-          <p className="text-orange-100 text-sm font-medium">Waste Entries</p>
-          <p className="text-3xl font-bold mt-1">{totalEntries}</p>
-          <p className="text-orange-200 text-sm mt-2">Total transactions</p>
+        <div
+          className="rounded-2xl p-4 text-white shadow-md"
+          style={{ background: "linear-gradient(135deg, #f97316, #ea580c)" }}
+        >
+          <p className="text-white/90 text-xs font-semibold">Waste Entries</p>
+          <p className="text-2xl sm:text-3xl font-extrabold tabular-nums mt-1">{totalEntries}</p>
+          <p className="text-white/80 text-xs mt-1.5">Total transactions</p>
         </div>
-        <div className="bg-gradient-to-br from-purple-500 via-purple-600 to-indigo-700 rounded-2xl p-5 text-white shadow-xl shadow-purple-500/30 transform hover:scale-[1.02] transition-all">
-          <p className="text-purple-100 text-sm font-medium">Items Affected</p>
-          <p className="text-3xl font-bold mt-1">{itemBreakdown.length}</p>
-          <p className="text-purple-200 text-sm mt-2">Unique items wasted</p>
+        <div
+          className="rounded-2xl p-4 text-white shadow-md"
+          style={{ background: "linear-gradient(135deg, #0f2547, #1e3a8a)" }}
+        >
+          <p className="text-white/90 text-xs font-semibold">Items Affected</p>
+          <p className="text-2xl sm:text-3xl font-extrabold tabular-nums mt-1">{itemBreakdown.length}</p>
+          <p className="text-white/80 text-xs mt-1.5">Unique items wasted</p>
         </div>
-        <div className="bg-gradient-to-br from-pink-500 via-pink-600 to-fuchsia-700 rounded-2xl p-5 text-white shadow-xl shadow-pink-500/30 transform hover:scale-[1.02] transition-all">
-          <p className="text-pink-100 text-sm font-medium">Top Wasted</p>
-          <p className="text-xl font-bold mt-1 truncate">
+        <div
+          className="rounded-2xl p-4 text-white shadow-md"
+          style={{ background: "linear-gradient(135deg, #059669, #047857)" }}
+        >
+          <p className="text-white/90 text-xs font-semibold">Top Wasted</p>
+          <p className="text-lg sm:text-xl font-extrabold mt-1 truncate">
             {itemBreakdown[0]?.name || "—"}
           </p>
-          {itemBreakdown[0] && (
-            <p className="text-pink-200 text-sm mt-1">
-              {currencySymbol}{Math.round(itemBreakdown[0].cost).toLocaleString()}
-            </p>
-          )}
+          <p className="text-white/80 text-xs mt-1.5">
+            {itemBreakdown[0]
+              ? `${currencySymbol}${Math.round(itemBreakdown[0].cost).toLocaleString("en-IN")}`
+              : "No losses"}
+          </p>
         </div>
       </div>
 

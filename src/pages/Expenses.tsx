@@ -6,56 +6,122 @@ import ExpensesOverview from "@/components/Expenses/ExpensesOverview";
 import ExpenseAnalytics from "@/components/Expenses/ExpenseAnalytics";
 import ExpenseHelpDialog from "@/components/Expenses/ExpenseHelpDialog";
 import ExpenseWastageTab from "@/components/Expenses/ExpenseWastageTab";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs } from "@/components/ui/tabs";
 import {
-  DollarSign,
+  IndianRupee,
   LayoutDashboard,
   List,
   BarChart3,
   Trash2,
 } from "lucide-react";
-import { useExpenseData } from "@/hooks/useExpenseData";
-import { useCurrencyContext } from "@/contexts/CurrencyContext";
 import { usePlanType } from "@/hooks/usePlanType";
 import { FeatureLock } from "@/components/Auth/FeatureLock";
 import { useRestaurantId } from "@/hooks/useRestaurantId";
+import { useQuery } from "@tanstack/react-query";
+import { supabase } from "@/integrations/supabase/client";
+import {
+  computeDueRecurringTemplates,
+  type RecurringExpenseLike,
+} from "@/hooks/useExpenseData";
 
 const Expenses = () => {
-  const { restaurantName } = useRestaurantId();
+  const { restaurantId, restaurantName } = useRestaurantId();
   const { user, loading } = useAuthState();
-  const { data: expenseData } = useExpenseData();
   const [activeTab, setActiveTab] = useState("overview");
-  const { symbol: currencySymbol } = useCurrencyContext();
   const { label: planLabel } = usePlanType();
+
+  const { data: dueRecurringCount = 0 } = useQuery({
+    queryKey: ["expenses-due-count", restaurantId],
+    queryFn: async () => {
+      if (!restaurantId) return 0;
+      const pageSize = 1000;
+      const maxPages = 100;
+      const fetchAllPages = async (
+        applyFilter: (q: any) => any,
+      ) => {
+        const all: RecurringExpenseLike[] = [];
+        let page = 0;
+        while (true) {
+          if (page >= maxPages) {
+            throw new Error("Too many expense rows to compute recurring reminders");
+          }
+          const from = page * pageSize;
+          const to = from + pageSize - 1;
+          const base = supabase
+            .from("expenses")
+            .select(
+              "id, category, vendor_name, expense_date, is_recurring, recurring_frequency",
+            )
+            .eq("restaurant_id", restaurantId);
+          const { data, error } = await applyFilter(base)
+            .order("expense_date", { ascending: false })
+            .order("id", { ascending: false })
+            .range(from, to);
+          if (error) throw error;
+          const chunk = (data || []) as RecurringExpenseLike[];
+          all.push(...chunk);
+          if (chunk.length < pageSize) break;
+          page++;
+        }
+        return all;
+      };
+
+      const recurringRows = await fetchAllPages((q) =>
+        q.eq("is_recurring", true),
+      );
+      if (recurringRows.length === 0) return 0;
+
+      // Look back 12 months so quarterly/yearly/weekly/monthly non-recurring entries match accurately.
+      const now = new Date();
+      const lookbackStart = new Date(now.getFullYear(), now.getMonth() - 12, 1);
+      const lookbackStr = `${lookbackStart.getFullYear()}-${String(lookbackStart.getMonth() + 1).padStart(2, "0")}-01`;
+      const recentRows = await fetchAllPages((q) =>
+        q.gte("expense_date", lookbackStr),
+      );
+      const byId = new Map<string, RecurringExpenseLike>();
+      for (const r of recurringRows) byId.set(r.id, r);
+      for (const r of recentRows) byId.set(r.id, r);
+      return computeDueRecurringTemplates(Array.from(byId.values()), now).length;
+    },
+    enabled: !!restaurantId,
+    staleTime: 60000,
+  });
 
   if (loading || !user) {
     return <AuthLoader />;
   }
 
-  const totalExpenses = expenseData?.totalExpenses || 0;
-  const monthlyExpenses = expenseData?.totalMonthlyExpenses || 0;
-  const categoriesCount = expenseData?.expenseBreakdown?.length || 0;
+  const tabs = [
+    { id: "overview", label: "Overview", icon: LayoutDashboard, feature: "expenses.basic" as const },
+    { id: "expenses", label: "Expenses", icon: List, feature: "expenses.basic" as const, badge: dueRecurringCount },
+    { id: "analytics", label: "Analytics", icon: BarChart3, feature: "expenses.advanced" as const },
+    { id: "wastage", label: "Wastage", icon: Trash2, feature: "expenses.advanced" as const },
+  ];
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-indigo-50/30 to-purple-50/40 dark:from-[#0d0e1a] dark:via-[#12142a] dark:to-[#0d0e1a] p-2 sm:p-4 md:p-6">
-
-      {/* ── TOPBAR HEADER ── */}
-      <div className="mb-4 md:mb-6 flex items-center justify-between gap-3 px-1 md:px-2">
-        <div className="flex items-center gap-2.5 md:gap-4 min-w-0">
-          <div className="w-9 h-9 md:w-11 md:h-11 rounded-[11px] md:rounded-[13px] bg-gradient-to-br from-indigo-500 via-violet-500 to-fuchsia-500 flex items-center justify-center shadow-lg shadow-indigo-500/40 dark:shadow-indigo-500/50 shrink-0">
-            <DollarSign className="h-4 w-4 md:h-5 md:w-5 text-white" />
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 p-2.5 sm:p-4 lg:p-6">
+      {/* Swadeshi Top Header */}
+      <div className="mb-3 sm:mb-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 border-t-[3px] border-t-[#1e3a8a] rounded-2xl p-3.5 sm:p-4 shadow-sm flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#0f2547] via-[#1e3a8a] to-[#1d4ed8] flex items-center justify-center shadow-sm shrink-0">
+            <IndianRupee className="h-5 w-5 text-white" />
           </div>
           <div className="min-w-0">
-            {restaurantName && (
-              <p className="text-[10px] font-semibold tracking-widest uppercase text-gray-400 dark:text-indigo-300">
-                {restaurantName}
-              </p>
-            )}
-            <h1 className="text-base md:text-2xl font-bold text-gray-900 dark:text-white tracking-tight truncate">
-              Expense Management
-            </h1>
-            <p className="text-[10px] md:text-sm text-gray-500 dark:text-[#5c6191] font-normal mt-0.5 truncate">
-              Track and analyse your {planLabel.toLowerCase()} expenses
+            <div className="flex items-center gap-2 min-w-0">
+              <h1 className="text-base sm:text-xl font-extrabold text-[#0f2547] dark:text-white tracking-tight truncate">
+                Expenses &amp; Payouts
+              </h1>
+              {restaurantName && (
+                <span className="hidden sm:inline-flex px-2 py-0.5 rounded-md bg-[#1e3a8a] text-white text-[10px] font-bold uppercase tracking-wider truncate max-w-[140px]">
+                  {restaurantName}
+                </span>
+              )}
+              <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 text-[10px] font-extrabold whitespace-nowrap shrink-0">
+                LIVE
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              Track &amp; analyse {planLabel.toLowerCase()} expenses, FIFO usage &amp; wastage
             </p>
           </div>
         </div>
@@ -64,88 +130,63 @@ const Expenses = () => {
         </div>
       </div>
 
-      {/* ── TABS ── */}
+      {/* 4-Tab Swadeshi Bar — fits ALL 4 tabs directly inside 360px phones */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <div className="overflow-x-auto pb-1 mb-3 md:mb-5 px-1 md:px-2 -mx-1">
-          <div className="flex items-center gap-1">
-            <FeatureLock feature="expenses.basic" interceptClicks={true}>
-              <button
-                onClick={() => setActiveTab("overview")}
-                className={`px-3 md:px-5 py-1.5 md:py-2 rounded-t-xl text-[11px] md:text-sm font-semibold transition-all duration-200 flex items-center gap-1.5 md:gap-2 border border-transparent border-b-0 whitespace-nowrap ${
-                  activeTab === "overview"
-                    ? "bg-indigo-500/15 dark:bg-indigo-500/15 text-indigo-600 dark:text-white border-indigo-500/30 dark:border-indigo-500/30 shadow-[0_-4px_20px_rgba(99,102,241,0.12)]"
-                    : "text-gray-400 dark:text-[#5c6191] hover:text-gray-700 dark:hover:text-white hover:bg-gray-100/60 dark:hover:bg-white/5"
-                }`}
-              >
-                <span className={`w-1.5 h-1.5 rounded-full ${activeTab === "overview" ? "bg-indigo-500" : "bg-current opacity-50"}`} />
-                Overview
-              </button>
-            </FeatureLock>
-            <FeatureLock feature="expenses.basic" interceptClicks={true}>
-              <button
-                onClick={() => setActiveTab("expenses")}
-                className={`px-3 md:px-5 py-1.5 md:py-2 rounded-t-xl text-[11px] md:text-sm font-semibold transition-all duration-200 flex items-center gap-1.5 md:gap-2 border border-transparent border-b-0 whitespace-nowrap ${
-                  activeTab === "expenses"
-                    ? "bg-indigo-500/15 dark:bg-indigo-500/15 text-indigo-600 dark:text-white border-indigo-500/30 dark:border-indigo-500/30 shadow-[0_-4px_20px_rgba(99,102,241,0.12)]"
-                    : "text-gray-400 dark:text-[#5c6191] hover:text-gray-700 dark:hover:text-white hover:bg-gray-100/60 dark:hover:bg-white/5"
-                }`}
-              >
-                Expenses
-              </button>
-            </FeatureLock>
-            <FeatureLock feature="expenses.advanced" interceptClicks={true}>
-              <button
-                onClick={() => setActiveTab("analytics")}
-                className={`px-3 md:px-5 py-1.5 md:py-2 rounded-t-xl text-[11px] md:text-sm font-semibold transition-all duration-200 flex items-center gap-1.5 md:gap-2 border border-transparent border-b-0 whitespace-nowrap ${
-                  activeTab === "analytics"
-                    ? "bg-indigo-500/15 dark:bg-indigo-500/15 text-indigo-600 dark:text-white border-indigo-500/30 dark:border-indigo-500/30 shadow-[0_-4px_20px_rgba(99,102,241,0.12)]"
-                    : "text-gray-400 dark:text-[#5c6191] hover:text-gray-700 dark:hover:text-white hover:bg-gray-100/60 dark:hover:bg-white/5"
-                }`}
-              >
-                Analytics
-              </button>
-            </FeatureLock>
-            <FeatureLock feature="expenses.advanced" interceptClicks={true}>
-              <button
-                onClick={() => setActiveTab("wastage")}
-                className={`px-3 md:px-5 py-1.5 md:py-2 rounded-t-xl text-[11px] md:text-sm font-semibold transition-all duration-200 flex items-center gap-1.5 md:gap-2 border border-transparent border-b-0 whitespace-nowrap ${
-                  activeTab === "wastage"
-                    ? "bg-indigo-500/15 dark:bg-indigo-500/15 text-indigo-600 dark:text-white border-indigo-500/30 dark:border-indigo-500/30 shadow-[0_-4px_20px_rgba(99,102,241,0.12)]"
-                    : "text-gray-400 dark:text-[#5c6191] hover:text-gray-700 dark:hover:text-white hover:bg-gray-100/60 dark:hover:bg-white/5"
-                }`}
-              >
-                Wastage
-              </button>
-            </FeatureLock>
+        <div className="mb-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-1.5 shadow-sm">
+          <div className="grid grid-cols-4 sm:flex sm:items-center gap-1.5">
+            {tabs.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <FeatureLock key={tab.id} feature={tab.feature} interceptClicks={true}>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`relative w-full sm:w-auto flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-1 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all whitespace-nowrap ${
+                      isActive
+                        ? "bg-gradient-to-r from-[#1e3a8a] to-[#1d4ed8] text-white shadow-sm"
+                        : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    }`}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" />
+                    <span className="truncate max-w-full">{tab.label}</span>
+                    {tab.badge ? (
+                      <span className="absolute -top-1 -right-0.5 sm:static px-1.5 py-0 rounded-full bg-[#f97316] text-white text-[9px] font-extrabold leading-4">
+                        {tab.badge}
+                      </span>
+                    ) : null}
+                  </button>
+                </FeatureLock>
+              );
+            })}
           </div>
         </div>
 
-        {/* ── CONTENT AREA ── */}
-        <div className="border-t border-indigo-200/40 dark:border-indigo-500/20">
-
+        {/* Content */}
+        <div className="w-full min-w-0">
           {activeTab === "overview" && (
-            <div className="animate-in fade-in pt-5">
-              <ExpensesOverview />
+            <div className="animate-in fade-in">
+              <ExpensesOverview onOpenLedger={() => setActiveTab("expenses")} />
             </div>
           )}
 
           {activeTab === "expenses" && (
-            <div className="animate-in fade-in pt-5">
-              <div className="bg-white/80 dark:bg-white/[0.055] backdrop-blur-2xl border border-gray-200/60 dark:border-white/[0.09] rounded-2xl shadow-xl dark:shadow-none p-3 sm:p-5 md:p-8">
+            <div className="animate-in fade-in">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-3 sm:p-5">
                 <ExpensesList />
               </div>
             </div>
           )}
 
           {activeTab === "analytics" && (
-            <div className="animate-in fade-in pt-5">
+            <div className="animate-in fade-in">
               <ExpenseAnalytics />
             </div>
           )}
 
           {activeTab === "wastage" && (
-            <div className="animate-in fade-in pt-5">
-              <div className="bg-white/80 dark:bg-white/[0.055] backdrop-blur-2xl border border-gray-200/60 dark:border-white/[0.09] rounded-2xl shadow-xl dark:shadow-none p-6 md:p-8">
+            <div className="animate-in fade-in">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-3 sm:p-5">
                 <ExpenseWastageTab />
               </div>
             </div>

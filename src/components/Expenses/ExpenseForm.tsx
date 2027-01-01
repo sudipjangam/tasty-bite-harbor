@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Dialog,
   DialogContent,
@@ -27,15 +27,16 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { CalendarIcon, Plus, Tag, Loader2 } from "lucide-react";
+import { CalendarIcon, Plus, Tag, Loader2, Paperclip, X } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { useCurrencyContext } from "@/contexts/CurrencyContext";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRestaurantId } from "@/hooks/useRestaurantId";
 import { usePlanType, isExpenseCategoryVisible } from "@/hooks/usePlanType";
+import { normalizeExpenseCategory, normalizePaymentMethod } from "@/hooks/useExpenseData";
 
 interface EditExpense {
-  id: string;
+  id?: string;
   category: string;
   subcategory: string | null;
   amount: number;
@@ -45,6 +46,8 @@ interface EditExpense {
   vendor_name: string | null;
   is_recurring: boolean;
   recurring_frequency: string | null;
+  status?: string | null;
+  receipt_url?: string | null;
 }
 
 interface ExpenseFormProps {
@@ -52,6 +55,8 @@ interface ExpenseFormProps {
   onClose: () => void;
   onSuccess: () => void;
   editExpense?: EditExpense | null;
+  prefillExpense?: Partial<EditExpense> | null;
+  vendorSuggestions?: string[];
 }
 
 const SYSTEM_CATEGORIES = [
@@ -64,6 +69,7 @@ const SYSTEM_CATEGORIES = [
   { value: "marketing", label: "Marketing & Advertising", isSystem: true },
   { value: "maintenance", label: "Maintenance & Repairs", isSystem: true },
   { value: "transport", label: "Transport & Fuel", isSystem: true },
+  { value: "packaging", label: "Packaging", isSystem: true },
   { value: "insurance", label: "Insurance", isSystem: true },
   { value: "license", label: "Licenses & Permits", isSystem: true },
   { value: "other", label: "Other Expenses", isSystem: true },
@@ -74,6 +80,8 @@ const ExpenseForm: React.FC<ExpenseFormProps> = ({
   onClose,
   onSuccess,
   editExpense,
+  prefillExpense,
+  vendorSuggestions = [],
 }) => {
   const { toast } = useToast();
   const { symbol: currencySymbol } = useCurrencyContext();
@@ -86,6 +94,29 @@ const ExpenseForm: React.FC<ExpenseFormProps> = ({
   const [newCategoryName, setNewCategoryName] = useState("");
   const [newCategoryDesc, setNewCategoryDesc] = useState("");
   const [savingCategory, setSavingCategory] = useState(false);
+  const [receiptUrl, setReceiptUrl] = useState<string | null>(null);
+  const [receiptFile, setReceiptFile] = useState<File | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadedReceiptPathRef = useRef<string | null>(null);
+  const loadingRef = useRef(false);
+
+  const cleanupUnsavedUpload = async () => {
+    if (loadingRef.current) return;
+    const path = uploadedReceiptPathRef.current;
+    if (!path) return;
+    uploadedReceiptPathRef.current = null;
+    try {
+      await supabase.storage.from("images").remove([path]);
+    } catch {
+      // Best-effort cleanup of abandoned receipt upload
+    }
+  };
+
+  const handleClose = () => {
+    if (loadingRef.current) return;
+    void cleanupUnsavedUpload();
+    onClose();
+  };
 
   const [formData, setFormData] = useState({
     category: "",
@@ -94,6 +125,7 @@ const ExpenseForm: React.FC<ExpenseFormProps> = ({
     description: "",
     payment_method: "cash",
     vendor_name: "",
+    status: "paid",
     is_recurring: false,
     recurring_frequency: "",
   });
@@ -127,24 +159,29 @@ const ExpenseForm: React.FC<ExpenseFormProps> = ({
   );
   const allCategories = [...filteredSystemCategories, ...customCategories];
 
-  // Pre-fill form when editing
+  // Pre-fill form when editing, duplicating, or logging a recurring reminder
   useEffect(() => {
-    if (editExpense) {
+    const source = editExpense || prefillExpense;
+    if (source) {
       setFormData({
-        category: editExpense.category || "",
-        subcategory: editExpense.subcategory || "",
-        amount: editExpense.amount?.toString() || "",
-        description: editExpense.description || "",
-        payment_method: editExpense.payment_method || "cash",
-        vendor_name: editExpense.vendor_name || "",
-        is_recurring: editExpense.is_recurring || false,
-        recurring_frequency: editExpense.recurring_frequency || "",
+        category: source.category ? normalizeExpenseCategory(source.category) : "",
+        subcategory: source.subcategory || "",
+        amount: source.amount?.toString() || "",
+        description: source.description || "",
+        payment_method: source.payment_method
+          ? normalizePaymentMethod(source.payment_method)
+          : "cash",
+        vendor_name: source.vendor_name || "",
+        status: source.status || "paid",
+        is_recurring: source.is_recurring || false,
+        recurring_frequency: source.recurring_frequency || "",
       });
       setExpenseDate(
-        editExpense.expense_date
+        editExpense && editExpense.expense_date
           ? parseISO(editExpense.expense_date)
           : new Date(),
       );
+      setReceiptUrl(editExpense?.receipt_url || null);
     } else {
       setFormData({
         category: "",
@@ -153,15 +190,24 @@ const ExpenseForm: React.FC<ExpenseFormProps> = ({
         description: "",
         payment_method: "cash",
         vendor_name: "",
+        status: "paid",
         is_recurring: false,
         recurring_frequency: "",
       });
       setExpenseDate(new Date());
+      setReceiptUrl(null);
+    }
+    setReceiptFile(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+    if (!isOpen && !loadingRef.current) {
+      void cleanupUnsavedUpload();
     }
     setShowNewCategory(false);
     setNewCategoryName("");
     setNewCategoryDesc("");
-  }, [editExpense, isOpen]);
+  }, [editExpense, prefillExpense, isOpen]);
 
   const paymentMethods = [
     { value: "cash", label: "Cash" },
@@ -229,6 +275,18 @@ const ExpenseForm: React.FC<ExpenseFormProps> = ({
       return;
     }
 
+    const parsedAmount = parseFloat(formData.amount);
+    const roundedAmount = Math.round(parsedAmount * 100) / 100;
+    if (!Number.isFinite(parsedAmount) || roundedAmount <= 0) {
+      toast({
+        title: "Error",
+        description: "Please enter a valid amount greater than 0",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    loadingRef.current = true;
     setLoading(true);
 
     try {
@@ -237,30 +295,58 @@ const ExpenseForm: React.FC<ExpenseFormProps> = ({
       } = await supabase.auth.getSession();
       if (!session) throw new Error("No session found");
 
-      const { data: profile } = await supabase
-        .from("profiles")
-        .select("restaurant_id")
-        .eq("id", session.user.id)
-        .single();
+      let targetRestaurantId = restaurantId;
+      if (!targetRestaurantId) {
+        const { data: profile } = await supabase
+          .from("profiles")
+          .select("restaurant_id")
+          .eq("id", session.user.id)
+          .single();
+        targetRestaurantId = profile?.restaurant_id || null;
+      }
+      if (!targetRestaurantId) throw new Error("No restaurant found");
 
-      if (!profile?.restaurant_id) throw new Error("No restaurant found");
+      let finalReceiptUrl = receiptUrl;
+      if (receiptFile) {
+        const ext = (receiptFile.name.split(".").pop() || "jpg")
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, "");
+        const safeExt = ["jpg", "jpeg", "png", "webp"].includes(ext) ? ext : "jpg";
+        const path = `expense-receipts/${targetRestaurantId}/${crypto.randomUUID()}.${safeExt}`;
+        const { error: uploadError } = await supabase.storage
+          .from("images")
+          .upload(path, receiptFile);
+        if (uploadError) throw uploadError;
+        const { data: publicData } = supabase.storage
+          .from("images")
+          .getPublicUrl(path);
+        finalReceiptUrl = publicData.publicUrl;
+        uploadedReceiptPathRef.current = path;
+        setReceiptUrl(finalReceiptUrl);
+        setReceiptFile(null);
+        if (fileInputRef.current) {
+          fileInputRef.current.value = "";
+        }
+      }
 
       const expenseData = {
-        restaurant_id: profile.restaurant_id,
-        category: formData.category,
+        restaurant_id: targetRestaurantId,
+        category: normalizeExpenseCategory(formData.category),
         subcategory: formData.subcategory || null,
-        amount: parseFloat(formData.amount),
+        amount: roundedAmount,
         description: formData.description || null,
         expense_date: format(expenseDate, "yyyy-MM-dd"),
-        payment_method: formData.payment_method,
+        payment_method: normalizePaymentMethod(formData.payment_method),
         vendor_name: formData.vendor_name || null,
+        status: formData.status || "paid",
+        receipt_url: finalReceiptUrl,
         is_recurring: formData.is_recurring,
         recurring_frequency: formData.is_recurring
-          ? formData.recurring_frequency
+          ? formData.recurring_frequency || "monthly"
           : null,
       };
 
-      if (editExpense) {
+      if (editExpense?.id) {
         const { error } = await supabase
           .from("expenses")
           .update(expenseData)
@@ -281,6 +367,7 @@ const ExpenseForm: React.FC<ExpenseFormProps> = ({
         });
       }
 
+      uploadedReceiptPathRef.current = null;
       setFormData({
         category: "",
         subcategory: "",
@@ -288,10 +375,16 @@ const ExpenseForm: React.FC<ExpenseFormProps> = ({
         description: "",
         payment_method: "cash",
         vendor_name: "",
+        status: "paid",
         is_recurring: false,
         recurring_frequency: "",
       });
       setExpenseDate(new Date());
+      setReceiptFile(null);
+      setReceiptUrl(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
 
       onSuccess();
       onClose();
@@ -303,12 +396,18 @@ const ExpenseForm: React.FC<ExpenseFormProps> = ({
         variant: "destructive",
       });
     } finally {
+      loadingRef.current = false;
       setLoading(false);
     }
   };
 
   return (
-    <Dialog open={isOpen} onOpenChange={onClose}>
+    <Dialog
+      open={isOpen}
+      onOpenChange={(open) => {
+        if (!open && !loadingRef.current) handleClose();
+      }}
+    >
       <DialogContent className="sm:max-w-[600px] max-h-[80vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>
@@ -415,6 +514,7 @@ const ExpenseForm: React.FC<ExpenseFormProps> = ({
                 id="amount"
                 type="number"
                 step="0.01"
+                min="0.01"
                 value={formData.amount}
                 onChange={(e) =>
                   setFormData({ ...formData, amount: e.target.value })
@@ -486,12 +586,88 @@ const ExpenseForm: React.FC<ExpenseFormProps> = ({
               <Label htmlFor="vendor">Vendor/Supplier</Label>
               <Input
                 id="vendor"
+                list="expense-vendor-suggestions"
                 value={formData.vendor_name}
                 onChange={(e) =>
                   setFormData({ ...formData, vendor_name: e.target.value })
                 }
                 placeholder="Vendor name"
               />
+              {vendorSuggestions.length > 0 && (
+                <datalist id="expense-vendor-suggestions">
+                  {vendorSuggestions.map((v) => (
+                    <option key={v} value={v} />
+                  ))}
+                </datalist>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <Label htmlFor="expense-status">Status</Label>
+              <Select
+                value={formData.status}
+                onValueChange={(value) =>
+                  setFormData({ ...formData, status: value })
+                }
+              >
+                <SelectTrigger id="expense-status">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="paid">Paid</SelectItem>
+                  <SelectItem value="pending">Pending</SelectItem>
+                  <SelectItem value="overdue">Overdue</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="expense-receipt">Receipt Photo (optional)</Label>
+              <div className="flex items-center gap-2">
+                <Input
+                  ref={fileInputRef}
+                  id="expense-receipt"
+                  type="file"
+                  accept="image/*"
+                  disabled={loading}
+                  onChange={(e) => {
+                    if (loadingRef.current) return;
+                    const nextFile = e.target.files?.[0] || null;
+                    if (nextFile) {
+                      void cleanupUnsavedUpload();
+                      setReceiptUrl(null);
+                    }
+                    setReceiptFile(nextFile);
+                  }}
+                  className="text-xs"
+                />
+                {(receiptFile || receiptUrl) && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    disabled={loading}
+                    onClick={() => {
+                      if (loadingRef.current) return;
+                      void cleanupUnsavedUpload();
+                      setReceiptFile(null);
+                      setReceiptUrl(null);
+                      if (fileInputRef.current) {
+                        fileInputRef.current.value = "";
+                      }
+                    }}
+                    title="Remove receipt"
+                  >
+                    <X className="h-4 w-4" />
+                  </Button>
+                )}
+              </div>
+              {receiptUrl && !receiptFile && (
+                <p className="text-xs text-emerald-600 flex items-center gap-1">
+                  <Paperclip className="h-3 w-3" /> Existing receipt attached
+                </p>
+              )}
             </div>
           </div>
 
@@ -543,7 +719,7 @@ const ExpenseForm: React.FC<ExpenseFormProps> = ({
           )}
 
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>
+            <Button type="button" variant="outline" onClick={handleClose} disabled={loading}>
               Cancel
             </Button>
             <Button type="submit" disabled={loading}>

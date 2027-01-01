@@ -197,11 +197,11 @@ const ExpenseAnalytics = () => {
                       x2="0"
                       y2="1"
                     >
-                      <stop offset="0%" stopColor="#8b5cf6" stopOpacity={1} />
+                      <stop offset="0%" stopColor="#1d4ed8" stopOpacity={1} />
                       <stop
                         offset="100%"
-                        stopColor="#6366f1"
-                        stopOpacity={0.8}
+                        stopColor="#0f2547"
+                        stopOpacity={0.92}
                       />
                     </linearGradient>
                   </defs>
@@ -307,13 +307,13 @@ const ExpenseAnalytics = () => {
                     <Bar
                       dataKey="current"
                       name="This Month"
-                      fill="#8b5cf6"
+                      fill="#ea580c"
                       radius={[0, 4, 4, 0]}
                     />
                     <Bar
                       dataKey="previous"
                       name="Last Month"
-                      fill="#06b6d4"
+                      fill="#1e3a8a"
                       radius={[0, 4, 4, 0]}
                     />
                   </BarChart>
@@ -370,9 +370,7 @@ const ExpenseAnalytics = () => {
                     Total Categories
                   </p>
                   <p className="text-sm text-gray-600 dark:text-gray-300">
-                    {expenseData?.expenseBreakdown?.filter(
-                      (b) => b.name !== "No Data",
-                    ).length || 0}{" "}
+                    {expenseData?.activeCategoriesCount ?? 0}{" "}
                     active expense categories
                   </p>
                 </div>
@@ -423,6 +421,37 @@ const ExpenseAnalytics = () => {
           </CardContent>
         </Card>
       </div>
+
+      {/* Payment Method Split (Cash Drawer Reconciliation) */}
+      {(expenseData?.paymentMethodSplit?.length || 0) > 0 && (
+        <Card className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 border-t-[3px] border-t-emerald-600 shadow-sm rounded-2xl">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base font-bold text-slate-900 dark:text-white">
+              Payment Method Split
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2.5">
+            {expenseData!.paymentMethodSplit.map((row: any) => (
+              <div key={row.method} className="space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                    {row.label}
+                  </span>
+                  <span className="font-bold tabular-nums text-[#1e3a8a] dark:text-blue-400">
+                    {currencySymbol}{row.amount.toLocaleString("en-IN")} · {row.percentage}%
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-[#1e3a8a] to-[#ea580c]"
+                    style={{ width: `${Math.min(100, row.percentage)}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 };

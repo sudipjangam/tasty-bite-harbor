@@ -1,68 +1,125 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:intl/intl.dart';
 import 'package:lucide_icons/lucide_icons.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:uuid/uuid.dart';
 import '../../../core/access/access_controller.dart';
 import '../../../core/network/supabase_config.dart';
-import '../../../core/offline/connectivity_service.dart';
 import '../../../core/offline/offline_status_banner.dart';
-import '../../../core/offline/offline_sync_manager.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../financial/data/financial_models.dart';
+import '../data/expense_models.dart';
+import '../data/expense_service.dart';
+import 'widgets/expense_forms_and_imports.dart';
+import 'widgets/expense_tabs.dart';
 
 class ExpensesScreen extends StatefulWidget {
   final List<Map<String, dynamic>>? initialExpenses;
+  final List<Map<String, dynamic>>? initialInventoryTxns;
+  final List<ExpenseCategoryInfo>? initialCustomCategories;
+  final double? initialMonthlyBudget;
+  final DateTime? clockNow;
 
-  const ExpensesScreen({super.key, this.initialExpenses});
+  const ExpensesScreen({
+    super.key,
+    this.initialExpenses,
+    this.initialInventoryTxns,
+    this.initialCustomCategories,
+    this.initialMonthlyBudget,
+    this.clockNow,
+  });
 
   @override
   State<ExpensesScreen> createState() => _ExpensesScreenState();
 }
 
 class _ExpensesScreenState extends State<ExpensesScreen> {
-  static const _uuid = Uuid();
-  final _currency = NumberFormat.currency(
-    locale: 'en_IN',
-    symbol: '₹',
-    decimalDigits: 0,
-  );
-  final TextEditingController _searchController = TextEditingController();
+  final _service = ExpenseService();
 
-  List<Map<String, dynamic>> _expenses = [];
-  String _selectedCategory = 'All';
-  String _searchQuery = '';
+  int _activeTab = 0; // 0: Overview, 1: Expenses, 2: Analytics, 3: Wastage
   bool _loading = false;
-  RealtimeChannel? _channel;
+  List<Map<String, dynamic>> _expenses = [];
+  List<ExpenseCategoryInfo> _customCategories = [];
+  List<Map<String, dynamic>> _inventoryTxns = [];
+  List<String> _vendorSuggestions = [];
+  double? _configuredMonthlyBudget;
 
-  static const _categories = [
-    'All',
-    'Ingredients',
-    'Utilities',
-    'Salaries',
-    'Rent',
-    'Maintenance',
-    'Packaging',
-    'Other',
-  ];
+  // Ledger filters & sort
+  String _searchQuery = '';
+  String _selectedCategory = 'all';
+  String _dateRange = '30';
+  String _sortBy = 'newest';
+  int _wastageMonthOffset = 0;
+
+  RealtimeChannel? _channel;
+  Timer? _rtDebounce;
+  String? _loadedRestaurantId;
 
   @override
   void initState() {
     super.initState();
+    AccessController().addListener(_handleAccessChange);
     if (widget.initialExpenses != null) {
-      _expenses = widget.initialExpenses!;
+      _expenses = List<Map<String, dynamic>>.from(widget.initialExpenses!);
+      _inventoryTxns = List<Map<String, dynamic>>.from(
+        widget.initialInventoryTxns ?? const [],
+      );
+      _customCategories = List<ExpenseCategoryInfo>.from(
+        widget.initialCustomCategories ?? const [],
+      );
+      _configuredMonthlyBudget = widget.initialMonthlyBudget;
+      _collectVendors();
     } else {
-      _loadExpenses();
+      _loadedRestaurantId = AccessController().restaurantId;
+      _loadBundle();
       _subscribeRealtime();
     }
   }
 
   @override
   void dispose() {
+    AccessController().removeListener(_handleAccessChange);
+    _rtDebounce?.cancel();
     _channel?.unsubscribe();
-    _searchController.dispose();
     super.dispose();
+  }
+
+  void _handleAccessChange() {
+    if (widget.initialExpenses != null) return;
+    final rid = AccessController().restaurantId;
+    if (rid != _loadedRestaurantId) {
+      _loadedRestaurantId = rid;
+      _rtDebounce?.cancel();
+      _channel?.unsubscribe();
+      _channel = null;
+      setState(() {
+        _expenses = [];
+        _customCategories = [];
+        _inventoryTxns = [];
+        _vendorSuggestions = [];
+        _configuredMonthlyBudget = null;
+        _selectedCategory = 'all';
+      });
+      _loadBundle();
+      _subscribeRealtime();
+    }
+  }
+
+  void _collectVendors() {
+    final set = <String>{};
+    for (final e in _expenses) {
+      final v = (e['vendor_name'] ?? '').toString().trim();
+      if (v.isNotEmpty) set.add(v);
+    }
+    _vendorSuggestions = set.toList()..sort();
+  }
+
+  void _scheduleRealtimeRefresh() {
+    _rtDebounce?.cancel();
+    _rtDebounce = Timer(const Duration(milliseconds: 500), () {
+      if (mounted) _loadBundle(silent: true);
+    });
   }
 
   void _subscribeRealtime() {
@@ -70,7 +127,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     if (rid == null || rid.isEmpty) return;
     try {
       _channel = SupabaseConfig.client
-          .channel('expenses_rt:$rid')
+          .channel('expenses_hub_rt:$rid')
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
@@ -80,7 +137,29 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               column: 'restaurant_id',
               value: rid,
             ),
-            callback: (_) => _loadExpenses(),
+            callback: (_) => _scheduleRealtimeRefresh(),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'expense_categories',
+            filter: PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'restaurant_id',
+              value: rid,
+            ),
+            callback: (_) => _scheduleRealtimeRefresh(),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.insert,
+            schema: 'public',
+            table: 'inventory_transactions',
+            filter: PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'restaurant_id',
+              value: rid,
+            ),
+            callback: (_) => _scheduleRealtimeRefresh(),
           )
           .subscribe();
     } catch (e) {
@@ -88,200 +167,290 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     }
   }
 
-  Future<void> _loadExpenses() async {
+  Future<void> _loadBundle({bool silent = false}) async {
     final rid = AccessController().restaurantId;
     if (rid == null || rid.isEmpty) return;
-    setState(() => _loading = true);
-
-    List<Map<String, dynamic>> rows = [];
-    if (ConnectivityService().isOnline.value) {
-      try {
-        final res = await SupabaseConfig.runRead(
-          () => SupabaseConfig.client
-              .from('expenses')
-              .select()
-              .eq('restaurant_id', rid)
-              .order('expense_date', ascending: false)
-              .limit(150),
-        );
-        rows = List<Map<String, dynamic>>.from(res);
-        unawaited(OfflineSyncManager().saveSnapshot('expenses', rid, rows));
-        ConnectivityService().reportNetworkSuccess();
-      } catch (_) {
-        ConnectivityService().reportNetworkFailure();
-      }
-    }
-
-    if (rows.isEmpty) {
-      rows = await OfflineSyncManager().loadSnapshot('expenses', rid);
-    }
-    rows = await OfflineSyncManager().mergeWithMirrors('expenses', rid, rows);
-
-    if (!mounted) return;
+    if (!silent && mounted) setState(() => _loading = true);
+    final bundle = await _service.loadBundle(rid);
+    if (!mounted || AccessController().restaurantId != rid) return;
     setState(() {
-      _expenses = rows;
+      _expenses = bundle.expenses;
+      _customCategories = bundle.customCategories;
+      _inventoryTxns = bundle.inventoryTxns;
+      _vendorSuggestions = bundle.vendorSuggestions;
+      _configuredMonthlyBudget = bundle.configuredMonthlyBudget;
       _loading = false;
     });
   }
 
-  Future<void> _openAddExpenseSheet() async {
-    final rid = AccessController().restaurantId ?? '';
-    final amountCtrl = TextEditingController();
-    final vendorCtrl = TextEditingController();
-    final descCtrl = TextEditingController();
-    var category = 'Ingredients';
-    var paymentMethod = 'cash';
-
-    final ok = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (mCtx) => StatefulBuilder(
-        builder: (mCtx, setModalState) => Padding(
-          padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(mCtx).bottom),
-          child: Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              color: mCtx.cardColor,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            ),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    'Record Expense',
-                    style: GoogleFonts.poppins(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w700,
-                      color: mCtx.textColor,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    initialValue: category,
-                    decoration: const InputDecoration(labelText: 'Category'),
-                    items: _categories
-                        .where((c) => c != 'All')
-                        .map((c) => DropdownMenuItem(value: c, child: Text(c)))
-                        .toList(),
-                    onChanged: (v) => setModalState(() => category = v ?? 'Other'),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: amountCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(labelText: 'Amount (₹) *'),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: vendorCtrl,
-                    decoration: const InputDecoration(labelText: 'Vendor / Payee'),
-                  ),
-                  const SizedBox(height: 10),
-                  DropdownButtonFormField<String>(
-                    initialValue: paymentMethod,
-                    decoration: const InputDecoration(labelText: 'Payment Method'),
-                    items: const [
-                      DropdownMenuItem(value: 'cash', child: Text('Cash')),
-                      DropdownMenuItem(value: 'upi', child: Text('UPI')),
-                      DropdownMenuItem(value: 'bank', child: Text('Bank Transfer')),
-                      DropdownMenuItem(value: 'card', child: Text('Card')),
-                    ],
-                    onChanged: (v) => setModalState(() => paymentMethod = v ?? 'cash'),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: descCtrl,
-                    decoration: const InputDecoration(labelText: 'Notes / Description'),
-                  ),
-                  const SizedBox(height: 14),
-                  ElevatedButton(
-                    onPressed: () {
-                      if ((double.tryParse(amountCtrl.text.trim()) ?? 0) <= 0) {
-                        return;
-                      }
-                      Navigator.pop(mCtx, true);
-                    },
-                    child: const Text('Save Expense'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
+  void _toast(String msg, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor:
+            isError ? AppColors.destructive : SwadeshiFinColors.navy,
+        content: Text(msg),
       ),
     );
-
-    if (ok == true && rid.isNotEmpty) {
-      final now = DateTime.now();
-      final nowIso = now.toUtc().toIso8601String();
-      final payload = <String, dynamic>{
-        'id': _uuid.v4(),
-        'restaurant_id': rid,
-        'category': category,
-        'amount': double.parse(amountCtrl.text.trim()),
-        if (vendorCtrl.text.trim().isNotEmpty)
-          'vendor_name': vendorCtrl.text.trim(),
-        if (descCtrl.text.trim().isNotEmpty) 'description': descCtrl.text.trim(),
-        'expense_date': DateFormat('yyyy-MM-dd').format(now),
-        'payment_method': paymentMethod,
-        'status': 'paid',
-        'created_at': nowIso,
-        'updated_at': nowIso,
-      };
-      var queued = false;
-      if (ConnectivityService().isOnline.value) {
-        try {
-          await SupabaseConfig.client.from('expenses').insert(payload);
-          ConnectivityService().reportNetworkSuccess();
-        } catch (_) {
-          ConnectivityService().reportNetworkFailure();
-          queued = true;
-        }
-      } else {
-        queued = true;
-      }
-      await OfflineSyncManager().upsertLocalMirror('expenses', rid, payload);
-      if (queued) {
-        await OfflineSyncManager().enqueueWrite(
-          type: 'expense',
-          operation: 'upsert',
-          payload: payload,
-        );
-      }
-      if (mounted) {
-        setState(() => _expenses.insert(0, payload));
-      }
-    }
-
-    amountCtrl.dispose();
-    vendorCtrl.dispose();
-    descCtrl.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final filtered = _expenses.where((e) {
-      if (_selectedCategory != 'All' &&
-          (e['category']?.toString() ?? '') != _selectedCategory) {
-        return false;
+  List<Map<String, dynamic>> _filteredExpenses() {
+    final now = widget.clockNow ?? DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final minDate = _dateRange == 'all'
+        ? null
+        : today.subtract(Duration(days: (int.tryParse(_dateRange) ?? 30) - 1));
+    final q = _searchQuery.trim().toLowerCase();
+
+    final list = _expenses.where((e) {
+      final cat = normalizeExpenseCategory(e['category']);
+      if (_selectedCategory != 'all' && cat != _selectedCategory) return false;
+      if (minDate != null) {
+        final dt = parseExpenseDate(e['expense_date'] ?? e['created_at']);
+        if (dt == null) return false;
+        final day = DateTime(dt.year, dt.month, dt.day);
+        if (day.isBefore(minDate) || day.isAfter(today)) {
+          return false;
+        }
       }
-      if (_searchQuery.trim().isNotEmpty) {
-        final q = _searchQuery.trim().toLowerCase();
-        final v = (e['vendor_name'] ?? '').toString().toLowerCase();
-        final d = (e['description'] ?? '').toString().toLowerCase();
-        final c = (e['category'] ?? '').toString().toLowerCase();
-        return v.contains(q) || d.contains(q) || c.contains(q);
+      if (q.isNotEmpty) {
+        final vendor = (e['vendor_name'] ?? '').toString().toLowerCase();
+        final desc = (e['description'] ?? '').toString().toLowerCase();
+        final sub = (e['subcategory'] ?? '').toString().toLowerCase();
+        final label = resolveExpenseCategory(
+          e['category'],
+          customCategories: _customCategories,
+        ).label.toLowerCase();
+        return vendor.contains(q) ||
+            desc.contains(q) ||
+            sub.contains(q) ||
+            cat.contains(q) ||
+            label.contains(q);
       }
       return true;
     }).toList();
 
-    final totalSpend = filtered.fold<double>(
-      0.0,
-      (sum, e) => sum + ((e['amount'] as num?)?.toDouble() ?? 0.0),
+    list.sort((a, b) {
+      if (_sortBy == 'highest') {
+        return asExpenseDouble(b['amount']).compareTo(asExpenseDouble(a['amount']));
+      }
+      if (_sortBy == 'lowest') {
+        return asExpenseDouble(a['amount']).compareTo(asExpenseDouble(b['amount']));
+      }
+      final da = parseExpenseDate(a['expense_date'] ?? a['created_at']) ??
+          DateTime.fromMillisecondsSinceEpoch(0);
+      final db = parseExpenseDate(b['expense_date'] ?? b['created_at']) ??
+          DateTime.fromMillisecondsSinceEpoch(0);
+      return db.compareTo(da);
+    });
+    return list;
+  }
+
+  void _openAddEditSheet({
+    Map<String, dynamic>? initial,
+    bool isEdit = false,
+  }) {
+    final rid = AccessController().restaurantId ?? '';
+    AddEditExpenseSheet.show(
+      context,
+      restaurantId: rid,
+      service: _service,
+      customCategories: _customCategories,
+      vendorSuggestions: _vendorSuggestions,
+      initialExpense: initial,
+      isEdit: isEdit,
+      onCategoryCreated: (cat) {
+        if (!mounted || AccessController().restaurantId != rid) return;
+        setState(() => _customCategories = [..._customCategories, cat]);
+        _toast('Added category "${cat.label}"');
+      },
+      onSaved: (row, queued, wasEdit) {
+        if (!mounted || AccessController().restaurantId != rid) return;
+        setState(() {
+          if (wasEdit) {
+            final idx = _expenses.indexWhere((e) => e['id'] == row['id']);
+            if (idx >= 0) {
+              _expenses[idx] = row;
+            } else {
+              _expenses.insert(0, row);
+            }
+          } else {
+            _expenses.insert(0, row);
+          }
+          _collectVendors();
+        });
+        _toast(
+          queued
+              ? 'Saved offline — will sync when online'
+              : (wasEdit ? 'Expense updated' : 'Expense recorded'),
+        );
+      },
     );
+  }
+
+  void _openImportInventory() {
+    final rid = AccessController().restaurantId ?? '';
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => ImportInventoryExpensesSheet(
+        restaurantId: rid,
+        service: _service,
+        inventoryTxns: _inventoryTxns,
+        existingExpenses: _expenses,
+        onImported: (rows) {
+          if (!mounted || AccessController().restaurantId != rid) return;
+          setState(() {
+            final existingIds =
+                _expenses.map((e) => (e['id'] ?? '').toString()).toSet();
+            final fresh = rows
+                .where((r) => !existingIds.contains((r['id'] ?? '').toString()))
+                .toList();
+            _expenses = [...fresh, ..._expenses];
+          });
+          _toast('Imported ${rows.length} inventory expense ${rows.length == 1 ? 'entry' : 'entries'}');
+        },
+      ),
+    );
+  }
+
+  void _openImportSalaries() {
+    final rid = AccessController().restaurantId ?? '';
+    if (rid.isEmpty) {
+      _toast('No active restaurant selected.', isError: true);
+      return;
+    }
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => ImportStaffSalariesSheet(
+        restaurantId: rid,
+        service: _service,
+        existingExpenses: _expenses,
+        onImported: (row) {
+          if (!mounted || AccessController().restaurantId != rid) return;
+          setState(() => _expenses.insert(0, row));
+          _toast('Staff salaries imported');
+        },
+      ),
+    );
+  }
+
+  Future<void> _confirmDelete(Map<String, dynamic> expense) async {
+    final id = (expense['id'] ?? '').toString();
+    if (id.isEmpty) return;
+    final rid = _loadedRestaurantId ?? AccessController().restaurantId ?? '';
+    if (rid.isEmpty) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: const Text('Delete Expense?'),
+        content: Text(
+          'Remove ${fmtInr(asExpenseDouble(expense['amount']))} (${resolveExpenseCategory(expense['category'], customCategories: _customCategories).label})? This cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dCtx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dCtx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: SwadeshiFinColors.rose,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    if (!mounted || AccessController().restaurantId != rid) return;
+    final queued = await _service.deleteExpense(restaurantId: rid, id: id);
+    if (!mounted || AccessController().restaurantId != rid) return;
+    setState(() => _expenses.removeWhere((e) => e['id'] == id));
+    _toast(queued ? 'Deleted offline — will sync' : 'Expense deleted');
+  }
+
+  Future<void> _copyCsv(List<Map<String, dynamic>> rows) async {
+    final buf = StringBuffer()
+      ..writeln('Date,Category,Subcategory,Vendor,Payment Method,Status,Recurring,Amount,Description');
+    for (final e in rows) {
+      final cat = resolveExpenseCategory(
+        e['category'],
+        customCategories: _customCategories,
+      ).label;
+      buf.writeln([
+        escapeCsvCell(e['expense_date']),
+        escapeCsvCell(cat),
+        escapeCsvCell(e['subcategory']),
+        escapeCsvCell(e['vendor_name']),
+        escapeCsvCell(paymentMethodLabel(e['payment_method'])),
+        escapeCsvCell(e['status'] ?? 'paid'),
+        escapeCsvCell(e['is_recurring'] == true ? (e['recurring_frequency'] ?? 'yes') : 'no'),
+        asExpenseDouble(e['amount']).toStringAsFixed(2),
+        escapeCsvCell(e['description']),
+      ].join(','));
+    }
+    try {
+      await Clipboard.setData(ClipboardData(text: buf.toString()));
+      _toast('Copied ${rows.length} expenses as CSV');
+    } catch (e) {
+      _toast('Copy failed: $e', isError: true);
+    }
+  }
+
+  void _showHelpDialog() {
+    showDialog(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: const Text('Expense Management Guide'),
+        content: const Text(
+          '• Overview tracks This Month, Last 30 Days, FIFO inventory usage, wastage cost, budget usage & smart alerts.\n'
+          '• Expenses supports custom categories, recurring bill reminders (1-tap Log), receipt photos, CSV export & offline saving.\n'
+          '• Import Inventory & Salaries match Web FIFO / leave-clipped payroll math.\n'
+          '• Wastage tracks spoilage by item, category & daily trend.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dCtx),
+            child: const Text('Got it'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final summary = computeExpenseSummary(
+      _expenses,
+      inventoryTxns: _inventoryTxns,
+      customCategories: _customCategories,
+      configuredMonthlyBudget: _configuredMonthlyBudget,
+      now: widget.clockNow,
+    );
+    final analytics = computeExpenseAnalytics(
+      _expenses,
+      customCategories: _customCategories,
+      now: widget.clockNow,
+    );
+    final wastage = computeWastageSummary(
+      _inventoryTxns,
+      monthOffset: _wastageMonthOffset,
+      now: widget.clockNow,
+    );
+    final filtered = _filteredExpenses();
+
+    const tabs = [
+      (label: 'Overview', icon: LucideIcons.layoutDashboard),
+      (label: 'Expenses', icon: LucideIcons.list),
+      (label: 'Analytics', icon: LucideIcons.barChart3),
+      (label: 'Wastage', icon: LucideIcons.trash2),
+    ];
 
     return Scaffold(
       backgroundColor: context.bgColor,
@@ -303,15 +472,15 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
               decoration: BoxDecoration(
-                color: AppColors.success.withValues(alpha: 0.14),
+                color: SwadeshiFinColors.emerald.withValues(alpha: 0.14),
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Text(
                 'LIVE',
                 style: GoogleFonts.inter(
-                  fontSize: 10,
+                  fontSize: 9.5,
                   fontWeight: FontWeight.w800,
-                  color: AppColors.success,
+                  color: SwadeshiFinColors.emerald,
                 ),
               ),
             ),
@@ -319,173 +488,192 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         ),
         actions: [
           IconButton(
-            tooltip: 'Refresh',
-            onPressed: _loadExpenses,
-            icon: const Icon(LucideIcons.refreshCw, size: 19),
+            tooltip: 'Help',
+            onPressed: _showHelpDialog,
+            icon: const Icon(LucideIcons.helpCircle, size: 19),
           ),
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: ElevatedButton.icon(
-              onPressed: _openAddExpenseSheet,
-              icon: const Icon(LucideIcons.plus, size: 16),
-              label: const Text('Add'),
-            ),
+          IconButton(
+            tooltip: 'Refresh',
+            onPressed: widget.initialExpenses != null ? null : _loadBundle,
+            icon: const Icon(LucideIcons.refreshCw, size: 19),
           ),
         ],
       ),
+      floatingActionButton: (_activeTab == 0 || _activeTab == 1)
+          ? FloatingActionButton.extended(
+              onPressed: () => _openAddEditSheet(),
+              backgroundColor: SwadeshiFinColors.orangeDeep,
+              foregroundColor: Colors.white,
+              icon: const Icon(LucideIcons.plus, size: 18),
+              label: Text(
+                'Add Expense',
+                style: GoogleFonts.inter(fontWeight: FontWeight.w700),
+              ),
+            )
+          : null,
       body: Column(
         children: [
           const OfflineStatusBanner(),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+          // 4-Tab Swadeshi Bar (all 4 tabs visible directly at 360px, zero scroll)
+          Container(
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+            decoration: BoxDecoration(
+              color: context.cardColor,
+              border: Border(bottom: BorderSide(color: context.borderColor)),
+            ),
             child: Row(
-              children: [
-                Expanded(
-                  child: Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: context.cardColor,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: context.borderColor),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+              children: List.generate(tabs.length, (i) {
+                final t = tabs[i];
+                final selected = _activeTab == i;
+                return Expanded(
+                  child: Padding(
+                    padding: EdgeInsets.only(right: i < tabs.length - 1 ? 5 : 0),
+                    child: InkWell(
+                      onTap: () => setState(() => _activeTab = i),
+                      borderRadius: BorderRadius.circular(11),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          gradient: selected
+                              ? SwadeshiFinColors.navyGradient
+                              : null,
+                          color: selected
+                              ? null
+                              : context.surfaceMutedColor.withValues(alpha: 0.55),
+                          borderRadius: BorderRadius.circular(11),
+                          border: Border.all(
+                            color: selected
+                                ? SwadeshiFinColors.navy
+                                : context.borderColor,
+                          ),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text(
-                              'Filtered Expenses (${filtered.length})',
-                              style: GoogleFonts.inter(
-                                fontSize: 12,
-                                color: context.mutedTextColor,
-                              ),
+                            Stack(
+                              clipBehavior: Clip.none,
+                              children: [
+                                Icon(
+                                  t.icon,
+                                  size: 14,
+                                  color: selected
+                                      ? Colors.white
+                                      : context.mutedTextColor,
+                                ),
+                                if (i == 1 && summary.dueRecurring.isNotEmpty)
+                                  Positioned(
+                                    right: -8,
+                                    top: -5,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                        vertical: 0.5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: SwadeshiFinColors.orange,
+                                        borderRadius: BorderRadius.circular(999),
+                                      ),
+                                      child: Text(
+                                        '${summary.dueRecurring.length}',
+                                        style: GoogleFonts.inter(
+                                          fontSize: 8.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
                             ),
+                            const SizedBox(height: 3),
                             Text(
-                              _currency.format(totalSpend),
-                              style: GoogleFonts.poppins(
-                                fontSize: 20,
+                              t.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.inter(
+                                fontSize: 10.5,
                                 fontWeight: FontWeight.w700,
-                                color: AppColors.destructive,
+                                color: selected ? Colors.white : context.textColor,
                               ),
                             ),
                           ],
                         ),
-                        const Icon(
-                          LucideIcons.receipt,
-                          size: 26,
-                          color: AppColors.destructive,
+                      ),
+                    ),
+                  ),
+                );
+              }),
+            ),
+          ),
+          Expanded(
+            child: _loading && _expenses.isEmpty
+                ? const Center(child: CircularProgressIndicator())
+                : RefreshIndicator(
+                    onRefresh: widget.initialExpenses != null
+                        ? () async {}
+                        : _loadBundle,
+                    child: IndexedStack(
+                      index: _activeTab,
+                      children: [
+                        ExpenseOverviewTab(
+                          summary: summary,
+                          recentExpenses: _expenses,
+                          customCategories: _customCategories,
+                          onTapExpense: (e) => _openAddEditSheet(
+                            initial: e,
+                            isEdit: true,
+                          ),
+                          onOpenLedger: () => setState(() => _activeTab = 1),
+                          onOpenAdd: () => _openAddEditSheet(),
+                        ),
+                        ExpenseLedgerTab(
+                          expenses: filtered,
+                          dueRecurring: summary.dueRecurring,
+                          customCategories: _customCategories,
+                          searchQuery: _searchQuery,
+                          selectedCategory: _selectedCategory,
+                          dateRange: _dateRange,
+                          sortBy: _sortBy,
+                          onSearchChanged: (v) => setState(() => _searchQuery = v),
+                          onCategoryChanged: (v) =>
+                              setState(() => _selectedCategory = v),
+                          onDateRangeChanged: (v) => setState(() => _dateRange = v),
+                          onSortChanged: (v) => setState(() => _sortBy = v),
+                          onAddExpense: () => _openAddEditSheet(),
+                          onImportInventory: _openImportInventory,
+                          onImportSalaries: _openImportSalaries,
+                          onCopyCsv: () => _copyCsv(filtered),
+                          onLogRecurring: (re) => _openAddEditSheet(
+                            initial: re,
+                            isEdit: false,
+                          ),
+                          onEdit: (e) => _openAddEditSheet(
+                            initial: e,
+                            isEdit: true,
+                          ),
+                          onDuplicate: (e) => _openAddEditSheet(
+                            initial: e,
+                            isEdit: false,
+                          ),
+                          onDelete: _confirmDelete,
+                        ),
+                        ExpenseAnalyticsTab(
+                          analytics: analytics,
+                          activeCategoryCount: summary.activeCategoriesCount,
+                        ),
+                        ExpenseWastageTab(
+                          wastage: wastage,
+                          monthOffset: _wastageMonthOffset,
+                          onMonthOffsetChanged: (v) =>
+                              setState(() => _wastageMonthOffset = v),
                         ),
                       ],
                     ),
                   ),
-                ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: TextField(
-              controller: _searchController,
-              onChanged: (v) => setState(() => _searchQuery = v),
-              decoration: const InputDecoration(
-                hintText: 'Search vendor, category, notes...',
-                prefixIcon: Icon(LucideIcons.search, size: 17),
-                isDense: true,
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-          SizedBox(
-            height: 36,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              itemCount: _categories.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 6),
-              itemBuilder: (_, idx) {
-                final c = _categories[idx];
-                final sel = _selectedCategory == c;
-                return ChoiceChip(
-                  label: Text(c),
-                  selected: sel,
-                  onSelected: (_) => setState(() => _selectedCategory = c),
-                  selectedColor: AppColors.primary,
-                  labelStyle: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: sel ? Colors.white : context.textColor,
-                  ),
-                );
-              },
-            ),
-          ),
-          Expanded(
-            child: _loading
-                ? const Center(child: CircularProgressIndicator())
-                : filtered.isEmpty
-                    ? Center(
-                        child: Text(
-                          'No expenses recorded.',
-                          style: GoogleFonts.inter(
-                            fontSize: 13,
-                            color: context.mutedTextColor,
-                          ),
-                        ),
-                      )
-                    : ListView.separated(
-                        padding: const EdgeInsets.all(12),
-                        itemCount: filtered.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 8),
-                        itemBuilder: (_, idx) {
-                          final e = filtered[idx];
-                          return Container(
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: context.cardColor,
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(color: context.borderColor),
-                            ),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        e['vendor_name']?.toString().isNotEmpty == true
-                                            ? '${e['category']} • ${e['vendor_name']}'
-                                            : (e['category']?.toString() ?? 'Expense'),
-                                        style: GoogleFonts.poppins(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w600,
-                                          color: context.textColor,
-                                        ),
-                                      ),
-                                      Text(
-                                        '${e['expense_date'] ?? ''} • ${(e['payment_method'] ?? 'cash').toString().toUpperCase()}'
-                                        '${e['description'] != null ? ' • ${e['description']}' : ''}',
-                                        style: GoogleFonts.inter(
-                                          fontSize: 12,
-                                          color: context.mutedTextColor,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                Text(
-                                  _currency.format(e['amount'] ?? 0),
-                                  style: GoogleFonts.poppins(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w700,
-                                    color: AppColors.destructive,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
           ),
         ],
       ),
