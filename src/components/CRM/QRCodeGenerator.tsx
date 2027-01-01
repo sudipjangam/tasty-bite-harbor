@@ -95,10 +95,10 @@ export function QRCodeGenerator({ restaurantId }: QRCodeGeneratorProps) {
 
     const generateQR = async () => {
       try {
-        // Using QR Code API
+        // Using QR Code API with Swadeshi Navy brand color
         const qrApiUrl = `https://api.qrserver.com/v1/create-qr-code/?size=${qrSize}x${qrSize}&data=${encodeURIComponent(
           enrollmentUrl
-        )}&bgcolor=ffffff&color=6366f1&format=png&margin=10`;
+        )}&bgcolor=ffffff&color=0f2547&format=png&margin=10`;
 
         const img = new Image();
         img.crossOrigin = "anonymous";
@@ -192,22 +192,22 @@ export function QRCodeGenerator({ restaurantId }: QRCodeGeneratorProps) {
   }
 
   return (
-    <Card className="bg-gradient-to-br from-indigo-50 to-purple-50 dark:from-gray-800 dark:to-gray-900 border-indigo-200 dark:border-gray-700 overflow-hidden">
-      <CardHeader className="border-b border-indigo-100 dark:border-gray-700">
-        <CardTitle className="flex items-center gap-2 text-indigo-900 dark:text-white">
-          <QrCode className="h-5 w-5 text-indigo-600" />
+    <Card className="bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+      <CardHeader className="bg-gradient-to-r from-[#0f2547] via-[#1e3a8a] to-[#1d4ed8] text-white border-b border-white/10 p-4 sm:p-5">
+        <CardTitle className="flex items-center gap-2 text-white text-base sm:text-lg">
+          <QrCode className="h-5 w-5 text-orange-400" />
           Customer Enrollment QR Code
         </CardTitle>
-        <CardDescription className="dark:text-gray-400">
-          Customers can scan this QR code to join your loyalty program instantly
+        <CardDescription className="text-white/75 text-xs sm:text-sm">
+          Guests scan to join your loyalty program instantly
         </CardDescription>
       </CardHeader>
 
-      <CardContent className="p-6">
-        <div className="grid md:grid-cols-2 gap-8">
+      <CardContent className="p-4 sm:p-6">
+        <div className="grid md:grid-cols-2 gap-6 items-center">
           {/* QR Code Display */}
           <div className="flex flex-col items-center">
-            <div className="bg-white p-4 rounded-2xl shadow-lg mb-4">
+            <div className="bg-white p-4 rounded-2xl border-2 border-[#1e3a8a] shadow-md mb-4">
               <canvas
                 ref={canvasRef}
                 width={qrSize}
@@ -220,13 +220,15 @@ export function QRCodeGenerator({ restaurantId }: QRCodeGeneratorProps) {
             <div className="flex gap-2 flex-wrap justify-center">
               <Button
                 onClick={handleDownloadQR}
-                variant="outline"
-                className="gap-2"
+                className="gap-2 bg-gradient-to-r from-[#f97316] to-[#ea580c] hover:from-[#ea580c] hover:to-[#c2410c] text-white"
               >
                 <Download className="h-4 w-4" />
                 Download
               </Button>
-              <Button onClick={handleShare} variant="outline" className="gap-2">
+              <Button
+                onClick={handleShare}
+                className="gap-2 bg-emerald-600 hover:bg-emerald-700 text-white"
+              >
                 <Share2 className="h-4 w-4" />
                 Share
               </Button>
@@ -234,25 +236,24 @@ export function QRCodeGenerator({ restaurantId }: QRCodeGeneratorProps) {
           </div>
 
           {/* Controls & Info */}
-          <div className="space-y-6">
+          <div className="space-y-4">
             {/* Enrollment Link */}
-            <div className="space-y-2">
-              <Label className="text-gray-700 dark:text-gray-300">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                 Enrollment Link
               </Label>
               <div className="flex gap-2">
                 <Input
                   value={enrollmentUrl}
                   readOnly
-                  className="font-mono text-sm bg-white dark:bg-gray-800"
+                  className="font-mono text-xs bg-slate-50 dark:bg-slate-800 border-slate-300 dark:border-slate-700 min-w-0"
                 />
                 <Button
                   onClick={handleCopyLink}
-                  variant="outline"
-                  className="shrink-0 gap-2"
+                  className="shrink-0 gap-1.5 bg-[#1e3a8a] hover:bg-[#0f2547] text-white"
                 >
                   {isCopied ? (
-                    <Check className="h-4 w-4 text-green-600" />
+                    <Check className="h-4 w-4 text-emerald-300" />
                   ) : (
                     <Copy className="h-4 w-4" />
                   )}

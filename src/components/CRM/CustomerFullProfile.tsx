@@ -11,6 +11,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import LoyaltyBadge from "@/components/Customers/LoyaltyBadge";
 import { Customer, CustomerNote, CustomerActivity } from "@/types/customer";
 import { useCustomerData } from "@/hooks/useCustomerData";
+import { usePlanType } from "@/hooks/usePlanType";
 import { cn } from "@/lib/utils";
 import {
   User,
@@ -34,6 +35,7 @@ import {
   Activity,
   Sparkles,
   Trash2,
+  ChevronLeft,
 } from "lucide-react";
 import {
   AlertDialog,
@@ -78,6 +80,7 @@ const CustomerFullProfile: React.FC<CustomerFullProfileProps> = ({
   const [newTag, setNewTag] = useState("");
   const [showAddTag, setShowAddTag] = useState(false);
   const [activeTab, setActiveTab] = useState("overview");
+  const { hasHotelFeatures } = usePlanType();
 
 const getOrderInsights = (orders: any[]) => {
   if (!orders || orders.length === 0) return null;
@@ -144,6 +147,17 @@ const getOrderInsights = (orders: any[]) => {
           <p className="text-gray-500 dark:text-gray-400">
             Choose a customer from the list to view their complete profile and history.
           </p>
+          {onBack && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={onBack}
+              className="mt-4 lg:hidden"
+            >
+              <ChevronLeft className="h-4 w-4 mr-1" />
+              Back to Customers
+            </Button>
+          )}
         </CardContent>
       </Card>
     );
@@ -214,52 +228,49 @@ const getOrderInsights = (orders: any[]) => {
   };
 
   return (
-    <div className="h-full flex flex-col space-y-2 overflow-y-auto lg:overflow-hidden pb-28 lg:pb-0">
-      {/* Customer Header Card — compact flat design, no tall banner */}
-      <Card className="bg-white/80 backdrop-blur-xl border-white/20 shadow-xl overflow-hidden flex-shrink-0">
-        {/* Thin gradient accent bar — purely decorative, only 6px */}
-        <div className={cn("h-1.5 bg-gradient-to-r", getTierGradient(customer.loyalty_tier))} />
+    <div className="h-full flex flex-col space-y-2.5 overflow-y-auto lg:overflow-hidden pb-28 lg:pb-0">
+      {/* Unified Swadeshi Navy Hero Header */}
+      <Card className="border-0 shadow-md overflow-hidden flex-shrink-0 bg-gradient-to-br from-[#0f2547] via-[#1e3a8a] to-[#1d4ed8] text-white">
+        <div className="h-1 bg-gradient-to-r from-[#f97316] to-[#ea580c]" />
 
-        {/* Compact single-row header */}
-        <div className="px-4 py-3 flex items-center justify-between gap-3">
-          {/* Avatar + name + meta */}
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="px-3.5 py-3 flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {onBack && (
+              <button
+                type="button"
+                onClick={onBack}
+                className="lg:hidden w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0"
+                aria-label="Back to Customers"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+            )}
             <div className={cn(
-              "w-11 h-11 rounded-xl flex items-center justify-center flex-shrink-0 bg-gradient-to-br shadow-md",
+              "w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0 bg-gradient-to-br border-2 border-white/40 font-bold text-xs shadow-sm",
               getTierGradient(customer.loyalty_tier)
             )}>
-              <User className="h-5 w-5 text-white" />
+              {customer.name.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase()}
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-base font-bold text-gray-900 dark:text-white leading-tight truncate">
+                <h1 className="text-sm sm:text-base font-bold text-white leading-tight truncate">
                   {customer.name}
                 </h1>
-                <LoyaltyBadge tier={customer.loyalty_tier} showIcon />
+                <LoyaltyBadge tier={customer.loyalty_tier} showIcon size="sm" />
               </div>
-              <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-                <span className="text-xs text-gray-500 flex items-center gap-1">
-                  <Gift className="h-3 w-3 text-purple-400" />
+              <div className="flex items-center gap-1.5 mt-0.5 flex-wrap text-white/80 text-[11px]">
+                <span className="flex items-center gap-1 font-semibold text-orange-200">
+                  <Gift className="h-3 w-3" />
                   {customer.loyalty_points.toLocaleString()} pts
                 </span>
-                <span className="text-xs text-gray-400">·</span>
-                <span className="text-xs text-gray-500">
-                  Since {formatDate(customer.created_at)}
-                </span>
+                <span>·</span>
+                <span>Since {formatDate(customer.created_at)}</span>
                 {customer.phone && (
                   <>
-                    <span className="text-xs text-gray-400 hidden sm:inline">·</span>
-                    <span className="text-xs text-gray-500 hidden sm:flex items-center gap-1">
-                      <Phone className="h-3 w-3 text-gray-400" />
+                    <span className="hidden sm:inline">·</span>
+                    <span className="hidden sm:flex items-center gap-1">
+                      <Phone className="h-3 w-3" />
                       {customer.phone}
-                    </span>
-                  </>
-                )}
-                {customer.email && (
-                  <>
-                    <span className="text-xs text-gray-400 hidden md:inline">·</span>
-                    <span className="text-xs text-gray-500 hidden md:inline truncate max-w-[160px]">
-                      {customer.email}
                     </span>
                   </>
                 )}
@@ -267,23 +278,24 @@ const getOrderInsights = (orders: any[]) => {
             </div>
           </div>
 
-          {/* Action buttons */}
-          {customer.id !== 'walk-in-customer' && (
+          {customer.id !== "walk-in-customer" && (
             <div className="flex items-center gap-1.5 flex-shrink-0">
               <Button
                 onClick={() => onEditCustomer(customer)}
                 size="sm"
-                className="bg-gradient-to-r from-purple-500 to-indigo-600 hover:from-purple-600 hover:to-indigo-700 text-white h-8 px-3 gap-1.5 shadow-sm"
+                aria-label="Edit customer"
+                className="bg-gradient-to-r from-[#f97316] to-[#ea580c] hover:from-[#ea580c] hover:to-[#c2410c] text-white h-8 px-2.5 gap-1 shadow-sm"
               >
                 <Edit className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline text-xs font-medium">Edit</span>
+                <span className="hidden sm:inline text-xs font-semibold">Edit</span>
               </Button>
               <AlertDialog>
                 <AlertDialogTrigger asChild>
                   <Button
-                    variant="outline"
+                    variant="ghost"
                     size="sm"
-                    className="text-red-500 hover:text-red-700 hover:bg-red-50 border-red-200 h-8 w-8 p-0"
+                    aria-label="Delete customer"
+                    className="text-rose-200 hover:text-white hover:bg-rose-600/80 bg-rose-500/20 h-8 w-8 p-0"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </Button>
@@ -310,66 +322,67 @@ const getOrderInsights = (orders: any[]) => {
           )}
         </div>
 
-        {/* Stats strip — always horizontal scroll, compact height */}
-        <div className="px-3 pb-3">
-          <div className="flex gap-2 overflow-x-auto scrollbar-none snap-x snap-mandatory">
-            {[
-              { label: "Lifetime", icon: Sparkles, value: <CurrencyDisplay amount={stats.totalLifetimeValue} className="text-sm font-bold text-white" />, from: "from-indigo-500", to: "to-violet-600" },
-              { label: "POS Spend", icon: ShoppingBag, value: <CurrencyDisplay amount={stats.totalPosSpend} className="text-sm font-bold text-white" />, from: "from-blue-500", to: "to-cyan-500" },
-              { label: "Room Spend", icon: Hotel, value: <CurrencyDisplay amount={stats.totalRoomSpend} className="text-sm font-bold text-white" />, from: "from-purple-500", to: "to-pink-500" },
-              { label: "Orders", icon: UtensilsCrossed, value: <span className="text-sm font-bold">{stats.posOrderCount + stats.roomFoodOrderCount}</span>, from: "from-green-500", to: "to-emerald-500" },
-              { label: "Avg Order", icon: TrendingUp, value: <CurrencyDisplay amount={stats.avgOrderValue} className="text-sm font-bold text-white" />, from: "from-orange-500", to: "to-amber-500" },
-              { label: "Last Visit", icon: Clock, value: <span className="text-xs font-bold leading-tight">{formatDate(stats.lastVisit)}</span>, from: "from-teal-500", to: "to-cyan-600" },
-            ].map(({ label, icon: Icon, value, from, to }) => (
-              <div key={label} className={cn("snap-start flex-shrink-0 bg-gradient-to-br rounded-lg p-2.5 text-white min-w-[100px] flex-1", from, to)}>
-                <div className="flex items-center gap-1 mb-1">
-                  <Icon className="h-3 w-3 opacity-80" />
-                  <span className="text-[10px] font-medium opacity-90">{label}</span>
-                </div>
-                {value}
-              </div>
-            ))}
+        {/* Clean single-row summary metrics — no duplicate ₹ values */}
+        <div className={cn("grid gap-2 px-3.5 pb-3 pt-2.5 border-t border-white/15", hasHotelFeatures ? "grid-cols-4" : "grid-cols-3")}>
+          <div>
+            <p className="text-[10px] text-white/70 font-medium">Lifetime Spend</p>
+            <CurrencyDisplay amount={stats.totalLifetimeValue} className="text-sm font-bold text-white tabular-nums" />
+          </div>
+          <div>
+            <p className="text-[10px] text-white/70 font-medium">Orders</p>
+            <p className="text-sm font-bold text-orange-300 tabular-nums">{stats.posOrderCount + stats.roomFoodOrderCount}</p>
+          </div>
+          {hasHotelFeatures && (
+            <div>
+              <p className="text-[10px] text-white/70 font-medium">Room Spend</p>
+              <CurrencyDisplay amount={stats.totalRoomSpend} className="text-sm font-bold text-blue-200 tabular-nums" />
+            </div>
+          )}
+          <div>
+            <p className="text-[10px] text-white/70 font-medium">Avg Order</p>
+            <CurrencyDisplay amount={stats.avgOrderValue} className="text-sm font-bold text-emerald-300 tabular-nums" />
           </div>
         </div>
       </Card>
 
       {/* Tabs Section — flex-1 so it fills remaining space */}
-      <Card className="flex-1 bg-white/80 backdrop-blur-xl border-white/20 shadow-xl overflow-hidden flex flex-col min-h-0">
+      <Card className="flex-1 bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col min-h-0">
         <Tabs
           value={activeTab}
           onValueChange={setActiveTab}
           className="flex-1 flex flex-col min-h-0"
         >
-          {/* Tabs list — horizontally scrollable on mobile */}
-          <div className="overflow-x-auto flex-shrink-0 border-b scrollbar-none">
-            <TabsList className="w-max min-w-full justify-start bg-transparent px-3 pt-3 pb-0 gap-1.5 h-auto">
+          <div className="overflow-x-auto flex-shrink-0 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 scrollbar-none">
+            <TabsList className="w-full justify-start bg-transparent p-1.5 gap-1 h-auto">
               <TabsTrigger
                 value="overview"
-                className="text-xs sm:text-sm whitespace-nowrap data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-500 data-[state=active]:to-pink-500 data-[state=active]:text-white rounded-lg px-3 py-1.5"
+                className="flex-1 text-[11px] sm:text-xs whitespace-nowrap data-[state=active]:bg-[#1e3a8a] data-[state=active]:text-white rounded-lg px-2 py-1.5 font-semibold"
               >
                 Overview
               </TabsTrigger>
               <TabsTrigger
                 value="pos-orders"
-                className="text-xs sm:text-sm whitespace-nowrap data-[state=active]:bg-gradient-to-r data-[state=active]:from-blue-500 data-[state=active]:to-cyan-500 data-[state=active]:text-white rounded-lg px-3 py-1.5"
+                className="flex-1 text-[11px] sm:text-xs whitespace-nowrap data-[state=active]:bg-[#1e3a8a] data-[state=active]:text-white rounded-lg px-2 py-1.5 font-semibold"
               >
-                POS Orders ({stats.posOrderCount})
+                Orders ({stats.posOrderCount})
               </TabsTrigger>
-              <TabsTrigger
-                value="room-stays"
-                className="text-xs sm:text-sm whitespace-nowrap data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-500 data-[state=active]:to-violet-500 data-[state=active]:text-white rounded-lg px-3 py-1.5"
-              >
-                Room Stays ({stats.roomStayCount})
-              </TabsTrigger>
+              {hasHotelFeatures && (
+                <TabsTrigger
+                  value="room-stays"
+                  className="flex-1 text-[11px] sm:text-xs whitespace-nowrap data-[state=active]:bg-[#1e3a8a] data-[state=active]:text-white rounded-lg px-2 py-1.5 font-semibold"
+                >
+                  Stays ({stats.roomStayCount})
+                </TabsTrigger>
+              )}
               <TabsTrigger
                 value="notes"
-                className="text-xs sm:text-sm whitespace-nowrap data-[state=active]:bg-gradient-to-r data-[state=active]:from-green-500 data-[state=active]:to-emerald-500 data-[state=active]:text-white rounded-lg px-3 py-1.5"
+                className="flex-1 text-[11px] sm:text-xs whitespace-nowrap data-[state=active]:bg-[#1e3a8a] data-[state=active]:text-white rounded-lg px-2 py-1.5 font-semibold"
               >
                 Notes ({notes.length})
               </TabsTrigger>
               <TabsTrigger
                 value="activity"
-                className="text-xs sm:text-sm whitespace-nowrap data-[state=active]:bg-gradient-to-r data-[state=active]:from-orange-500 data-[state=active]:to-amber-500 data-[state=active]:text-white rounded-lg px-3 py-1.5"
+                className="flex-1 text-[11px] sm:text-xs whitespace-nowrap data-[state=active]:bg-[#1e3a8a] data-[state=active]:text-white rounded-lg px-2 py-1.5 font-semibold"
               >
                 Activity
               </TabsTrigger>
@@ -487,34 +500,43 @@ const getOrderInsights = (orders: any[]) => {
                     Activity Breakdown
                   </h3>
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                    <div className="bg-blue-50 dark:bg-blue-900/20 rounded-xl p-4 text-center">
-                      <ShoppingBag className="h-8 w-8 text-blue-500 mx-auto mb-2" />
-                      <p className="text-2xl font-bold text-blue-600">
-                        {stats.posOrderCount}
-                      </p>
-                      <p className="text-xs text-blue-600/70">POS Orders</p>
+                    <div className="bg-gradient-to-br from-[#0f2547] to-[#1d4ed8] rounded-xl p-3.5 text-center text-white shadow-sm">
+                      <ShoppingBag className="h-6 w-6 text-white/85 mx-auto mb-1" />
+                      <p className="text-2xl font-bold tabular-nums">{stats.posOrderCount}</p>
+                      <p className="text-[11px] text-white/80 font-medium">POS Orders</p>
                     </div>
-                    <div className="bg-green-50 dark:bg-green-900/20 rounded-xl p-4 text-center">
-                      <UtensilsCrossed className="h-8 w-8 text-green-500 mx-auto mb-2" />
-                      <p className="text-2xl font-bold text-green-600">
-                        {stats.roomFoodOrderCount}
-                      </p>
-                      <p className="text-xs text-green-600/70">Room Service</p>
+                    <div className="bg-gradient-to-br from-[#f97316] to-[#ea580c] rounded-xl p-3.5 text-center text-white shadow-sm">
+                      <Calendar className="h-6 w-6 text-white/85 mx-auto mb-1" />
+                      <p className="text-2xl font-bold tabular-nums">{stats.reservationCount}</p>
+                      <p className="text-[11px] text-white/85 font-medium">Reservations</p>
                     </div>
-                    <div className="bg-purple-50 dark:bg-purple-900/20 rounded-xl p-4 text-center">
-                      <Hotel className="h-8 w-8 text-purple-500 mx-auto mb-2" />
-                      <p className="text-2xl font-bold text-purple-600">
-                        {stats.roomStayCount}
-                      </p>
-                      <p className="text-xs text-purple-600/70">Room Stays</p>
-                    </div>
-                    <div className="bg-orange-50 dark:bg-orange-900/20 rounded-xl p-4 text-center">
-                      <Calendar className="h-8 w-8 text-orange-500 mx-auto mb-2" />
-                      <p className="text-2xl font-bold text-orange-600">
-                        {stats.reservationCount}
-                      </p>
-                      <p className="text-xs text-orange-600/70">Reservations</p>
-                    </div>
+                    {hasHotelFeatures ? (
+                      <>
+                        <div className="bg-gradient-to-br from-emerald-600 to-emerald-700 rounded-xl p-3.5 text-center text-white shadow-sm">
+                          <UtensilsCrossed className="h-6 w-6 text-white/85 mx-auto mb-1" />
+                          <p className="text-2xl font-bold tabular-nums">{stats.roomFoodOrderCount}</p>
+                          <p className="text-[11px] text-white/80 font-medium">Room Service</p>
+                        </div>
+                        <div className="bg-gradient-to-br from-amber-600 to-amber-700 rounded-xl p-3.5 text-center text-white shadow-sm">
+                          <Hotel className="h-6 w-6 text-white/85 mx-auto mb-1" />
+                          <p className="text-2xl font-bold tabular-nums">{stats.roomStayCount}</p>
+                          <p className="text-[11px] text-white/80 font-medium">Room Stays</p>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="bg-gradient-to-br from-emerald-600 to-emerald-700 rounded-xl p-3.5 text-center text-white shadow-sm">
+                          <Clock className="h-6 w-6 text-white/85 mx-auto mb-1" />
+                          <p className="text-sm font-bold leading-tight truncate mt-1">{formatDate(stats.lastVisit)}</p>
+                          <p className="text-[11px] text-white/80 font-medium mt-1">Last Visit</p>
+                        </div>
+                        <div className="bg-gradient-to-br from-amber-600 to-amber-700 rounded-xl p-3.5 text-center text-white shadow-sm">
+                          <Gift className="h-6 w-6 text-white/85 mx-auto mb-1" />
+                          <p className="text-2xl font-bold tabular-nums">{customer.loyalty_points.toLocaleString()}</p>
+                          <p className="text-[11px] text-white/85 font-medium">Reward Pts</p>
+                        </div>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
@@ -543,7 +565,7 @@ const getOrderInsights = (orders: any[]) => {
                               {insights.mostOrderedItem || "N/A"}
                             </p>
                             <p className="text-xs text-indigo-600/80 dark:text-indigo-400 font-medium">
-                              {insights.mostOrderedCount > 0 ? `${insights.mostOrderedCount} times total` : "No specific favorites"}
+                              {insights.mostOrderedCount > 0 ? `${insights.mostOrderedCount} ${insights.mostOrderedCount === 1 ? "time" : "times"} total` : "No specific favorites"}
                             </p>
                           </div>
                           <div className="bg-gradient-to-br from-emerald-50 to-teal-50 dark:from-emerald-900/20 dark:to-teal-900/20 p-4 rounded-xl border border-emerald-100 dark:border-emerald-800/30 shadow-sm">
@@ -574,7 +596,7 @@ const getOrderInsights = (orders: any[]) => {
                           </div>
                           <div>
                             <p className="font-medium text-gray-900 dark:text-white flex items-center gap-2">
-                              Order #{order.order_id?.slice(0, 8)}
+                              Order #{order.order_number || order.order_id?.slice(0, 8)?.toUpperCase()}
                             </p>
                             <p className="text-sm text-gray-500">
                               {formatDateTime(order.date)}

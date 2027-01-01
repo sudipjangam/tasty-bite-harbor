@@ -65,6 +65,7 @@ interface CustomerListProps {
   onAddCustomer: () => void;
   onFilterCustomers: (filters: any) => void;
   onBulkDelete?: (customerIds: string[]) => void;
+  hideHeaderAdd?: boolean;
 }
 
 type SortOption =
@@ -82,6 +83,7 @@ const CustomerList: React.FC<CustomerListProps> = ({
   onAddCustomer,
   onFilterCustomers,
   onBulkDelete,
+  hideHeaderAdd = false,
 }) => {
   const { toast } = useToast();
   const { isRole } = useAuth();
@@ -414,13 +416,15 @@ const CustomerList: React.FC<CustomerListProps> = ({
             </Button>
 
             {/* Add Customer Button */}
-            <Button
-              onClick={onAddCustomer}
-              className="bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white shadow-lg hover:shadow-xl transition-all duration-200 transform hover:scale-105"
-            >
-              <Plus className="h-4 w-4 mr-2" />
-              Add
-            </Button>
+            {!hideHeaderAdd && (
+              <Button
+                onClick={onAddCustomer}
+                className="bg-gradient-to-r from-[#f97316] to-[#ea580c] hover:from-[#ea580c] hover:to-[#c2410c] text-white shadow-sm"
+              >
+                <Plus className="h-4 w-4 mr-1.5" />
+                Add
+              </Button>
+            )}
           </div>
         </div>
 
@@ -803,12 +807,12 @@ const CustomerList: React.FC<CustomerListProps> = ({
                     }
                   }}
                   className={cn(
-                    "p-4 rounded-2xl border cursor-pointer transition-all duration-200 hover:shadow-lg transform hover:scale-[1.02]",
+                    "p-3 rounded-xl border cursor-pointer transition-all duration-150",
                     selectedCustomerId === customer.id && !bulkMode
-                      ? "border-purple-300 bg-gradient-to-r from-purple-50 to-indigo-50 dark:from-purple-900/30 dark:to-indigo-900/30 shadow-lg scale-[1.02]"
+                      ? "border-[#1e3a8a] border-l-4 border-l-[#f97316] bg-indigo-50/70 dark:bg-indigo-950/40 shadow-sm"
                       : selectedIds.has(customer.id) && bulkMode
-                      ? "border-purple-400 bg-purple-50 dark:bg-purple-900/30"
-                      : "border-white/30 dark:border-gray-700/50 bg-white/40 dark:bg-gray-800/40 hover:bg-white/60 dark:hover:bg-gray-800/60"
+                      ? "border-[#f97316] bg-orange-50 dark:bg-orange-950/30"
+                      : "border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700"
                   )}
                 >
                   <div className="space-y-3">
@@ -847,16 +851,16 @@ const CustomerList: React.FC<CustomerListProps> = ({
                              />
                              <Badge
                                variant="outline"
-                               className="text-xs border-purple-200 dark:border-purple-700 text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-900/30"
+                               className="text-[11px] border-orange-200 dark:border-orange-800 text-[#ea580c] dark:text-orange-300 bg-orange-50 dark:bg-orange-950/40 font-semibold tabular-nums"
                              >
                                {customer.loyalty_points.toLocaleString()} pts
                              </Badge>
                              {customer.tags && customer.tags.length > 0 && (
                                <Badge
                                  variant="outline"
-                                 className="text-xs border-purple-200 dark:border-purple-700 text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-900/30"
+                                 className="text-[11px] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800"
                                >
-                                 +{customer.tags.length} tags
+                                 +{customer.tags.length} {customer.tags.length === 1 ? "tag" : "tags"}
                                </Badge>
                              )}
                            </div>
@@ -867,8 +871,8 @@ const CustomerList: React.FC<CustomerListProps> = ({
                             <div className="text-sm font-semibold text-gray-900 dark:text-white">
                               <CurrencyDisplay amount={customer.total_spent} />
                             </div>
-                            <div className="text-xs text-gray-600 dark:text-gray-400">
-                              {customer.visit_count} orders
+                            <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                              {customer.visit_count} {customer.visit_count === 1 ? "order" : "orders"}
                             </div>
                           </div>
                           {/* Mobile chevron — tap cue */}

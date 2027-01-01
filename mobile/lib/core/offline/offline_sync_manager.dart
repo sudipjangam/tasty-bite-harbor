@@ -91,6 +91,78 @@ class OfflineSyncManager {
     }
   }
 
+  Future<void> upsertSnapshotRow(
+    String namespace,
+    String restaurantId,
+    Map<String, dynamic> row,
+  ) async {
+    try {
+      final prefs = await _prefs;
+      final key = 'cache_${namespace}_$restaurantId';
+      final list = _decodeList(prefs.getString(key));
+      final id = row['id']?.toString();
+      final idx =
+          id != null ? list.indexWhere((r) => r['id']?.toString() == id) : -1;
+      if (idx >= 0) {
+        list[idx] = {...list[idx], ...row};
+      } else {
+        list.insert(0, row);
+      }
+      await prefs.setString(key, jsonEncode(list));
+    } catch (e) {
+      debugPrint('[OfflineSync] upsertSnapshotRow($namespace) error: $e');
+    }
+  }
+
+  Future<void> removeSnapshotRow(
+    String namespace,
+    String restaurantId,
+    String recordId,
+  ) async {
+    try {
+      final prefs = await _prefs;
+      final key = 'cache_${namespace}_$restaurantId';
+      final list = _decodeList(prefs.getString(key));
+      final remaining =
+          list.where((r) => r['id']?.toString() != recordId).toList();
+      await prefs.setString(key, jsonEncode(remaining));
+    } catch (e) {
+      debugPrint('[OfflineSync] removeSnapshotRow($namespace) error: $e');
+    }
+  }
+
+  Future<bool> hasPendingWritesForRecords(
+    Set<String> types,
+    Set<String> recordIds,
+  ) async {
+    if (types.isEmpty || recordIds.isEmpty) return false;
+    // Block during active flush so queue-to-dead-letter transitions cannot race past check.
+    if (_isFlushing) return true;
+    try {
+      final prefs = await _prefs;
+      if (_isFlushing) return true;
+      for (final key in [_queueKey, _deadLetterKey]) {
+        final items = _decodeList(prefs.getString(key));
+        for (final item in items) {
+          final type = item['type']?.toString() ?? '';
+          if (!types.contains(type)) continue;
+          final payload = item['payload'];
+          if (payload is Map) {
+            final pid = payload['id']?.toString();
+            final cid = payload['customer_id']?.toString();
+            if ((pid != null && recordIds.contains(pid)) ||
+                (cid != null && recordIds.contains(cid))) {
+              return true;
+            }
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('[OfflineSync] hasPendingWritesForRecords error: $e');
+    }
+    return false;
+  }
+
   // ─── Local Optimistic Mirrors (Orders & Kitchen Tickets) ───────────────────
 
   Future<void> upsertLocalMirror(
@@ -124,6 +196,23 @@ class OfflineSyncManager {
       return _decodeList(prefs.getString('mirror_${namespace}_$restaurantId'));
     } catch (_) {
       return [];
+    }
+  }
+
+  Future<void> removeLocalMirror(
+    String namespace,
+    String restaurantId,
+    String recordId,
+  ) async {
+    try {
+      final prefs = await _prefs;
+      final key = 'mirror_${namespace}_$restaurantId';
+      final list = _decodeList(prefs.getString(key));
+      final remaining =
+          list.where((r) => r['id']?.toString() != recordId).toList();
+      await prefs.setString(key, jsonEncode(remaining));
+    } catch (e) {
+      debugPrint('[OfflineSync] removeLocalMirror error: $e');
     }
   }
 
