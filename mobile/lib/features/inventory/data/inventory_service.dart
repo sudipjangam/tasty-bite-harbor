@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/network/supabase_config.dart';
 import '../../../core/offline/connectivity_service.dart';
 import '../../../core/offline/offline_sync_manager.dart';
@@ -12,6 +13,8 @@ import 'bill_matching_utils.dart';
 
 class InventoryService {
   static String _barcodePrefKey(String rid) => 'inventory_barcode_map_$rid';
+  static String _pendingBarcodePrefKey(String rid) =>
+      'inventory_barcode_pending_$rid';
 
   static String _shortLotCode(String prefix) {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -21,7 +24,43 @@ class InventoryService {
     return '$prefix-$code';
   }
 
-  // ===== Local Barcode Map (no `barcode` col in Postgres `inventory_items`) =====
+  // ===== Barcode Helpers (Postgres `inventory_items.barcode` + local fallback) =====
+
+  static bool isMissingBarcodeColumnError(Object error) {
+    if (error is PostgrestException) {
+      final code = (error.code ?? '').toUpperCase();
+      final text =
+          '${error.message} ${error.details ?? ''} ${error.hint ?? ''}'
+              .toLowerCase();
+      if (code == '42703' || code == 'PGRST204') {
+        return text.contains('barcode') || text.contains('schema cache');
+      }
+      return text.contains('barcode') &&
+          (text.contains('does not exist') ||
+              text.contains('could not find') ||
+              text.contains('schema cache') ||
+              text.contains('unknown column'));
+    }
+    final text = error.toString().toLowerCase();
+    return text.contains('barcode') &&
+        (text.contains('42703') ||
+            text.contains('pgrst204') ||
+            text.contains('does not exist') ||
+            text.contains('could not find') ||
+            text.contains('schema cache'));
+  }
+
+  static bool isDuplicateBarcodeError(Object error) {
+    if (error is PostgrestException) {
+      final code = (error.code ?? '').toUpperCase();
+      final text = '${error.message} ${error.details ?? ''}'.toLowerCase();
+      return code == '23505' &&
+          (text.contains('barcode') ||
+              text.contains('idx_inventory_items_restaurant_barcode'));
+    }
+    final text = error.toString().toLowerCase();
+    return text.contains('23505') && text.contains('barcode');
+  }
 
   static Future<Map<String, String>> loadBarcodeMap(String restaurantId) async {
     final prefs = await SharedPreferences.getInstance();
@@ -36,35 +75,283 @@ class InventoryService {
     return {};
   }
 
-  static Future<void> bindBarcode({
+  static Future<Map<String, String>> loadPendingBarcodeOverrides(
+    String restaurantId,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_pendingBarcodePrefKey(restaurantId));
+    if (raw == null || raw.isEmpty) return {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return decoded.map((k, v) => MapEntry(k.toString(), v.toString()));
+      }
+    } catch (_) {}
+    return {};
+  }
+
+  static Future<void> _setPendingBarcodeOverride({
+    required String restaurantId,
+    required String itemId,
+    required bool pending,
+    String? barcode,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final map = await loadPendingBarcodeOverrides(restaurantId);
+    if (pending) {
+      final clean = (barcode ?? '').trim();
+      if (clean.isNotEmpty) {
+        // Enforce single effective owner: suppress any previous local owner of this code
+        // with an explicit empty-string clear override so stale DB values cannot reclaim it.
+        final prevOwners = map.entries
+            .where((e) => e.key != itemId && e.value.trim() == clean)
+            .map((e) => e.key)
+            .toList();
+        for (final owner in prevOwners) {
+          map[owner] = '';
+        }
+      }
+      map[itemId] = clean;
+    } else {
+      map.remove(itemId);
+    }
+    await prefs.setString(
+      _pendingBarcodePrefKey(restaurantId),
+      jsonEncode(map),
+    );
+  }
+
+  /// Pure helper for resolving DB barcodes + pending local replacements + legacy map.
+  /// Pending overrides win over stale DB values until a DB update succeeds, and
+  /// suppress stale DB/legacy owners claiming the same barcode.
+  /// Legacy links are skipped when their barcode is already claimed by DB or pending overrides.
+  static List<InventoryItem> mergeBarcodeMaps({
+    required List<InventoryItem> items,
+    required Map<String, String> legacyBarcodeMap,
+    required Map<String, String> pendingOverrides,
+  }) {
+    final reverseLegacy = <String, String>{};
+    legacyBarcodeMap.forEach((code, itemId) {
+      final clean = code.trim();
+      if (clean.isNotEmpty && itemId.isNotEmpty) {
+        reverseLegacy[itemId] = clean;
+      }
+    });
+
+    final pendingAssigned = <String, String>{};
+    pendingOverrides.forEach((itemId, rawCode) {
+      final clean = rawCode.trim();
+      if (clean.isNotEmpty) {
+        pendingAssigned[clean] = itemId;
+      }
+    });
+
+    final dbAssigned = <String, String>{};
+    for (final item in items) {
+      if (pendingOverrides.containsKey(item.id)) continue;
+      final dbCode = item.barcode?.trim() ?? '';
+      if (dbCode.isNotEmpty && !pendingAssigned.containsKey(dbCode)) {
+        dbAssigned[dbCode] = item.id;
+      }
+    }
+
+    return items.map((item) {
+      if (pendingOverrides.containsKey(item.id)) {
+        final override = pendingOverrides[item.id]!.trim();
+        return override.isEmpty
+            ? item.copyWith(clearBarcode: true)
+            : item.copyWith(barcode: override);
+      }
+      final dbCode = item.barcode?.trim() ?? '';
+      if (dbCode.isNotEmpty) {
+        final pendingOwner = pendingAssigned[dbCode];
+        if (pendingOwner != null && pendingOwner != item.id) {
+          return item.copyWith(clearBarcode: true);
+        }
+        return dbCode == item.barcode ? item : item.copyWith(barcode: dbCode);
+      }
+      final localCode = reverseLegacy[item.id];
+      if (localCode == null) return item;
+      final pendingOwner = pendingAssigned[localCode];
+      if (pendingOwner != null && pendingOwner != item.id) return item;
+      final dbOwner = dbAssigned[localCode];
+      if (dbOwner != null && dbOwner != item.id) return item;
+      return item.copyWith(barcode: localCode);
+    }).toList();
+  }
+
+  /// Updates the cached offline snapshot row so a subsequent offline read
+  /// retains the committed DB barcode (or clearing) after pending overrides clear.
+  static Future<void> _updateSnapshotBarcode({
+    required String restaurantId,
+    required String itemId,
+    required String? barcode,
+  }) async {
+    try {
+      final rows = await OfflineSyncManager().loadSnapshot(
+        'inventory_items',
+        restaurantId,
+      );
+      if (rows.isEmpty) return;
+      final clean = (barcode?.trim().isNotEmpty == true)
+          ? barcode!.trim()
+          : null;
+      var changed = false;
+      final updated = rows.map((row) {
+        final id = row['id']?.toString();
+        if (id == itemId) {
+          changed = true;
+          final next = Map<String, dynamic>.from(row);
+          if (clean == null) {
+            next.remove('barcode');
+          } else {
+            next['barcode'] = clean;
+          }
+          return next;
+        }
+        if (clean != null && row['barcode']?.toString().trim() == clean) {
+          changed = true;
+          final next = Map<String, dynamic>.from(row);
+          next.remove('barcode');
+          return next;
+        }
+        return row;
+      }).toList();
+      if (changed) {
+        await OfflineSyncManager().saveSnapshot(
+          'inventory_items',
+          restaurantId,
+          updated,
+        );
+      }
+    } catch (e) {
+      debugPrint('[InventoryService] snapshot barcode update note: $e');
+    }
+  }
+
+  static Future<void> _saveLocalBarcodeLink({
+    required String restaurantId,
+    required String itemId,
+    String? barcode,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final map = await loadBarcodeMap(restaurantId);
+    map.removeWhere((_, id) => id == itemId);
+    final clean = barcode?.trim() ?? '';
+    if (clean.isNotEmpty) {
+      map[clean] = itemId;
+    }
+    await prefs.setString(_barcodePrefKey(restaurantId), jsonEncode(map));
+  }
+
+  /// Links (or clears when empty) barcode on Postgres `inventory_items.barcode`.
+  /// Falls back to device-local SharedPreferences + pending override if DB column
+  /// is not migrated yet or a transient network error occurs.
+  /// Returns `true` when persisted to DB, `false` when saved local-only.
+  static Future<bool> bindBarcode({
     required String restaurantId,
     required String barcode,
     required String itemId,
   }) async {
-    final prefs = await SharedPreferences.getInstance();
-    final map = await loadBarcodeMap(restaurantId);
-    map[barcode.trim()] = itemId;
-    await prefs.setString(_barcodePrefKey(restaurantId), jsonEncode(map));
+    final clean = barcode.trim();
+    final dbBarcode = clean.isEmpty ? null : clean;
+
+    try {
+      await SupabaseConfig.client
+          .from('inventory_items')
+          .update({'barcode': dbBarcode})
+          .eq('id', itemId)
+          .eq('restaurant_id', restaurantId);
+      await _updateSnapshotBarcode(
+        restaurantId: restaurantId,
+        itemId: itemId,
+        barcode: dbBarcode,
+      );
+      await _saveLocalBarcodeLink(
+        restaurantId: restaurantId,
+        itemId: itemId,
+        barcode: null,
+      );
+      await _setPendingBarcodeOverride(
+        restaurantId: restaurantId,
+        itemId: itemId,
+        pending: false,
+      );
+      return true;
+    } catch (e) {
+      if (isDuplicateBarcodeError(e)) {
+        throw Exception('This barcode is already linked to another item.');
+      }
+      if (isMissingBarcodeColumnError(e) ||
+          SupabaseConfig.isTransientNetworkError(e)) {
+        await _saveLocalBarcodeLink(
+          restaurantId: restaurantId,
+          itemId: itemId,
+          barcode: dbBarcode,
+        );
+        await _setPendingBarcodeOverride(
+          restaurantId: restaurantId,
+          itemId: itemId,
+          pending: true,
+          barcode: dbBarcode,
+        );
+        return false;
+      }
+      rethrow;
+    }
   }
 
   // ===== Inventory Items =====
 
-  static Future<({List<InventoryItem> items, bool fromServer})>
+  static Future<
+          ({List<InventoryItem> items, bool fromServer, String? errorMessage})>
       fetchInventoryItems(String restaurantId) async {
     List<Map<String, dynamic>> rows = [];
     var fromServer = false;
+    String? errorMessage;
 
     if (ConnectivityService().isOnline.value) {
       try {
         final res = await SupabaseConfig.runRead(
           () => SupabaseConfig.client
               .from('inventory_items')
-              .select('*, inventory_lots(expiry_date, quantity_remaining)')
+              .select('*')
               .eq('restaurant_id', restaurantId)
               .order('name'),
         );
         rows = List<Map<String, dynamic>>.from(res);
         fromServer = true;
+
+        // Fetch active lot expiry summaries separately so an embed/RLS error on
+        // `inventory_lots` never hides all inventory items behind TOTAL 0.
+        try {
+          final lotRes = await SupabaseConfig.runRead(
+            () => SupabaseConfig.client
+                .from('inventory_lots')
+                .select('inventory_item_id, expiry_date, quantity_remaining')
+                .eq('restaurant_id', restaurantId)
+                .gt('quantity_remaining', 0),
+          );
+          final lotMap = <String, List<Map<String, dynamic>>>{};
+          for (final raw in lotRes) {
+            final lot = Map<String, dynamic>.from(raw);
+            final itemId = lot['inventory_item_id']?.toString();
+            if (itemId == null || itemId.isEmpty) continue;
+            lotMap.putIfAbsent(itemId, () => []).add({
+              'expiry_date': lot['expiry_date'],
+              'quantity_remaining': lot['quantity_remaining'],
+            });
+          }
+          rows = rows.map((r) {
+            final id = r['id']?.toString() ?? '';
+            final attached = lotMap[id];
+            if (attached == null) return r;
+            return {...r, 'inventory_lots': attached};
+          }).toList();
+        } catch (lotErr) {
+          debugPrint('[InventoryService] inventory_lots fetch note: $lotErr');
+        }
+
         unawaited(
           OfflineSyncManager()
               .saveSnapshot('inventory_items', restaurantId, rows)
@@ -75,6 +362,7 @@ class InventoryService {
         ConnectivityService().reportNetworkSuccess();
       } catch (e) {
         debugPrint('[InventoryService] fetchInventoryItems fallback: $e');
+        errorMessage = e is PostgrestException ? e.message : e.toString();
         if (SupabaseConfig.isTransientNetworkError(e)) {
           ConnectivityService().reportNetworkFailure();
         }
@@ -89,16 +377,15 @@ class InventoryService {
     }
 
     final barcodeMap = await loadBarcodeMap(restaurantId);
-    final reverseMap = <String, String>{};
-    barcodeMap.forEach((code, itemId) => reverseMap[itemId] = code);
+    final pendingOverrides = await loadPendingBarcodeOverrides(restaurantId);
+    final rawItems = rows.map(InventoryItem.fromJson).toList();
+    final items = mergeBarcodeMaps(
+      items: rawItems,
+      legacyBarcodeMap: barcodeMap,
+      pendingOverrides: pendingOverrides,
+    );
 
-    final items = rows.map((r) {
-      final item = InventoryItem.fromJson(r);
-      final localCode = reverseMap[item.id];
-      return localCode != null ? item.copyWith(barcode: localCode) : item;
-    }).toList();
-
-    return (items: items, fromServer: fromServer);
+    return (items: items, fromServer: fromServer, errorMessage: errorMessage);
   }
 
   static Future<String> createItem({
@@ -110,23 +397,68 @@ class InventoryService {
     double? reorderLevel,
     required double costPerUnit,
     String? expiryDate,
+    String? barcode,
+    void Function(String warning)? onBarcodeWarning,
   }) async {
     final cleanName = name.trim().toLowerCase();
-    final created = await SupabaseConfig.client
-        .from('inventory_items')
-        .insert({
-          'restaurant_id': restaurantId,
-          'name': cleanName,
-          'category': category,
-          'quantity': quantity < 0 ? 0 : quantity,
-          'unit': unit,
-          'reorder_level': reorderLevel,
-          'cost_per_unit': costPerUnit < 0 ? 0 : costPerUnit,
-        })
-        .select()
-        .single();
+    final cleanBarcode = barcode?.trim() ?? '';
+    final payload = <String, dynamic>{
+      'restaurant_id': restaurantId,
+      'name': cleanName,
+      'category': category,
+      'quantity': quantity < 0 ? 0 : quantity,
+      'unit': unit,
+      'reorder_level': reorderLevel,
+      'cost_per_unit': costPerUnit < 0 ? 0 : costPerUnit,
+      if (cleanBarcode.isNotEmpty) 'barcode': cleanBarcode,
+    };
+
+    Map<String, dynamic> created;
+    var savedBarcodeLocal = false;
+    try {
+      created = await SupabaseConfig.client
+          .from('inventory_items')
+          .insert(payload)
+          .select()
+          .single();
+    } catch (e) {
+      if (isDuplicateBarcodeError(e)) {
+        throw Exception('This barcode is already linked to another item.');
+      }
+      if (cleanBarcode.isNotEmpty && isMissingBarcodeColumnError(e)) {
+        payload.remove('barcode');
+        created = await SupabaseConfig.client
+            .from('inventory_items')
+            .insert(payload)
+            .select()
+            .single();
+        savedBarcodeLocal = true;
+      } else {
+        rethrow;
+      }
+    }
 
     final itemId = created['id'].toString();
+    if (savedBarcodeLocal && cleanBarcode.isNotEmpty) {
+      try {
+        await _saveLocalBarcodeLink(
+          restaurantId: restaurantId,
+          itemId: itemId,
+          barcode: cleanBarcode,
+        );
+        await _setPendingBarcodeOverride(
+          restaurantId: restaurantId,
+          itemId: itemId,
+          pending: true,
+          barcode: cleanBarcode,
+        );
+      } catch (e) {
+        debugPrint('[InventoryService] local barcode save note: $e');
+        onBarcodeWarning?.call(
+          'Item created, but barcode could not be saved locally.',
+        );
+      }
+    }
 
     if (quantity > 0) {
       try {
@@ -167,21 +499,76 @@ class InventoryService {
 
   static Future<void> updateItem({
     required String itemId,
+    String? restaurantId,
     required String name,
     required String category,
     required double quantity,
     required String unit,
     double? reorderLevel,
     required double costPerUnit,
+    String? barcode,
+    bool updateBarcode = false,
   }) async {
-    await SupabaseConfig.client.from('inventory_items').update({
+    final cleanBarcode = barcode?.trim() ?? '';
+    final payload = <String, dynamic>{
       'name': name.trim().toLowerCase(),
       'category': category,
       'quantity': quantity < 0 ? 0 : quantity,
       'unit': unit,
       'reorder_level': reorderLevel,
       'cost_per_unit': costPerUnit < 0 ? 0 : costPerUnit,
-    }).eq('id', itemId);
+      if (updateBarcode) 'barcode': cleanBarcode.isEmpty ? null : cleanBarcode,
+    };
+
+    try {
+      await SupabaseConfig.client
+          .from('inventory_items')
+          .update(payload)
+          .eq('id', itemId);
+      if (updateBarcode && restaurantId != null && restaurantId.isNotEmpty) {
+        await _updateSnapshotBarcode(
+          restaurantId: restaurantId,
+          itemId: itemId,
+          barcode: cleanBarcode.isEmpty ? null : cleanBarcode,
+        );
+        await _saveLocalBarcodeLink(
+          restaurantId: restaurantId,
+          itemId: itemId,
+          barcode: null,
+        );
+        await _setPendingBarcodeOverride(
+          restaurantId: restaurantId,
+          itemId: itemId,
+          pending: false,
+        );
+      }
+    } catch (e) {
+      if (isDuplicateBarcodeError(e)) {
+        throw Exception('This barcode is already linked to another item.');
+      }
+      if (updateBarcode && isMissingBarcodeColumnError(e)) {
+        payload.remove('barcode');
+        await SupabaseConfig.client
+            .from('inventory_items')
+            .update(payload)
+            .eq('id', itemId);
+        if (restaurantId != null && restaurantId.isNotEmpty) {
+          await _saveLocalBarcodeLink(
+            restaurantId: restaurantId,
+            itemId: itemId,
+            barcode: cleanBarcode.isEmpty ? null : cleanBarcode,
+          );
+          await _setPendingBarcodeOverride(
+            restaurantId: restaurantId,
+            itemId: itemId,
+            pending: true,
+            barcode: cleanBarcode.isEmpty ? null : cleanBarcode,
+          );
+        }
+      } else {
+        rethrow;
+      }
+    }
   }
 
   static Future<void> addStockBatch({

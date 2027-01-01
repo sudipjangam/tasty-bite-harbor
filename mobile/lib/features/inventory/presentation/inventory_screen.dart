@@ -8,6 +8,7 @@ import '../../../core/access/access_controller.dart';
 import '../../../core/network/supabase_config.dart';
 import '../../../core/offline/connectivity_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../data/barcode_lookup_service.dart';
 import '../data/bill_matching_utils.dart';
 import '../data/inventory_service.dart';
 import '../models/inventory_item_model.dart';
@@ -46,6 +47,8 @@ class _InventoryScreenState extends State<InventoryScreen> {
   bool _loadingPo = false;
   bool _loadingLots = false;
   bool _loadingTx = false;
+  String? _loadError;
+  String? _boundRestaurantId;
 
   RealtimeChannel? _channel;
   Timer? _debounce;
@@ -56,6 +59,8 @@ class _InventoryScreenState extends State<InventoryScreen> {
   @override
   void initState() {
     super.initState();
+    _boundRestaurantId = _restaurantId;
+    AccessController().addListener(_onAccessChanged);
     ConnectivityService().wakeRevision.addListener(_onWake);
     _loadCore();
     _setupRealtime();
@@ -63,12 +68,34 @@ class _InventoryScreenState extends State<InventoryScreen> {
 
   @override
   void dispose() {
+    AccessController().removeListener(_onAccessChanged);
     ConnectivityService().wakeRevision.removeListener(_onWake);
     _searchCtrl.dispose();
     _debounce?.cancel();
     _resubscribeTimer?.cancel();
     _disposeChannel();
     super.dispose();
+  }
+
+  void _onAccessChanged() {
+    if (!mounted) return;
+    final nextRid = _restaurantId;
+    if (nextRid == _boundRestaurantId) return;
+    _boundRestaurantId = nextRid;
+    setState(() {
+      _activeTab = 'overview';
+      _categoryFilter = 'all';
+      _showLowStockOnly = false;
+      _items = [];
+      _alerts = [];
+      _suppliers = [];
+      _purchaseOrders = [];
+      _allLots = [];
+      _transactions = [];
+      _loadError = null;
+    });
+    _loadCore();
+    _setupRealtime();
   }
 
   String? get _restaurantId => AccessController().restaurantId;
@@ -188,16 +215,37 @@ class _InventoryScreenState extends State<InventoryScreen> {
   Future<void> _loadItems({bool silent = false}) async {
     final rid = _restaurantId;
     if (rid == null || rid.isEmpty) {
-      if (mounted) setState(() => _loadingItems = false);
+      if (mounted) {
+        setState(() {
+          _loadingItems = false;
+          _loadError = 'No active restaurant selected.';
+        });
+      }
       return;
     }
-    if (!silent) setState(() => _loadingItems = true);
+    if (!silent) {
+      setState(() {
+        _loadingItems = true;
+        _loadError = null;
+      });
+    }
     final res = await InventoryService.fetchInventoryItems(rid);
-    if (!mounted) return;
+    if (!mounted || rid != _restaurantId) return;
     setState(() {
       _items = res.items;
       _loadingItems = false;
+      _loadError = (!res.fromServer && res.items.isEmpty)
+          ? res.errorMessage
+          : null;
     });
+    if (!res.fromServer && res.errorMessage != null && res.items.isNotEmpty) {
+      _toast('Offline cache shown (${res.errorMessage})', isError: true);
+    } else if (!res.fromServer &&
+        res.errorMessage != null &&
+        res.items.isEmpty &&
+        !silent) {
+      _toast('Failed to load inventory: ${res.errorMessage}', isError: true);
+    }
     if (_items.any((i) => i.isLowStock)) {
       InventoryService.triggerCheckLowStock(rid);
     }
@@ -209,13 +257,15 @@ class _InventoryScreenState extends State<InventoryScreen> {
     if (!silent) setState(() => _loadingAlerts = true);
     try {
       final list = await InventoryService.fetchAlerts(rid);
-      if (!mounted) return;
+      if (!mounted || rid != _restaurantId) return;
       setState(() {
         _alerts = list;
         _loadingAlerts = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _loadingAlerts = false);
+      if (mounted && rid == _restaurantId) {
+        setState(() => _loadingAlerts = false);
+      }
     }
   }
 
@@ -224,7 +274,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
     if (rid == null || rid.isEmpty) return;
     try {
       final list = await InventoryService.fetchSuppliers(rid);
-      if (mounted) setState(() => _suppliers = list);
+      if (mounted && rid == _restaurantId) setState(() => _suppliers = list);
     } catch (_) {}
   }
 
@@ -234,13 +284,15 @@ class _InventoryScreenState extends State<InventoryScreen> {
     if (!silent) setState(() => _loadingPo = true);
     try {
       final list = await InventoryService.fetchPurchaseOrders(rid);
-      if (!mounted) return;
+      if (!mounted || rid != _restaurantId) return;
       setState(() {
         _purchaseOrders = list;
         _loadingPo = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _loadingPo = false);
+      if (mounted && rid == _restaurantId) {
+        setState(() => _loadingPo = false);
+      }
     }
   }
 
@@ -250,13 +302,15 @@ class _InventoryScreenState extends State<InventoryScreen> {
     if (!silent) setState(() => _loadingLots = true);
     try {
       final list = await InventoryService.fetchAllLots(rid);
-      if (!mounted) return;
+      if (!mounted || rid != _restaurantId) return;
       setState(() {
         _allLots = list;
         _loadingLots = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _loadingLots = false);
+      if (mounted && rid == _restaurantId) {
+        setState(() => _loadingLots = false);
+      }
     }
   }
 
@@ -269,13 +323,15 @@ class _InventoryScreenState extends State<InventoryScreen> {
         rid,
         typeFilter: type,
       );
-      if (!mounted) return;
+      if (!mounted || rid != _restaurantId) return;
       setState(() {
         _transactions = list;
         _loadingTx = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _loadingTx = false);
+      if (mounted && rid == _restaurantId) {
+        setState(() => _loadingTx = false);
+      }
     }
   }
 
@@ -330,46 +386,197 @@ class _InventoryScreenState extends State<InventoryScreen> {
   Future<void> _scanBarcode({InventoryItem? bindToItem}) async {
     final rid = _restaurantId;
     if (rid == null || rid.isEmpty) return;
-    final code = await showDialog<String>(
+    final raw = await showDialog<String>(
       context: context,
       builder: (_) => const BarcodeScannerDialog(),
     );
-    if (code == null || code.trim().isEmpty || !mounted) return;
+    final code = raw?.trim() ?? '';
+    if (code.isEmpty || !mounted) return;
 
     if (bindToItem != null) {
-      await InventoryService.bindBarcode(
-        restaurantId: rid,
-        barcode: code.trim(),
-        itemId: bindToItem.id,
-      );
-      _toast('Barcode linked to ${bindToItem.name}');
-      await _loadItems(silent: true);
+      try {
+        final synced = await InventoryService.bindBarcode(
+          restaurantId: rid,
+          barcode: code,
+          itemId: bindToItem.id,
+        );
+        _toast(
+          synced
+              ? 'Barcode linked to ${bindToItem.name} (synced across devices).'
+              : 'Barcode saved on this device for ${bindToItem.name}. Apply DB migration for cloud sync.',
+        );
+        await _loadItems(silent: true);
+      } catch (e) {
+        _toast('Could not link barcode: $e', isError: true);
+      }
       return;
     }
 
-    InventoryItem? matched;
+    InventoryItem? barcodeMatch;
+    InventoryItem? fallbackMatch;
+    final lower = code.toLowerCase();
     for (final it in _items) {
-      if (it.barcode == code.trim() ||
-          it.name.toLowerCase() == code.trim().toLowerCase() ||
-          it.id == code.trim()) {
-        matched = it;
+      if ((it.barcode?.trim() ?? '') == code) {
+        barcodeMatch = it;
         break;
       }
+      if (fallbackMatch == null &&
+          (it.name.toLowerCase() == lower || it.id == code)) {
+        fallbackMatch = it;
+      }
     }
+    final matched = barcodeMatch ?? fallbackMatch;
     if (matched != null) {
       _openItemDetail(matched);
     } else {
-      setState(() {
-        _activeTab = 'overview';
-        _searchCtrl.text = code.trim();
-      });
-      _toast('No item linked to "$code". Use item menu -> Link Barcode.');
+      await _showBarcodeNotFoundSheet(code);
+    }
+  }
+
+  Future<void> _showBarcodeNotFoundSheet(String code) async {
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty || !mounted) return;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => _BarcodeNotFoundSheet(
+        code: code,
+        hasItems: _items.isNotEmpty,
+        onCreate: (product) {
+          Navigator.of(ctx).pop();
+          _openItemForm(
+            mode: InventoryFormMode.add,
+            initialBarcode: code,
+            initialName: product?.name,
+            initialCategory: product?.category,
+            initialUnit: product?.suggestedUnit,
+            detectedPackSize: product?.packSize,
+          );
+        },
+        onLinkExisting: () {
+          Navigator.of(ctx).pop();
+          _showLinkBarcodePicker(code);
+        },
+        onSearch: () {
+          Navigator.of(ctx).pop();
+          setState(() {
+            _activeTab = 'overview';
+            _searchCtrl.text = code;
+          });
+        },
+      ),
+    );
+  }
+
+  Future<void> _showLinkBarcodePicker(String code) async {
+    final rid = _restaurantId;
+    if (rid == null || rid.isEmpty || !mounted) return;
+    // Snapshot items for the captured restaurant so a branch switch while the
+    // dialog is open cannot show or bind items from the wrong outlet.
+    final pickerItems = List<InventoryItem>.from(_items);
+    final queryCtrl = TextEditingController();
+    InventoryItem? picked;
+    try {
+      picked = await showDialog<InventoryItem>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setModalState) {
+            final q = queryCtrl.text.trim().toLowerCase();
+            final matches = pickerItems
+                .where(
+                  (it) =>
+                      q.isEmpty ||
+                      it.name.toLowerCase().contains(q) ||
+                      it.category.toLowerCase().contains(q),
+                )
+                .toList();
+            return AlertDialog(
+              title: Text(
+                'Link "$code"',
+                style: GoogleFonts.poppins(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              content: SizedBox(
+                width: 360,
+                height: 360,
+                child: Column(
+                  children: [
+                    TextField(
+                      controller: queryCtrl,
+                      onChanged: (_) => setModalState(() {}),
+                      decoration: InputDecoration(
+                        prefixIcon: const Icon(LucideIcons.search, size: 16),
+                        hintText: 'Filter items...',
+                        isDense: true,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Expanded(
+                      child: ListView.builder(
+                        itemCount: matches.length,
+                        itemBuilder: (_, idx) {
+                          final it = matches[idx];
+                          return ListTile(
+                            dense: true,
+                            title: Text(it.name),
+                            subtitle: Text(
+                              '${it.category} • ${BillMatchingUtils.formatQty(it.quantity)} ${it.unit}${it.barcode != null && it.barcode!.isNotEmpty ? " • ${it.barcode}" : ""}',
+                            ),
+                            onTap: () => Navigator.of(ctx).pop(it),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: const Text('Cancel'),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    } finally {
+      queryCtrl.dispose();
+    }
+    if (picked == null || !mounted || rid != _restaurantId) return;
+    try {
+      final synced = await InventoryService.bindBarcode(
+        restaurantId: rid,
+        barcode: code,
+        itemId: picked.id,
+      );
+      if (!mounted || rid != _restaurantId) return;
+      _toast(
+        synced
+            ? 'Linked "$code" to ${picked.name}.'
+            : 'Linked locally to ${picked.name}. Apply DB migration for cloud sync.',
+      );
+      await _loadItems(silent: true);
+    } catch (e) {
+      if (!mounted || rid != _restaurantId) return;
+      _toast('Could not link barcode: $e', isError: true);
     }
   }
 
   Future<void> _openItemForm({
     required InventoryFormMode mode,
     InventoryItem? item,
+    String? initialBarcode,
+    String? initialName,
+    String? initialCategory,
+    String? initialUnit,
+    String? detectedPackSize,
   }) async {
     final rid = _restaurantId;
     if (rid == null || rid.isEmpty) return;
@@ -379,6 +586,11 @@ class _InventoryScreenState extends State<InventoryScreen> {
       mode: mode,
       existingItem: item,
       allItems: _items,
+      initialBarcode: initialBarcode,
+      initialName: initialName,
+      initialCategory: initialCategory,
+      initialUnit: initialUnit,
+      detectedPackSize: detectedPackSize,
       onSubmit: ({
         required name,
         required category,
@@ -387,18 +599,29 @@ class _InventoryScreenState extends State<InventoryScreen> {
         reorderLevel,
         required costPerUnit,
         expiryDate,
+        barcode,
         isHomemade = false,
         rawMaterials = const [],
       }) async {
         if (mode == InventoryFormMode.edit && item != null) {
+          final prevCode = (item.barcode?.trim().isNotEmpty == true)
+              ? item.barcode!.trim()
+              : null;
+          final nextCode =
+              (barcode != null && barcode.trim().isNotEmpty)
+                  ? barcode.trim()
+                  : null;
           await InventoryService.updateItem(
             itemId: item.id,
+            restaurantId: rid,
             name: name,
             category: category,
             quantity: quantity,
             unit: unit,
             reorderLevel: reorderLevel,
             costPerUnit: costPerUnit,
+            barcode: nextCode,
+            updateBarcode: nextCode != prevCode,
           );
           _toast('Updated "$name".');
         } else if (mode == InventoryFormMode.addStock && item != null) {
@@ -421,10 +644,24 @@ class _InventoryScreenState extends State<InventoryScreen> {
             overrideCostPerUnit: costPerUnit > 0 ? costPerUnit : null,
             materials: rawMaterials,
           );
+          String? barcodeNote;
+          if (barcode != null && barcode.trim().isNotEmpty) {
+            try {
+              final synced = await InventoryService.bindBarcode(
+                restaurantId: rid,
+                barcode: barcode,
+                itemId: res.itemId,
+              );
+              if (!synced) barcodeNote = ' Barcode saved locally.';
+            } catch (e) {
+              barcodeNote = ' Barcode not linked: $e';
+            }
+          }
           _toast(
             res.wastageQty > 0
-                ? 'Produced "$name" (wastage: ${BillMatchingUtils.formatQty(res.wastageQty)} $unit).'
-                : 'Produced "$name" & deducted raw materials.',
+                ? 'Produced "$name" (wastage: ${BillMatchingUtils.formatQty(res.wastageQty)} $unit).${barcodeNote ?? ''}'
+                : 'Produced "$name" & deducted raw materials.${barcodeNote ?? ''}',
+            isError: barcodeNote != null && barcodeNote.contains('not linked'),
           );
         } else {
           final dup = _items.where(
@@ -438,8 +675,25 @@ class _InventoryScreenState extends State<InventoryScreen> {
               unitCost: costPerUnit,
               expiryDate: expiryDate,
             );
-            _toast('Added batch to existing "${dup.first.name}".');
+            String? barcodeNote;
+            if (barcode != null && barcode.trim().isNotEmpty) {
+              try {
+                final synced = await InventoryService.bindBarcode(
+                  restaurantId: rid,
+                  barcode: barcode,
+                  itemId: dup.first.id,
+                );
+                if (!synced) barcodeNote = ' Barcode saved locally.';
+              } catch (e) {
+                barcodeNote = ' Barcode not linked: $e';
+              }
+            }
+            _toast(
+              'Added batch to existing "${dup.first.name}".${barcodeNote ?? ''}',
+              isError: barcodeNote != null && barcodeNote.contains('not linked'),
+            );
           } else {
+            String? warning;
             await InventoryService.createItem(
               restaurantId: rid,
               name: name,
@@ -449,8 +703,13 @@ class _InventoryScreenState extends State<InventoryScreen> {
               reorderLevel: reorderLevel,
               costPerUnit: costPerUnit,
               expiryDate: expiryDate,
+              barcode: barcode,
+              onBarcodeWarning: (w) => warning = w,
             );
-            _toast('Added "$name" to inventory.');
+            _toast(
+              warning ?? 'Added "$name" to inventory.',
+              isError: warning != null,
+            );
           }
         }
         await _loadItems(silent: true);
@@ -473,6 +732,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
         mode: InventoryFormMode.edit,
         item: item,
       ),
+      onLinkBarcode: () => _scanBarcode(bindToItem: item),
       onDelete: () => _confirmDeleteItem(item),
       onChanged: () => _loadItems(silent: true),
     );
@@ -609,7 +869,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: isDark ? AppColors.cardDark : Colors.white,
         borderRadius: BorderRadius.circular(22),
@@ -632,26 +892,29 @@ class _InventoryScreenState extends State<InventoryScreen> {
           Row(
             children: [
               Container(
-                width: 40,
-                height: 40,
+                width: 36,
+                height: 36,
                 decoration: BoxDecoration(
                   gradient: const LinearGradient(
                     colors: [Color(0xFF10B981), Color(0xFF0D9488)],
                   ),
-                  borderRadius: BorderRadius.circular(13),
+                  borderRadius: BorderRadius.circular(11),
                 ),
                 child: const Icon(LucideIcons.package,
-                    color: Colors.white, size: 20),
+                    color: Colors.white, size: 18),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       'Inventory',
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
                       style: GoogleFonts.poppins(
-                        fontSize: 16,
+                        fontSize: 15,
                         fontWeight: FontWeight.w800,
                         color: context.textColor,
                       ),
@@ -661,90 +924,100 @@ class _InventoryScreenState extends State<InventoryScreen> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: GoogleFonts.inter(
-                        fontSize: 11.5,
+                        fontSize: 11,
                         color: context.mutedTextColor,
                       ),
                     ),
                   ],
                 ),
               ),
+              const SizedBox(width: 4),
               IconButton(
                 onPressed: _openBillUpload,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(width: 34, height: 34),
                 icon: const Icon(LucideIcons.upload,
-                    size: 18, color: Color(0xFF6D28D9)),
+                    size: 16, color: Color(0xFF6D28D9)),
                 style: IconButton.styleFrom(
                   backgroundColor: const Color(0xFFEDE9FE),
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(10),
                   ),
                 ),
                 tooltip: 'Upload / Scan Bill (AI)',
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 5),
               ElevatedButton.icon(
                 onPressed: () => _openItemForm(mode: InventoryFormMode.add),
-                icon: const Icon(LucideIcons.plus, size: 15),
+                icon: const Icon(LucideIcons.plus, size: 14),
                 label: const Text('Item'),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF059669),
                   foregroundColor: Colors.white,
                   elevation: 0,
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
+                    horizontal: 9,
+                    vertical: 8,
                   ),
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(10),
                   ),
                   textStyle: GoogleFonts.inter(
-                    fontSize: 12.5,
+                    fontSize: 12,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
               ),
-              PopupMenuButton<String>(
-                icon: Icon(LucideIcons.moreVertical,
-                    size: 19, color: context.mutedTextColor),
-                onSelected: (v) {
-                  if (v == 'excel') _exportCsv('Inventory CSV (Excel)');
-                  if (v == 'pdf') _exportCsv('Inventory Summary Report');
-                  if (v == 'barcode') _scanBarcode();
-                },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(
-                    value: 'excel',
-                    child: Row(
-                      children: [
-                        Icon(LucideIcons.fileSpreadsheet,
-                            size: 16, color: Color(0xFF16A34A)),
-                        SizedBox(width: 8),
-                        Text('Export Excel'),
-                      ],
+              SizedBox(
+                width: 28,
+                height: 34,
+                child: PopupMenuButton<String>(
+                  padding: EdgeInsets.zero,
+                  icon: Icon(LucideIcons.moreVertical,
+                      size: 18, color: context.mutedTextColor),
+                  onSelected: (v) {
+                    if (v == 'excel') _exportCsv('Inventory CSV (Excel)');
+                    if (v == 'pdf') _exportCsv('Inventory Summary Report');
+                    if (v == 'barcode') _scanBarcode();
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'excel',
+                      child: Row(
+                        children: [
+                          Icon(LucideIcons.fileSpreadsheet,
+                              size: 16, color: Color(0xFF16A34A)),
+                          SizedBox(width: 8),
+                          Text('Export Excel'),
+                        ],
+                      ),
                     ),
-                  ),
-                  PopupMenuItem(
-                    value: 'pdf',
-                    child: Row(
-                      children: [
-                        Icon(LucideIcons.fileText,
-                            size: 16, color: Color(0xFFDC2626)),
-                        SizedBox(width: 8),
-                        Text('Export PDF'),
-                      ],
+                    PopupMenuItem(
+                      value: 'pdf',
+                      child: Row(
+                        children: [
+                          Icon(LucideIcons.fileText,
+                              size: 16, color: Color(0xFFDC2626)),
+                          SizedBox(width: 8),
+                          Text('Export PDF'),
+                        ],
+                      ),
                     ),
-                  ),
-                  PopupMenuItem(
-                    value: 'barcode',
-                    child: Row(
-                      children: [
-                        Icon(LucideIcons.scanLine,
-                            size: 16, color: Color(0xFF4F46E5)),
-                        SizedBox(width: 8),
-                        Text('Scan Barcode'),
-                      ],
+                    PopupMenuItem(
+                      value: 'barcode',
+                      child: Row(
+                        children: [
+                          Icon(LucideIcons.scanLine,
+                              size: 16, color: Color(0xFF4F46E5)),
+                          SizedBox(width: 8),
+                          Text('Scan Barcode'),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ],
           ),
@@ -1039,16 +1312,25 @@ class _InventoryScreenState extends State<InventoryScreen> {
                     ? _categoryFilter
                     : 'all',
                 isExpanded: true,
+                style: GoogleFonts.inter(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: context.textColor,
+                ),
                 decoration: InputDecoration(
                   prefixIcon: const Icon(
                     LucideIcons.filter,
-                    size: 15,
+                    size: 14,
                     color: Color(0xFF10B981),
+                  ),
+                  prefixIconConstraints: const BoxConstraints(
+                    minWidth: 30,
+                    minHeight: 32,
                   ),
                   isDense: true,
                   contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 10,
+                    horizontal: 6,
+                    vertical: 9,
                   ),
                   filled: true,
                   fillColor: context.cardColor,
@@ -1064,10 +1346,21 @@ class _InventoryScreenState extends State<InventoryScreen> {
                 items: [
                   const DropdownMenuItem(
                     value: 'all',
-                    child: Text('All Categories'),
+                    child: Text(
+                      'All Categories',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                   ...grouped.keys.map(
-                    (c) => DropdownMenuItem(value: c, child: Text(c)),
+                    (c) => DropdownMenuItem(
+                      value: c,
+                      child: Text(
+                        c,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                   ),
                 ],
                 onChanged: (v) {
@@ -1075,14 +1368,14 @@ class _InventoryScreenState extends State<InventoryScreen> {
                 },
               ),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 8),
             InkWell(
               onTap: () =>
                   setState(() => _showLowStockOnly = !_showLowStockOnly),
               borderRadius: BorderRadius.circular(12),
               child: Container(
-                height: 42,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
+                height: 40,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
                 decoration: BoxDecoration(
                   color: _showLowStockOnly
                       ? const Color(0xFFEF4444)
@@ -1097,23 +1390,23 @@ class _InventoryScreenState extends State<InventoryScreen> {
                   children: [
                     Icon(
                       LucideIcons.alertTriangle,
-                      size: 15,
+                      size: 14,
                       color: _showLowStockOnly
                           ? Colors.white
                           : const Color(0xFFEF4444),
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 5),
                     Text(
                       'Low Stock',
                       style: GoogleFonts.inter(
-                        fontSize: 12.5,
+                        fontSize: 12,
                         fontWeight: FontWeight.w700,
                         color: _showLowStockOnly
                             ? Colors.white
                             : context.textColor,
                       ),
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 5),
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 6,
@@ -1226,19 +1519,91 @@ class _InventoryScreenState extends State<InventoryScreen> {
             padding: EdgeInsets.symmetric(vertical: 48),
             child: Center(child: CircularProgressIndicator()),
           )
+        else if (_loadError != null && _items.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(24),
+            decoration: BoxDecoration(
+              color: context.cardColor,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: AppColors.destructive.withValues(alpha: 0.4)),
+            ),
+            child: Column(
+              children: [
+                const Icon(
+                  LucideIcons.alertCircle,
+                  size: 30,
+                  color: AppColors.destructive,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Could not load inventory',
+                  style: GoogleFonts.poppins(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                    color: context.textColor,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  _loadError!,
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    color: context.mutedTextColor,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                ElevatedButton.icon(
+                  onPressed: () => _loadCore(),
+                  icon: const Icon(LucideIcons.refreshCw, size: 14),
+                  label: const Text('Retry'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF059669),
+                    foregroundColor: Colors.white,
+                  ),
+                ),
+              ],
+            ),
+          )
         else if (filtered.isEmpty)
           Container(
-            padding: const EdgeInsets.all(36),
+            padding: const EdgeInsets.all(30),
             decoration: BoxDecoration(
               color: context.cardColor,
               borderRadius: BorderRadius.circular(18),
               border: Border.all(color: border),
             ),
-            child: Center(
-              child: Text(
-                'No inventory items found.',
-                style: GoogleFonts.inter(color: context.mutedTextColor),
-              ),
+            child: Column(
+              children: [
+                Text(
+                  _items.isEmpty
+                      ? 'No inventory items found.'
+                      : 'No items match current search or filters.',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.inter(color: context.mutedTextColor),
+                ),
+                const SizedBox(height: 12),
+                if (_items.isEmpty)
+                  ElevatedButton.icon(
+                    onPressed: () => _openItemForm(mode: InventoryFormMode.add),
+                    icon: const Icon(LucideIcons.plus, size: 15),
+                    label: const Text('Add First Item'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF059669),
+                      foregroundColor: Colors.white,
+                    ),
+                  )
+                else
+                  OutlinedButton.icon(
+                    onPressed: () => setState(() {
+                      _searchCtrl.clear();
+                      _categoryFilter = 'all';
+                      _showLowStockOnly = false;
+                    }),
+                    icon: const Icon(LucideIcons.x, size: 15),
+                    label: const Text('Clear Filters'),
+                  ),
+              ],
             ),
           )
         else
@@ -1333,6 +1698,30 @@ class _InventoryScreenState extends State<InventoryScreen> {
                         ),
                       ],
                     ),
+                    if (item.barcode != null && item.barcode!.trim().isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Row(
+                        children: [
+                          Icon(
+                            LucideIcons.scanLine,
+                            size: 11,
+                            color: context.mutedTextColor,
+                          ),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              item.barcode!.trim(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.robotoMono(
+                                fontSize: 10.5,
+                                color: context.mutedTextColor,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -1402,6 +1791,222 @@ class _InventoryScreenState extends State<InventoryScreen> {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BarcodeNotFoundSheet extends StatefulWidget {
+  final String code;
+  final bool hasItems;
+  final void Function(BarcodeProductInfo? product) onCreate;
+  final VoidCallback onLinkExisting;
+  final VoidCallback onSearch;
+
+  const _BarcodeNotFoundSheet({
+    required this.code,
+    required this.hasItems,
+    required this.onCreate,
+    required this.onLinkExisting,
+    required this.onSearch,
+  });
+
+  @override
+  State<_BarcodeNotFoundSheet> createState() => _BarcodeNotFoundSheetState();
+}
+
+class _BarcodeNotFoundSheetState extends State<_BarcodeNotFoundSheet> {
+  bool _loading = true;
+  BarcodeProductInfo? _product;
+
+  @override
+  void initState() {
+    super.initState();
+    _lookup();
+  }
+
+  Future<void> _lookup() async {
+    final found = await BarcodeLookupService.lookupBarcode(widget.code);
+    if (!mounted) return;
+    setState(() {
+      _product = found;
+      _loading = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final product = _product;
+    return Container(
+      decoration: BoxDecoration(
+        color: context.cardColor,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+      child: SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: product != null
+                        ? const Color(0xFFECFDF5)
+                        : const Color(0xFFEEF2FF),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    product != null
+                        ? LucideIcons.sparkles
+                        : LucideIcons.scanLine,
+                    color: product != null
+                        ? const Color(0xFF059669)
+                        : const Color(0xFF4F46E5),
+                    size: 20,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        product != null
+                            ? 'Product Found!'
+                            : 'Barcode Not Linked',
+                        style: GoogleFonts.poppins(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                          color: context.textColor,
+                        ),
+                      ),
+                      Text(
+                        widget.code,
+                        style: GoogleFonts.robotoMono(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF4F46E5),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            if (_loading)
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF1F5F9),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Looking up product name on OpenFoodFacts...',
+                        style: GoogleFonts.inter(
+                          fontSize: 12.5,
+                          color: context.mutedTextColor,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else if (product != null)
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFECFDF5),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFF6EE7B7)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      product.name,
+                      style: GoogleFonts.poppins(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFF065F46),
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${product.category} • Unit: ${product.suggestedUnit}${product.packSize != null ? " • Pack: ${product.packSize}" : ""}',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        color: const Color(0xFF047857),
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              Text(
+                widget.hasItems
+                    ? 'No public product info found. Create a new item manually or link it to an existing item.'
+                    : 'No public product info found and inventory is empty. Add this item manually.',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  color: context.mutedTextColor,
+                ),
+              ),
+            const SizedBox(height: 16),
+            ElevatedButton.icon(
+              onPressed: () => widget.onCreate(product),
+              icon: const Icon(LucideIcons.plus, size: 16),
+              label: Text(
+                product != null
+                    ? 'Add "${product.name}"'
+                    : 'Create New Item with Barcode',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF059669),
+                foregroundColor: Colors.white,
+                padding:
+                    const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: widget.hasItems ? widget.onLinkExisting : null,
+              icon: const Icon(LucideIcons.link2, size: 16),
+              label: const Text('Link to Existing Item'),
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            TextButton.icon(
+              onPressed: widget.onSearch,
+              icon: const Icon(LucideIcons.search, size: 15),
+              label: const Text('Search in Inventory'),
+            ),
+          ],
         ),
       ),
     );

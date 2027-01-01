@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { Card } from "@/components/ui/card";
@@ -38,6 +38,10 @@ import {
   MapPin,
   Home,
   X,
+  ScanLine,
+  Link2,
+  AlertCircle,
+  RefreshCw,
 } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -75,6 +79,7 @@ import InventoryKPIs from "@/components/Inventory/InventoryKPIs";
 import { useRealtimeSubscription } from "@/hooks/useRealtimeSubscription";
 import { BillUploadDialog } from "@/components/Inventory/BillUploadDialog";
 import { BillExtractedDataDialog } from "@/components/Inventory/BillExtractedDataDialog";
+import { BarcodeScannerDialog } from "@/components/Inventory/BarcodeScannerDialog";
 import InventoryForecasting from "@/components/Inventory/InventoryForecasting";
 import StorageLocations from "@/components/Inventory/StorageLocations";
 import InventoryItemDetail from "@/components/Inventory/InventoryItemDetail";
@@ -103,6 +108,18 @@ import { FeatureLock } from "@/components/Auth/FeatureLock";
 import { Quick86Modal } from "@/components/Menu/Quick86Modal";
 import { use86Cascade } from "@/hooks/use86Cascade";
 import { useOnlineDelivery } from "@/hooks/useOnlineDelivery";
+import {
+  isDuplicateBarcodeError,
+  isMissingBarcodeColumnError,
+  mergeLocalBarcodes,
+  normalizeBarcode,
+  removeLocalBarcodeLink,
+  saveLocalBarcodeLink,
+} from "@/utils/inventoryBarcode";
+import {
+  BarcodeProductInfo,
+  lookupProductByBarcode,
+} from "@/utils/barcodeLookup";
 
 interface InventoryItem {
   id: string;
@@ -113,6 +130,7 @@ interface InventoryItem {
   cost_per_unit: number | null;
   restaurant_id: string;
   category: string;
+  barcode?: string | null;
   notification_sent?: boolean;
   is_produced?: boolean;
   storage_location_id?: string | null;
@@ -133,6 +151,19 @@ const Inventory = () => {
   const [itemToDelete, setItemToDelete] = useState<InventoryItem | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [newItemCategory, setNewItemCategory] = useState<string>("Other");
+  const [newItemName, setNewItemName] = useState<string>("");
+  const [newItemUnit, setNewItemUnit] = useState<string>("kg");
+  const [newItemBarcode, setNewItemBarcode] = useState<string>("");
+  const [detectedPackSize, setDetectedPackSize] = useState<string | null>(null);
+  const [isLookingUpBarcode, setIsLookingUpBarcode] = useState(false);
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [scannerMode, setScannerMode] = useState<"lookup" | "form" | "link">("lookup");
+  const [scannerTargetItem, setScannerTargetItem] = useState<InventoryItem | null>(null);
+  const [unmatchedBarcode, setUnmatchedBarcode] = useState<string | null>(null);
+  const [unmatchedLookup, setUnmatchedLookup] = useState<BarcodeProductInfo | null>(null);
+  const [unmatchedLookupLoading, setUnmatchedLookupLoading] = useState(false);
+  const [isLinkPickerOpen, setIsLinkPickerOpen] = useState(false);
+  const [linkPickerQuery, setLinkPickerQuery] = useState("");
   const [selectedDetailItem, setSelectedDetailItem] =
     useState<InventoryItem | null>(null);
   const [duplicateWarning, setDuplicateWarning] = useState(false);
@@ -140,6 +171,7 @@ const Inventory = () => {
     existingItem: InventoryItem;
     formData: any;
     restaurantId: string;
+    barcode?: string | null;
   } | null>(null);
   const [show86Modal, setShow86Modal] = useState(false);
   const { unavailableCount } = use86Cascade();
@@ -160,14 +192,86 @@ const Inventory = () => {
     useState(false);
 
   const queryClient = useQueryClient();
+  const prevRestaurantIdRef = useRef<string | null>(restaurantId ?? null);
+  const formSessionRef = useRef(0);
+  const lookupSeqRef = useRef(0);
+  const latestBarcodeRef = useRef(newItemBarcode);
+  const latestEditingItemIdRef = useRef<string | null>(editingItem?.id ?? null);
+  latestBarcodeRef.current = newItemBarcode;
+  latestEditingItemIdRef.current = editingItem?.id ?? null;
+
+  // Reset form/production/scanner state on branch switch so branch A materials
+  // never get deducted while creating homemade output under branch B.
+  useEffect(() => {
+    const nextId = restaurantId ?? null;
+    if (prevRestaurantIdRef.current === nextId) return;
+    prevRestaurantIdRef.current = nextId;
+    formSessionRef.current += 1;
+    lookupSeqRef.current += 1;
+    setIsAddDialogOpen(false);
+    setEditingItem(null);
+    setIsAddingStock(false);
+    setIsHomemade(false);
+    setRawMaterials([]);
+    setNewItemName("");
+    setNewItemUnit("kg");
+    setNewItemCategory("Other");
+    setNewItemBarcode("");
+    setDetectedPackSize(null);
+    setIsLookingUpBarcode(false);
+    setPendingDuplicateData(null);
+    setIsScannerOpen(false);
+    setScannerTargetItem(null);
+    setUnmatchedBarcode(null);
+    setIsLinkPickerOpen(false);
+    setSelectedDetailItem(null);
+    setFilterCategory("all");
+    setShowLowStockOnly(false);
+    setCurrentPage(1);
+  }, [restaurantId]);
 
   useEffect(() => {
-    if (editingItem && editingItem.category) {
-      setNewItemCategory(editingItem.category);
-    } else if (!editingItem) {
+    formSessionRef.current += 1;
+    lookupSeqRef.current += 1;
+    setIsLookingUpBarcode(false);
+
+    if (editingItem) {
+      setNewItemCategory(editingItem.category || "Other");
+      setNewItemUnit(editingItem.unit || "kg");
+      if (!isAddingStock) {
+        setNewItemName(editingItem.name || "");
+        setNewItemBarcode(editingItem.barcode || "");
+        setDetectedPackSize(null);
+      }
+    } else if (!isAddDialogOpen) {
       setNewItemCategory("Other");
+      setNewItemName("");
+      setNewItemUnit("kg");
+      setNewItemBarcode("");
+      setDetectedPackSize(null);
     }
-  }, [editingItem]);
+  }, [editingItem, isAddingStock, isAddDialogOpen]);
+
+  useEffect(() => {
+    if (!unmatchedBarcode) {
+      setUnmatchedLookup(null);
+      setUnmatchedLookupLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setUnmatchedLookup(null);
+    setUnmatchedLookupLoading(true);
+    lookupProductByBarcode(unmatchedBarcode)
+      .then((info) => {
+        if (!cancelled) setUnmatchedLookup(info);
+      })
+      .finally(() => {
+        if (!cancelled) setUnmatchedLookupLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [unmatchedBarcode]);
 
   const handleBillDataExtracted = (data: ExtractedBillData) => {
     setExtractedBillData(data);
@@ -178,58 +282,74 @@ const Inventory = () => {
     data: items = [],
     refetch,
     isLoading,
+    isError,
+    error: loadError,
   } = useQuery({
-    queryKey: ["inventory"],
+    queryKey: ["inventory", restaurantId],
+    enabled: !!restaurantId,
     queryFn: async () => {
-      const { data: profile } = await supabase.auth.getUser();
-      if (!profile.user) throw new Error("No user found");
+      if (!restaurantId) return [];
 
-      const { data: userProfile } = await supabase
-        .from("profiles")
-        .select("restaurant_id")
-        .eq("id", profile.user.id)
-        .single();
-
-      if (!userProfile?.restaurant_id) {
-        throw new Error("No restaurant found for user");
-      }
-
-      const { data, error } = await supabase
+      const { data: itemRows, error: itemError } = await supabase
         .from("inventory_items")
-        .select("*, inventory_lots(expiry_date, quantity_remaining)")
-        .eq("restaurant_id", userProfile.restaurant_id)
+        .select("*")
+        .eq("restaurant_id", restaurantId)
         .order("name");
 
-      if (error) throw error;
-      return data as InventoryItem[];
+      if (itemError) throw itemError;
+
+      // Fetch active lots separately so an embed/RLS error on inventory_lots
+      // never wipes out the inventory list with TOTAL 0.
+      const lotMap = new Map<string, { expiry_date: string | null; quantity_remaining: number }[]>();
+      try {
+        const { data: lotRows, error: lotError } = await supabase
+          .from("inventory_lots")
+          .select("inventory_item_id, expiry_date, quantity_remaining")
+          .eq("restaurant_id", restaurantId)
+          .gt("quantity_remaining", 0);
+
+        if (!lotError && lotRows) {
+          for (const lot of lotRows) {
+            const list = lotMap.get(lot.inventory_item_id) || [];
+            list.push({
+              expiry_date: lot.expiry_date,
+              quantity_remaining: lot.quantity_remaining,
+            });
+            lotMap.set(lot.inventory_item_id, list);
+          }
+        }
+      } catch (lotErr) {
+        console.warn("Failed to load inventory lot summaries:", lotErr);
+      }
+
+      const merged = (itemRows || []).map((row) => ({
+        ...row,
+        inventory_lots: lotMap.get(row.id) || [],
+      })) as InventoryItem[];
+
+      return mergeLocalBarcodes(merged, restaurantId);
     },
   });
 
   const { data: storageLocations = [] } = useQuery({
-    queryKey: ["inventory-storage-locations"],
+    queryKey: ["inventory-storage-locations", restaurantId],
+    enabled: !!restaurantId,
     queryFn: async () => {
-      const { data: profile } = await supabase.auth.getUser();
-      if (!profile.user) return [];
-      const { data: userProfile } = await supabase
-        .from("profiles")
-        .select("restaurant_id")
-        .eq("id", profile.user.id)
-        .single();
-      if (!userProfile?.restaurant_id) return [];
+      if (!restaurantId) return [];
       const { data, error } = await supabase
         .from("storage_locations")
         .select("id, name")
-        .eq("restaurant_id", userProfile.restaurant_id)
+        .eq("restaurant_id", restaurantId)
         .order("name");
       if (error) throw error;
       return data || [];
     },
   });
 
-  // Keep inventory data synced in real-time (scoped to restaurant)
+  // Keep inventory data synced in real-time (scoped to active restaurant/branch)
   useRealtimeSubscription({
     table: "inventory_items",
-    queryKey: ["inventory"],
+    queryKey: ["inventory", restaurantId],
     filter: restaurantId ? { column: "restaurant_id", value: restaurantId } : null,
     enabled: !!restaurantId,
   });
@@ -237,7 +357,7 @@ const Inventory = () => {
   // Check for low stock items and notify
   useEffect(() => {
     const checkLowStock = async () => {
-      if (!items || items.length === 0) return;
+      if (!items || items.length === 0 || !restaurantId) return;
 
       const lowStockItems = items.filter(
         (item) =>
@@ -246,19 +366,8 @@ const Inventory = () => {
 
       if (lowStockItems.length > 0) {
         try {
-          const { data: profile } = await supabase.auth.getUser();
-          if (!profile.user) return;
-
-          const { data: userProfile } = await supabase
-            .from("profiles")
-            .select("restaurant_id")
-            .eq("id", profile.user.id)
-            .single();
-
-          if (!userProfile?.restaurant_id) return;
-
           await supabase.functions.invoke("check-low-stock", {
-            body: { restaurant_id: userProfile.restaurant_id },
+            body: { restaurant_id: restaurantId },
           });
         } catch (error) {
           console.error("Failed to check low stock:", error);
@@ -356,6 +465,7 @@ const Inventory = () => {
       setEditingItem(null);
       setIsAddingStock(false);
       setPendingDuplicateData(null);
+      return true;
     } catch (error) {
       console.error("Error adding stock:", error);
       toast({
@@ -363,12 +473,176 @@ const Inventory = () => {
         description: "Something went wrong. Please try again.",
         variant: "destructive",
       });
+      return false;
     }
   };
+
+  const bindBarcodeToItem = useCallback(
+    async (targetItem: InventoryItem, rawCode: string) => {
+      if (!restaurantId) return;
+      const clean = normalizeBarcode(rawCode);
+      const { error } = await supabase
+        .from("inventory_items")
+        .update({ barcode: clean })
+        .eq("id", targetItem.id)
+        .eq("restaurant_id", restaurantId);
+
+      if (!error) {
+        removeLocalBarcodeLink(restaurantId, targetItem.id);
+        toast({
+          title: clean ? "Barcode linked" : "Barcode removed",
+          description: clean
+            ? `"${clean}" linked to "${targetItem.name}" (synced across devices).`
+            : `Barcode cleared from "${targetItem.name}".`,
+        });
+        refetch();
+        return;
+      }
+
+      if (isDuplicateBarcodeError(error)) {
+        toast({
+          title: "Barcode already in use",
+          description: "This barcode is already linked to another inventory item.",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      if (isMissingBarcodeColumnError(error)) {
+        const saved = saveLocalBarcodeLink(restaurantId, targetItem.id, clean);
+        if (!saved) {
+          toast({
+            title: "Failed to save barcode locally",
+            description: "Device storage is unavailable or full. Please try again.",
+            variant: "destructive",
+          });
+          return;
+        }
+        toast({
+          title: clean ? "Barcode saved locally" : "Barcode removed locally",
+          description:
+            "Apply the barcode DB migration to sync barcodes across Web & Flutter devices.",
+        });
+        refetch();
+        return;
+      }
+
+      toast({
+        title: "Failed to link barcode",
+        description: error.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+    [restaurantId, refetch, toast],
+  );
+
+  const openScanner = useCallback(
+    (mode: "lookup" | "form" | "link", targetItem: InventoryItem | null = null) => {
+      setScannerMode(mode);
+      setScannerTargetItem(targetItem);
+      setIsScannerOpen(true);
+    },
+    [],
+  );
+
+  const lookupAndFillForm = useCallback(
+    async (overrideCode?: string) => {
+      const code = normalizeBarcode(overrideCode ?? latestBarcodeRef.current);
+      if (!code) return;
+      const reqId = ++lookupSeqRef.current;
+      const session = formSessionRef.current;
+      const targetId = latestEditingItemIdRef.current;
+      setIsLookingUpBarcode(true);
+      try {
+        const info = await lookupProductByBarcode(code);
+        const stillCurrent =
+          reqId === lookupSeqRef.current &&
+          session === formSessionRef.current &&
+          targetId === latestEditingItemIdRef.current &&
+          normalizeBarcode(latestBarcodeRef.current) === code;
+        if (!stillCurrent) return;
+        if (!info) {
+          toast({
+            title: "No product info found",
+            description: "Enter item name and details manually.",
+          });
+          return;
+        }
+        setNewItemName(info.name);
+        setNewItemCategory(info.category);
+        setNewItemUnit(info.suggestedUnit);
+        setDetectedPackSize(info.packSize);
+        toast({
+          title: "Product details auto-filled",
+          description: `${info.name} (${info.category})`,
+        });
+      } finally {
+        if (reqId === lookupSeqRef.current) {
+          setIsLookingUpBarcode(false);
+        }
+      }
+    },
+    [toast],
+  );
+
+  const handleBarcodeScanned = useCallback(
+    async (rawCode: string) => {
+      const code = normalizeBarcode(rawCode);
+      if (!code) return;
+
+      if (scannerMode === "form") {
+        latestBarcodeRef.current = code;
+        setNewItemBarcode(code);
+        if (!editingItem && !newItemName.trim()) {
+          await lookupAndFillForm(code);
+        } else {
+          toast({
+            title: "Barcode captured",
+            description: code,
+          });
+        }
+        return;
+      }
+
+      if (scannerMode === "link" && scannerTargetItem) {
+        await bindBarcodeToItem(scannerTargetItem, code);
+        setScannerTargetItem(null);
+        return;
+      }
+
+      // Preserve exact barcode case and prefer barcode matches over name/ID fallbacks.
+      const barcodeMatch = items.find(
+        (it) => normalizeBarcode(it.barcode) === code,
+      );
+      const lower = code.toLowerCase();
+      const matched =
+        barcodeMatch ||
+        items.find(
+          (it) => it.name.toLowerCase() === lower || it.id === code,
+        );
+
+      if (matched) {
+        setSelectedDetailItem(matched);
+      } else {
+        setUnmatchedBarcode(code);
+      }
+    },
+    [
+      scannerMode,
+      scannerTargetItem,
+      editingItem,
+      newItemName,
+      items,
+      bindBarcodeToItem,
+      lookupAndFillForm,
+      toast,
+    ],
+  );
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const formData = new FormData(e.currentTarget);
+    const barcodeValue = normalizeBarcode(newItemBarcode);
     const itemData = {
       name: (formData.get("name") as string).trim().toLowerCase(),
       quantity: Math.max(
@@ -387,16 +661,7 @@ const Inventory = () => {
     };
 
     try {
-      const { data: profile } = await supabase.auth.getUser();
-      if (!profile.user) throw new Error("No user found");
-
-      const { data: userProfile } = await supabase
-        .from("profiles")
-        .select("restaurant_id")
-        .eq("id", profile.user.id)
-        .single();
-
-      if (!userProfile?.restaurant_id) {
+      if (!restaurantId) {
         throw new Error("No restaurant found for user");
       }
 
@@ -405,31 +670,54 @@ const Inventory = () => {
         const { expiryDate, ...updateData } = itemData;
         const { error } = await supabase
           .from("inventory_items")
-          .update({ ...updateData })
+          .update({ ...updateData, barcode: barcodeValue })
           .eq("id", editingItem.id);
 
-        if (error) throw error;
+        if (error) {
+          if (isDuplicateBarcodeError(error)) {
+            throw new Error("This barcode is already linked to another item.");
+          }
+          if (isMissingBarcodeColumnError(error)) {
+            const { error: fallbackErr } = await supabase
+              .from("inventory_items")
+              .update({ ...updateData })
+              .eq("id", editingItem.id);
+            if (fallbackErr) throw fallbackErr;
+            if (!saveLocalBarcodeLink(restaurantId, editingItem.id, barcodeValue)) {
+              toast({
+                title: "Item updated; barcode not saved",
+                description: "Device storage is unavailable for local barcode fallback.",
+                variant: "destructive",
+              });
+            }
+          } else {
+            throw error;
+          }
+        } else {
+          removeLocalBarcodeLink(restaurantId, editingItem.id);
+        }
         toast({
           title: "Item updated successfully",
           description: `"${itemData.name}" has been updated.`,
         });
       } else if (editingItem && isAddingStock) {
-        await addStockToExistingItem(editingItem, itemData, userProfile.restaurant_id);
+        await addStockToExistingItem(editingItem, itemData, restaurantId);
       } else {
         // === HOMEMADE PRODUCTION FLOW ===
         if (isHomemade && rawMaterials.length > 0) {
           setIsSubmittingHomemade(true);
           try {
-            // Validate all materials have sufficient stock (re-check live)
+            // Validate all materials belong to the active branch and have sufficient stock (re-check live)
             for (const material of rawMaterials) {
               const { data: liveItem } = await supabase
                 .from("inventory_items")
-                .select("quantity")
+                .select("quantity, restaurant_id")
                 .eq("id", material.inventory_item_id)
+                .eq("restaurant_id", restaurantId)
                 .single();
               if (!liveItem || liveItem.quantity < material.quantity) {
                 throw new Error(
-                  `Insufficient stock for ${material.name}. Need ${material.quantity} ${material.unit}, have ${liveItem?.quantity || 0}`
+                  `Insufficient stock for ${material.name} in this outlet. Need ${material.quantity} ${material.unit}, have ${liveItem?.quantity || 0}`
                 );
               }
             }
@@ -445,25 +733,58 @@ const Inventory = () => {
 
             // 1. Create the output inventory item
             const { expiryDate, ...insertData } = itemData;
+            const payload = {
+              ...insertData,
+              cost_per_unit: finalCostPerUnit,
+              is_produced: true,
+              restaurant_id: restaurantId,
+              ...(barcodeValue ? { barcode: barcodeValue } : {}),
+            };
+            let createdItem: { id: string } | null = null;
+            let localBarcodeFallback = false;
             const { data: newItem, error: createError } = await supabase
               .from("inventory_items")
-              .insert([{
-                ...insertData,
-                cost_per_unit: finalCostPerUnit,
-                is_produced: true,
-                restaurant_id: userProfile.restaurant_id,
-              }])
+              .insert([payload])
               .select()
               .single();
-            if (createError) throw createError;
+            if (createError) {
+              if (isDuplicateBarcodeError(createError)) {
+                throw new Error("This barcode is already linked to another item.");
+              }
+              if (barcodeValue && isMissingBarcodeColumnError(createError)) {
+                const { barcode: _omit, ...withoutBarcode } = payload;
+                const { data: retryItem, error: retryErr } = await supabase
+                  .from("inventory_items")
+                  .insert([withoutBarcode])
+                  .select()
+                  .single();
+                if (retryErr) throw retryErr;
+                createdItem = retryItem;
+                localBarcodeFallback = true;
+              } else {
+                throw createError;
+              }
+            } else {
+              createdItem = newItem;
+            }
+            if (!createdItem) throw new Error("Failed to create item");
+            if (localBarcodeFallback && barcodeValue) {
+              if (!saveLocalBarcodeLink(restaurantId, createdItem.id, barcodeValue)) {
+                toast({
+                  title: "Barcode not saved locally",
+                  description: "Device storage is unavailable for local barcode fallback.",
+                  variant: "destructive",
+                });
+              }
+            }
 
             // 2. Create output lot + production_output transaction
             if (itemData.quantity > 0) {
               const { data: outputLot } = await supabase
                 .from("inventory_lots")
                 .insert({
-                  restaurant_id: userProfile.restaurant_id,
-                  inventory_item_id: newItem.id,
+                  restaurant_id: restaurantId,
+                  inventory_item_id: createdItem.id,
                   quantity_purchased: itemData.quantity,
                   quantity_remaining: itemData.quantity,
                   unit_cost: finalCostPerUnit,
@@ -474,8 +795,8 @@ const Inventory = () => {
                 .single();
 
               await supabase.from("inventory_transactions").insert({
-                restaurant_id: userProfile.restaurant_id,
-                inventory_item_id: newItem.id,
+                restaurant_id: restaurantId,
+                inventory_item_id: createdItem.id,
                 transaction_type: "production_output",
                 quantity_change: itemData.quantity,
                 unit_cost_at_time: finalCostPerUnit,
@@ -503,7 +824,7 @@ const Inventory = () => {
 
               // Create production_consumed transaction
               await supabase.from("inventory_transactions").insert({
-                restaurant_id: userProfile.restaurant_id,
+                restaurant_id: restaurantId,
                 inventory_item_id: material.inventory_item_id,
                 transaction_type: "production_consumed",
                 quantity_change: -material.quantity,
@@ -526,8 +847,8 @@ const Inventory = () => {
             if (wastageQty > 0) {
               // Create a waste transaction against the output item
               await supabase.from("inventory_transactions").insert({
-                restaurant_id: userProfile.restaurant_id,
-                inventory_item_id: newItem.id,
+                restaurant_id: restaurantId,
+                inventory_item_id: createdItem.id,
                 transaction_type: "waste",
                 quantity_change: -wastageQty,
                 unit_cost_at_time: finalCostPerUnit,
@@ -540,8 +861,8 @@ const Inventory = () => {
             const { data: productionLog } = await supabase
               .from("homemade_production_logs")
               .insert({
-                restaurant_id: userProfile.restaurant_id,
-                output_inventory_item_id: newItem.id,
+                restaurant_id: restaurantId,
+                output_inventory_item_id: createdItem.id,
                 output_quantity: itemData.quantity,
                 output_unit: itemData.unit,
                 total_cost: totalProductionCost,
@@ -571,11 +892,11 @@ const Inventory = () => {
               const { data: prodRecipe } = await supabase
                 .from("recipes")
                 .insert({
-                  restaurant_id: userProfile.restaurant_id,
+                  restaurant_id: restaurantId,
                   recipe_type: "production",
                   name: `Production: ${itemData.name}`,
                   category: "side_dish" as any,
-                  output_inventory_item_id: newItem.id,
+                  output_inventory_item_id: createdItem.id,
                   output_quantity: itemData.quantity,
                   output_unit: itemData.unit,
                   total_cost: totalProductionCost,
@@ -616,7 +937,7 @@ const Inventory = () => {
             setRawMaterials([]);
           }
         } else {
-          // === REGULAR ADD ITEM FLOW (unchanged) ===
+          // === REGULAR ADD ITEM FLOW ===
           // Check for existing item with same name (case-insensitive)
           const existingItem = items.find(
             (i) =>
@@ -628,20 +949,53 @@ const Inventory = () => {
             setPendingDuplicateData({
               existingItem,
               formData: itemData,
-              restaurantId: userProfile.restaurant_id,
+              restaurantId,
+              barcode: barcodeValue,
             });
             return;
           }
 
           // No duplicate — create new item
           const { expiryDate, ...insertData } = itemData;
+          const payload = {
+            ...insertData,
+            restaurant_id: restaurantId,
+            ...(barcodeValue ? { barcode: barcodeValue } : {}),
+          };
+          let createdItem: { id: string } | null = null;
+          let localBarcodeFallback = false;
           const { data: newItem, error } = await supabase
             .from("inventory_items")
-            .insert([{ ...insertData, restaurant_id: userProfile.restaurant_id }])
+            .insert([payload])
             .select()
             .single();
 
-          if (error) throw error;
+          if (error) {
+            if (isDuplicateBarcodeError(error)) {
+              throw new Error("This barcode is already linked to another item.");
+            }
+            if (barcodeValue && isMissingBarcodeColumnError(error)) {
+              const { barcode: _omit, ...withoutBarcode } = payload;
+              const { data: retryItem, error: retryErr } = await supabase
+                .from("inventory_items")
+                .insert([withoutBarcode])
+                .select()
+                .single();
+              if (retryErr) throw retryErr;
+              createdItem = retryItem;
+              localBarcodeFallback = true;
+            } else {
+              throw error;
+            }
+          } else {
+            createdItem = newItem;
+          }
+
+          if (!createdItem) throw new Error("Failed to create item");
+          let localBarcodeSaved = true;
+          if (localBarcodeFallback && barcodeValue) {
+            localBarcodeSaved = saveLocalBarcodeLink(restaurantId, createdItem.id, barcodeValue);
+          }
 
           // If an initial quantity is provided, we should track it as an initial lot and transaction
           if (itemData.quantity > 0) {
@@ -652,8 +1006,8 @@ const Inventory = () => {
             const { data: newLot, error: lotError } = await supabase
               .from("inventory_lots")
               .insert({
-                restaurant_id: userProfile.restaurant_id,
-                inventory_item_id: newItem.id,
+                restaurant_id: restaurantId,
+                inventory_item_id: createdItem.id,
                 quantity_purchased: itemData.quantity,
                 quantity_remaining: itemData.quantity,
                 unit_cost: itemData.cost_per_unit || 0,
@@ -668,8 +1022,8 @@ const Inventory = () => {
 
             if (!lotError && newLot) {
               await supabase.from("inventory_transactions").insert({
-                restaurant_id: userProfile.restaurant_id,
-                inventory_item_id: newItem.id,
+                restaurant_id: restaurantId,
+                inventory_item_id: createdItem.id,
                 transaction_type: "purchase",
                 quantity_change: itemData.quantity,
                 unit_cost_at_time: itemData.cost_per_unit || 0,
@@ -682,7 +1036,11 @@ const Inventory = () => {
 
           toast({
             title: "Item added successfully",
-            description: `"${itemData.name}" has been added to inventory.`,
+            description: localBarcodeFallback
+              ? localBarcodeSaved
+                ? `"${itemData.name}" added (barcode saved on this device until DB migration runs).`
+                : `"${itemData.name}" added, but device storage could not save the barcode.`
+              : `"${itemData.name}" has been added to inventory.`,
           });
         }
       }
@@ -691,11 +1049,13 @@ const Inventory = () => {
       setIsAddDialogOpen(false);
       setEditingItem(null);
       setIsAddingStock(false);
+      setNewItemBarcode("");
     } catch (error) {
       console.error("Error:", error);
       toast({
         title: "Operation Failed",
-        description: "Something went wrong. Please try again.",
+        description:
+          error instanceof Error ? error.message : "Something went wrong. Please try again.",
         variant: "destructive",
       });
     }
@@ -748,6 +1108,9 @@ const Inventory = () => {
         .delete()
         .eq("id", itemToDelete.id);
       if (error) throw error;
+      if (restaurantId) {
+        removeLocalBarcodeLink(restaurantId, itemToDelete.id);
+      }
       toast({
         title: "Item deleted",
         description: `"${itemToDelete.name}" has been removed.`,
@@ -779,11 +1142,13 @@ const Inventory = () => {
 
   // Filter items
   const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
     return items.filter((item) => {
       const searchMatch =
-        searchQuery === "" ||
-        item.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        item.category?.toLowerCase().includes(searchQuery.toLowerCase());
+        q === "" ||
+        item.name.toLowerCase().includes(q) ||
+        item.category?.toLowerCase().includes(q) ||
+        (item.barcode?.toLowerCase().includes(q) ?? false);
       const categoryMatch =
         filterCategory === "all" || item.category === filterCategory;
       const stockMatch =
@@ -900,6 +1265,11 @@ const Inventory = () => {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-40 rounded-xl">
+                  <DropdownMenuItem
+                    onClick={() => openScanner("lookup")}
+                  >
+                    <ScanLine className="h-4 w-4 mr-2 text-indigo-600" /> Scan Barcode
+                  </DropdownMenuItem>
                   <DropdownMenuItem
                     onClick={() => {
                       const b = document.querySelector(
@@ -1114,7 +1484,8 @@ const Inventory = () => {
               <Input
                 id="name"
                 name="name"
-                defaultValue={editingItem?.name}
+                value={editingItem && isAddingStock ? editingItem.name : newItemName}
+                onChange={(e) => setNewItemName(e.target.value)}
                 disabled={!!(editingItem && isAddingStock)}
                 required
                 placeholder="e.g., Olive Oil, Basmati Rice"
@@ -1217,7 +1588,8 @@ const Inventory = () => {
                 <Label htmlFor="unit">Unit *</Label>
                 <Select
                   name="unit"
-                  defaultValue={editingItem?.unit || "kg"}
+                  value={newItemUnit}
+                  onValueChange={setNewItemUnit}
                 >
                   <SelectTrigger>
                     <SelectValue placeholder="Select unit" />
@@ -1262,6 +1634,57 @@ const Inventory = () => {
                 />
               </div>
             </div>
+
+            {/* Barcode (Optional) */}
+            {!isAddingStock && (
+              <div className="space-y-1.5">
+                <Label
+                  htmlFor="barcode"
+                  className="text-sm font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-1.5"
+                >
+                  <ScanLine className="h-3.5 w-3.5 text-indigo-500" />
+                  Barcode (Optional)
+                </Label>
+                <div className="flex gap-2">
+                  <Input
+                    id="barcode"
+                    name="barcode"
+                    value={newItemBarcode}
+                    onChange={(e) => setNewItemBarcode(e.target.value)}
+                    placeholder="e.g., 8904482800948"
+                    className="font-mono bg-white/70 dark:bg-gray-800/70 border border-gray-200/80 dark:border-gray-700/50 rounded-xl h-11"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={!normalizeBarcode(newItemBarcode) || isLookingUpBarcode}
+                    onClick={() => lookupAndFillForm()}
+                    className="h-11 px-3 rounded-xl shrink-0"
+                    title="Auto-fill Product Info"
+                  >
+                    {isLookingUpBarcode ? (
+                      <div className="animate-spin rounded-full h-4 w-4 border-2 border-emerald-500/30 border-t-emerald-600" />
+                    ) : (
+                      <Sparkles className="h-4 w-4 text-emerald-600" />
+                    )}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => openScanner("form")}
+                    className="h-11 px-3 rounded-xl shrink-0"
+                    title="Scan Barcode"
+                  >
+                    <ScanLine className="h-4 w-4" />
+                  </Button>
+                </div>
+                {detectedPackSize && (
+                  <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg px-2.5 py-1.5">
+                    Auto-filled from OpenFoodFacts · Pack size: {detectedPackSize}. Enter stock qty (packs) &amp; cost/unit.
+                  </p>
+                )}
+              </div>
+            )}
 
             {/* Expiry Date for Dairy and Bakery */}
             {(newItemCategory === "Dairy" ||
@@ -1360,19 +1783,31 @@ const Inventory = () => {
                 <div className="relative flex-1">
                   <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
                   <Input
-                    placeholder="Search items..."
+                    placeholder="Search items or barcode..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    className="pl-10 pr-9 bg-white/60 dark:bg-white/[0.06] backdrop-blur-xl border border-white/40 dark:border-white/[0.08] rounded-2xl h-10 md:h-11 shadow-sm focus:ring-2 focus:ring-emerald-400/30 focus:border-emerald-400/50 transition-all text-sm"
+                    className="pl-10 pr-20 bg-white/60 dark:bg-white/[0.06] backdrop-blur-xl border border-white/40 dark:border-white/[0.08] rounded-2xl h-10 md:h-11 shadow-sm focus:ring-2 focus:ring-emerald-400/30 focus:border-emerald-400/50 transition-all text-sm"
                   />
-                  {searchQuery && (
+                  <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery("")}
+                        className="text-gray-400 hover:text-gray-600 p-1"
+                        title="Clear search"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                     <button
-                      onClick={() => setSearchQuery("")}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 p-0.5"
+                      type="button"
+                      onClick={() => openScanner("lookup")}
+                      className="text-indigo-500 hover:text-indigo-700 dark:text-indigo-400 p-1.5 rounded-lg hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+                      title="Scan Barcode"
                     >
-                      <X className="h-3.5 w-3.5" />
+                      <ScanLine className="h-4 w-4" />
                     </button>
-                  )}
+                  </div>
                 </div>
 
                 <Button
@@ -1527,8 +1962,29 @@ const Inventory = () => {
               </div>
             )}
 
+            {/* Error State */}
+            {!isLoading && isError && (
+              <div className="flex flex-col items-center justify-center py-10 px-4 text-center rounded-2xl border border-red-200 dark:border-red-900/50 bg-red-50/60 dark:bg-red-950/20">
+                <AlertCircle className="h-8 w-8 text-red-500 mb-2" />
+                <h3 className="text-base font-bold text-gray-900 dark:text-white mb-1">
+                  Could not load inventory
+                </h3>
+                <p className="text-xs text-gray-600 dark:text-gray-400 mb-3 max-w-md">
+                  {loadError instanceof Error ? loadError.message : "Database request failed. Please retry."}
+                </p>
+                <Button
+                  size="sm"
+                  onClick={() => refetch()}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl gap-1.5"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Retry
+                </Button>
+              </div>
+            )}
+
             {/* Items Grid & Mobile List */}
-            {!isLoading && (
+            {!isLoading && !isError && (
               <>
                 {filteredItems.length === 0 ? (
                   <div className="text-center py-12">
@@ -1536,15 +1992,31 @@ const Inventory = () => {
                       <Package className="h-8 w-8 text-gray-400" />
                     </div>
                     <h3 className="text-base font-bold text-gray-900 dark:text-white mb-1">
-                      No items found
+                      {items.length === 0 ? "No inventory items yet" : "No items match your filters"}
                     </h3>
-                    <p className="text-gray-500 dark:text-gray-400 text-xs">
+                    <p className="text-gray-500 dark:text-gray-400 text-xs mb-3">
                       {searchQuery ||
                       filterCategory !== "all" ||
                       showLowStockOnly
-                        ? "Try adjusting your filters"
+                        ? "Try adjusting or clearing your filters"
                         : "Add your first inventory item to get started"}
                     </p>
+                    {items.length > 0 &&
+                      (searchQuery || filterCategory !== "all" || showLowStockOnly) && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setSearchQuery("");
+                            setFilterCategory("all");
+                            setShowLowStockOnly(false);
+                          }}
+                          className="rounded-xl gap-1.5"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          Clear Filters
+                        </Button>
+                      )}
                   </div>
                 ) : isMobile ? (
                   /* Mobile Compact List Cards */
@@ -1604,6 +2076,12 @@ const Inventory = () => {
                                   Low Stock
                                 </span>
                               )}
+                              {item.barcode && (
+                                <span className="inline-flex items-center gap-0.5 font-mono text-[9px] text-indigo-600 dark:text-indigo-400">
+                                  <ScanLine className="h-2.5 w-2.5" />
+                                  {item.barcode}
+                                </span>
+                              )}
                             </div>
                           </div>
 
@@ -1660,6 +2138,12 @@ const Inventory = () => {
                                 >
                                   <Edit className="h-3.5 w-3.5 mr-2 text-blue-600" />
                                   Edit
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
+                                  onClick={() => openScanner("link", item)}
+                                >
+                                  <ScanLine className="h-3.5 w-3.5 mr-2 text-indigo-600" />
+                                  {item.barcode ? "Change Barcode" : "Link Barcode"}
                                 </DropdownMenuItem>
                                 <DropdownMenuItem
                                   onClick={() => setItemToDelete(item)}
@@ -1743,6 +2227,12 @@ const Inventory = () => {
                                       </span>
                                     )}
                                   </p>
+                                  {item.barcode && (
+                                    <p className="text-[10px] font-mono text-indigo-600 dark:text-indigo-400 flex items-center gap-1 mt-0.5 truncate">
+                                      <ScanLine className="h-2.5 w-2.5 shrink-0" />
+                                      {item.barcode}
+                                    </p>
+                                  )}
                                 </div>
                               </div>
 
@@ -2069,7 +2559,169 @@ const Inventory = () => {
           setIsAddingStock(true);
           setIsAddDialogOpen(true);
         }}
+        onLinkBarcode={(item) => openScanner("link", item)}
       />
+
+      {/* Barcode Scanner Dialog */}
+      <BarcodeScannerDialog
+        open={isScannerOpen}
+        onOpenChange={setIsScannerOpen}
+        onScan={handleBarcodeScanned}
+        title={
+          scannerMode === "link" && scannerTargetItem
+            ? `Link Barcode to ${scannerTargetItem.name}`
+            : scannerMode === "form"
+              ? "Capture Item Barcode"
+              : "Scan Inventory Barcode"
+        }
+      />
+
+      {/* Barcode Not Linked Action Dialog */}
+      <Dialog
+        open={!!unmatchedBarcode}
+        onOpenChange={(open) => {
+          if (!open) setUnmatchedBarcode(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-[420px] rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-lg font-bold">
+              {unmatchedLookup ? (
+                <Sparkles className="h-5 w-5 text-emerald-600" />
+              ) : (
+                <ScanLine className="h-5 w-5 text-indigo-600" />
+              )}
+              {unmatchedLookup ? "Product Found!" : "Barcode Not Linked"}
+            </DialogTitle>
+            <DialogDescription className="text-sm">
+              <span className="inline-block font-mono font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 px-2 py-0.5 rounded mt-1 mb-2">
+                {unmatchedBarcode}
+              </span>
+              {unmatchedLookupLoading ? (
+                <span className="flex items-center gap-2 text-xs text-gray-500 mt-1">
+                  <span className="animate-spin rounded-full h-3.5 w-3.5 border-2 border-emerald-500/30 border-t-emerald-600 inline-block" />
+                  Looking up product info on OpenFoodFacts...
+                </span>
+              ) : unmatchedLookup ? (
+                <span className="block text-left rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-2.5 mt-1">
+                  <span className="block font-bold text-emerald-900 dark:text-emerald-200">
+                    {unmatchedLookup.name}
+                  </span>
+                  <span className="block text-xs text-emerald-700 dark:text-emerald-300 mt-0.5">
+                    {unmatchedLookup.category} · Unit: {unmatchedLookup.suggestedUnit}
+                    {unmatchedLookup.packSize ? ` · Pack: ${unmatchedLookup.packSize}` : ""}
+                  </span>
+                </span>
+              ) : (
+                <>
+                  <br />
+                  {items.length === 0
+                    ? "No public product info found and inventory is empty. Add this item manually."
+                    : "No public product info found. Create a new item manually or link it to an existing item."}
+                </>
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-2 pt-2">
+            <Button
+              onClick={() => {
+                const code = unmatchedBarcode || "";
+                const found = unmatchedLookup;
+                setUnmatchedBarcode(null);
+                setEditingItem(null);
+                setIsAddingStock(false);
+                setNewItemBarcode(code);
+                setNewItemName(found?.name || "");
+                setNewItemCategory(found?.category || "Other");
+                setNewItemUnit(found?.suggestedUnit || "kg");
+                setDetectedPackSize(found?.packSize || null);
+                setIsAddDialogOpen(true);
+              }}
+              className="w-full bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl gap-2"
+            >
+              <Plus className="h-4 w-4" />
+              <span className="truncate">
+                {unmatchedLookup ? `Add "${unmatchedLookup.name}"` : "Create New Item with Barcode"}
+              </span>
+            </Button>
+            <Button
+              variant="outline"
+              disabled={items.length === 0}
+              onClick={() => {
+                setLinkPickerQuery("");
+                setIsLinkPickerOpen(true);
+              }}
+              className="w-full rounded-xl gap-2"
+            >
+              <Link2 className="h-4 w-4" />
+              Link to Existing Item
+            </Button>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                if (unmatchedBarcode) setSearchQuery(unmatchedBarcode);
+                setUnmatchedBarcode(null);
+              }}
+              className="w-full rounded-xl gap-2"
+            >
+              <Search className="h-4 w-4" />
+              Search in Inventory
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Link Barcode to Existing Item Picker */}
+      <Dialog open={isLinkPickerOpen} onOpenChange={setIsLinkPickerOpen}>
+        <DialogContent className="sm:max-w-[420px] rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold">
+              Link &quot;{unmatchedBarcode}&quot; to Item
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Select an existing inventory item to assign this barcode.
+            </DialogDescription>
+          </DialogHeader>
+          <Input
+            placeholder="Filter items..."
+            value={linkPickerQuery}
+            onChange={(e) => setLinkPickerQuery(e.target.value)}
+            className="rounded-xl"
+          />
+          <div className="max-h-72 overflow-y-auto space-y-1">
+            {items
+              .filter((it) => {
+                const q = linkPickerQuery.trim().toLowerCase();
+                return (
+                  !q ||
+                  it.name.toLowerCase().includes(q) ||
+                  it.category.toLowerCase().includes(q)
+                );
+              })
+              .map((it) => (
+                <button
+                  key={it.id}
+                  type="button"
+                  onClick={async () => {
+                    const code = unmatchedBarcode;
+                    setIsLinkPickerOpen(false);
+                    setUnmatchedBarcode(null);
+                    if (code) await bindBarcodeToItem(it, code);
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl hover:bg-emerald-50 dark:hover:bg-emerald-950/30 border border-transparent hover:border-emerald-200 dark:hover:border-emerald-800 transition-colors"
+                >
+                  <p className="text-sm font-semibold text-gray-900 dark:text-white truncate">
+                    {it.name}
+                  </p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    {it.category} · {it.quantity} {it.unit}
+                    {it.barcode ? ` · ${it.barcode}` : ""}
+                  </p>
+                </button>
+              ))}
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* Duplicate Item Confirmation Dialog */}
       <AlertDialog
@@ -2114,13 +2766,28 @@ const Inventory = () => {
           <AlertDialogFooter className="px-6 pb-6 pt-0">
             <AlertDialogCancel className="rounded-xl">Cancel</AlertDialogCancel>
             <AlertDialogAction
-              onClick={() => {
-                if (pendingDuplicateData) {
-                  addStockToExistingItem(
-                    pendingDuplicateData.existingItem,
-                    pendingDuplicateData.formData,
-                    pendingDuplicateData.restaurantId,
-                  );
+              onClick={async () => {
+                if (!pendingDuplicateData) return;
+                const { existingItem, formData, restaurantId: targetRid, barcode } =
+                  pendingDuplicateData;
+                const stockSaved = await addStockToExistingItem(
+                  existingItem,
+                  formData,
+                  targetRid,
+                );
+                if (stockSaved && barcode) {
+                  try {
+                    await bindBarcodeToItem(existingItem, barcode);
+                  } catch (bindErr) {
+                    toast({
+                      title: "Stock added; barcode not linked",
+                      description:
+                        bindErr instanceof Error
+                          ? bindErr.message
+                          : "Please link the barcode manually.",
+                      variant: "destructive",
+                    });
+                  }
                 }
               }}
               className="bg-gradient-to-r from-emerald-500 to-green-600 hover:from-emerald-600 hover:to-green-700 text-white rounded-xl shadow-lg shadow-emerald-500/25"

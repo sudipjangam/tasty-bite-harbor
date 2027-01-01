@@ -3,8 +3,10 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons/lucide_icons.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../data/barcode_lookup_service.dart';
 import '../../data/bill_matching_utils.dart';
 import '../../models/inventory_item_model.dart';
+import '../barcode_scanner_dialog.dart';
 
 enum InventoryFormMode { add, edit, addStock }
 
@@ -13,6 +15,11 @@ class InventoryItemFormDialog extends StatefulWidget {
   final InventoryFormMode mode;
   final InventoryItem? existingItem;
   final List<InventoryItem> allItems;
+  final String? initialBarcode;
+  final String? initialName;
+  final String? initialCategory;
+  final String? initialUnit;
+  final String? detectedPackSize;
   final Future<void> Function({
     required String name,
     required String category,
@@ -21,6 +28,7 @@ class InventoryItemFormDialog extends StatefulWidget {
     double? reorderLevel,
     required double costPerUnit,
     String? expiryDate,
+    String? barcode,
     bool isHomemade,
     List<HomemadeMaterialInput> rawMaterials,
   }) onSubmit;
@@ -30,6 +38,11 @@ class InventoryItemFormDialog extends StatefulWidget {
     required this.mode,
     this.existingItem,
     this.allItems = const [],
+    this.initialBarcode,
+    this.initialName,
+    this.initialCategory,
+    this.initialUnit,
+    this.detectedPackSize,
     required this.onSubmit,
   });
 
@@ -38,6 +51,11 @@ class InventoryItemFormDialog extends StatefulWidget {
     required InventoryFormMode mode,
     InventoryItem? existingItem,
     List<InventoryItem> allItems = const [],
+    String? initialBarcode,
+    String? initialName,
+    String? initialCategory,
+    String? initialUnit,
+    String? detectedPackSize,
     required Future<void> Function({
       required String name,
       required String category,
@@ -46,6 +64,7 @@ class InventoryItemFormDialog extends StatefulWidget {
       double? reorderLevel,
       required double costPerUnit,
       String? expiryDate,
+      String? barcode,
       bool isHomemade,
       List<HomemadeMaterialInput> rawMaterials,
     }) onSubmit,
@@ -57,6 +76,11 @@ class InventoryItemFormDialog extends StatefulWidget {
         mode: mode,
         existingItem: existingItem,
         allItems: allItems,
+        initialBarcode: initialBarcode,
+        initialName: initialName,
+        initialCategory: initialCategory,
+        initialUnit: initialUnit,
+        detectedPackSize: detectedPackSize,
         onSubmit: onSubmit,
       ),
     );
@@ -73,18 +97,24 @@ class _InventoryItemFormDialogState extends State<InventoryItemFormDialog> {
   late final TextEditingController _qtyCtrl;
   late final TextEditingController _reorderCtrl;
   late final TextEditingController _costCtrl;
+  late final TextEditingController _barcodeCtrl;
   late String _category;
   late String _unit;
   DateTime? _expiryDate;
   bool _isHomemade = false;
   final List<HomemadeMaterialInput> _rawMaterials = [];
   bool _submitting = false;
+  bool _lookingUpBarcode = false;
+  int _lookupSeq = 0;
+  String? _detectedPackSize;
 
   @override
   void initState() {
     super.initState();
     final it = widget.existingItem;
-    _nameCtrl = TextEditingController(text: it?.name ?? '');
+    _nameCtrl = TextEditingController(
+      text: it?.name ?? widget.initialName ?? '',
+    );
     _qtyCtrl = TextEditingController(
       text: widget.mode == InventoryFormMode.addStock
           ? ''
@@ -100,12 +130,18 @@ class _InventoryItemFormDialogState extends State<InventoryItemFormDialog> {
           ? BillMatchingUtils.formatQty(it.costPerUnit)
           : '',
     );
+    _barcodeCtrl = TextEditingController(
+      text: widget.initialBarcode ?? it?.barcode ?? '',
+    );
+    _detectedPackSize = widget.detectedPackSize;
 
-    final rawCat = it?.category ?? 'Other';
+    final rawCat = widget.initialCategory ?? it?.category ?? 'Other';
     _category = BillMatchingUtils.inventoryCategories.contains(rawCat)
         ? rawCat
         : 'Other';
-    final rawUnit = BillMatchingUtils.normalizeUnitString(it?.unit ?? 'kg');
+    final rawUnit = BillMatchingUtils.normalizeUnitString(
+      widget.initialUnit ?? it?.unit ?? 'kg',
+    );
     _unit = BillMatchingUtils.standardUnits.contains(rawUnit)
         ? rawUnit
         : 'kg';
@@ -113,11 +149,62 @@ class _InventoryItemFormDialogState extends State<InventoryItemFormDialog> {
 
   @override
   void dispose() {
+    _lookupSeq++;
     _nameCtrl.dispose();
     _qtyCtrl.dispose();
     _reorderCtrl.dispose();
     _costCtrl.dispose();
+    _barcodeCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _lookupBarcodeDetails({String? overrideCode}) async {
+    final code = (overrideCode ?? _barcodeCtrl.text).trim();
+    if (code.isEmpty) return;
+    final seq = ++_lookupSeq;
+    setState(() => _lookingUpBarcode = true);
+    final info = await BarcodeLookupService.lookupBarcode(code);
+    if (!mounted) return;
+    if (seq == _lookupSeq) {
+      setState(() => _lookingUpBarcode = false);
+    }
+    // Discard stale lookup responses if the barcode changed or a newer request started.
+    if (seq != _lookupSeq || _barcodeCtrl.text.trim() != code) return;
+    if (info == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No public product info found. Enter details manually.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+    setState(() {
+      if (_nameCtrl.text.trim().isEmpty || widget.mode == InventoryFormMode.add) {
+        _nameCtrl.text = info.name;
+      }
+      if (BillMatchingUtils.inventoryCategories.contains(info.category)) {
+        _category = info.category;
+      }
+      if (BillMatchingUtils.standardUnits.contains(info.suggestedUnit)) {
+        _unit = info.suggestedUnit;
+      }
+      _detectedPackSize = info.packSize;
+    });
+  }
+
+  Future<void> _scanBarcodeIntoField() async {
+    final code = await showDialog<String>(
+      context: context,
+      builder: (_) => const BarcodeScannerDialog(),
+    );
+    if (code != null && code.trim().isNotEmpty && mounted) {
+      final clean = code.trim();
+      setState(() => _barcodeCtrl.text = clean);
+      if (widget.mode == InventoryFormMode.add && _nameCtrl.text.trim().isEmpty) {
+        await _lookupBarcodeDetails(overrideCode: clean);
+      }
+    }
   }
 
   String get _title {
@@ -219,6 +306,7 @@ class _InventoryItemFormDialogState extends State<InventoryItemFormDialog> {
 
     setState(() => _submitting = true);
     try {
+      final cleanBarcode = _barcodeCtrl.text.trim();
       await widget.onSubmit(
         name: _nameCtrl.text.trim(),
         category: _category,
@@ -231,6 +319,7 @@ class _InventoryItemFormDialogState extends State<InventoryItemFormDialog> {
         expiryDate: _expiryDate != null
             ? DateFormat('yyyy-MM-dd').format(_expiryDate!)
             : null,
+        barcode: cleanBarcode.isEmpty ? null : cleanBarcode,
         isHomemade: _isHomemade && widget.mode == InventoryFormMode.add,
         rawMaterials: _rawMaterials,
       );
@@ -480,6 +569,83 @@ class _InventoryItemFormDialogState extends State<InventoryItemFormDialog> {
                         ],
                       ),
 
+                      if (widget.mode != InventoryFormMode.addStock) ...[
+                        const SizedBox(height: 14),
+                        const _FieldLabel(
+                          icon: LucideIcons.scanLine,
+                          iconColor: Color(0xFF4F46E5),
+                          label: 'Barcode (Optional)',
+                        ),
+                        const SizedBox(height: 6),
+                        TextFormField(
+                          controller: _barcodeCtrl,
+                          enabled: !_submitting,
+                          decoration: _deco(
+                            isDark,
+                            border,
+                            'e.g. 8904482800948',
+                          ).copyWith(
+                            suffixIcon: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (_lookingUpBarcode)
+                                  const Padding(
+                                    padding: EdgeInsets.all(10),
+                                    child: SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    ),
+                                  )
+                                else
+                                  IconButton(
+                                    icon: const Icon(LucideIcons.sparkles,
+                                        size: 16),
+                                    tooltip: 'Auto-fill Product Info',
+                                    onPressed: _submitting
+                                        ? null
+                                        : _lookupBarcodeDetails,
+                                  ),
+                                IconButton(
+                                  icon: const Icon(LucideIcons.scanLine,
+                                      size: 18),
+                                  tooltip: 'Scan Barcode',
+                                  onPressed: _submitting
+                                      ? null
+                                      : _scanBarcodeIntoField,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        if (_detectedPackSize != null &&
+                            _detectedPackSize!.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFECFDF5),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: const Color(0xFF6EE7B7),
+                              ),
+                            ),
+                            child: Text(
+                              'Auto-filled from OpenFoodFacts · Pack size: $_detectedPackSize. Enter stock qty (packs) & cost/unit.',
+                              style: GoogleFonts.inter(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: const Color(0xFF047857),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                       if (widget.mode != InventoryFormMode.edit) ...[
                         const SizedBox(height: 12),
                         InkWell(

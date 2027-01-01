@@ -2355,6 +2355,7 @@ export type Database = {
       }
       inventory_items: {
         Row: {
+          barcode: string | null
           category: string
           cost_per_unit: number | null
           created_at: string
@@ -2370,6 +2371,7 @@ export type Database = {
           updated_at: string
         }
         Insert: {
+          barcode?: string | null
           category?: string
           cost_per_unit?: number | null
           created_at?: string
@@ -2385,6 +2387,7 @@ export type Database = {
           updated_at?: string
         }
         Update: {
+          barcode?: string | null
           category?: string
           cost_per_unit?: number | null
           created_at?: string

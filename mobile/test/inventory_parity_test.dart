@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:swadeshi_pos/features/inventory/data/barcode_lookup_service.dart';
 import 'package:swadeshi_pos/features/inventory/data/bill_matching_utils.dart';
+import 'package:swadeshi_pos/features/inventory/data/inventory_service.dart';
 import 'package:swadeshi_pos/features/inventory/models/inventory_item_model.dart';
 import 'package:swadeshi_pos/features/inventory/presentation/widgets/inventory_alerts_tab.dart';
 import 'package:swadeshi_pos/features/inventory/presentation/widgets/inventory_item_form_dialog.dart';
@@ -86,11 +88,15 @@ void main() {
       expect(csv, contains('cow ghee,Dairy,4.96,kg,2,650.00,3224.00,In Stock'));
     });
 
-    test('InventoryItem.toRemoteJson omits barcode & last_restocked', () {
-      final json = sampleItems.first.copyWith(barcode: '12345').toRemoteJson();
-      expect(json.containsKey('barcode'), isFalse);
-      expect(json.containsKey('last_restocked'), isFalse);
-      expect(json['name'], 'baking soda');
+    test('InventoryItem.toRemoteJson omits barcode by default and includes when opted in', () {
+      final item = sampleItems.first.copyWith(barcode: '8904482800948');
+      final defaultJson = item.toRemoteJson();
+      expect(defaultJson.containsKey('barcode'), isFalse);
+      expect(defaultJson.containsKey('last_restocked'), isFalse);
+      expect(defaultJson['name'], 'baking soda');
+
+      final withBarcode = item.toRemoteJson(includeBarcode: true);
+      expect(withBarcode['barcode'], '8904482800948');
     });
   });
 
@@ -163,6 +169,7 @@ void main() {
               reorderLevel,
               required costPerUnit,
               expiryDate,
+              barcode,
               isHomemade = false,
               rawMaterials = const [],
             }) async {
@@ -183,6 +190,161 @@ void main() {
       await tester.tap(find.text('Add Stock'));
       await tester.pumpAndSettle();
       expect(submittedQty, 5.0);
+    });
+
+    testWidgets('prefills initialBarcode and submits barcode in add mode',
+        (tester) async {
+      String? submittedBarcode;
+      await tester.pumpWidget(
+        _wrap(
+          InventoryItemFormDialog(
+            mode: InventoryFormMode.add,
+            initialBarcode: '8904482800948',
+            onSubmit: ({
+              required name,
+              required category,
+              required quantity,
+              required unit,
+              reorderLevel,
+              required costPerUnit,
+              expiryDate,
+              barcode,
+              isHomemade = false,
+              rawMaterials = const [],
+            }) async {
+              submittedBarcode = barcode;
+            },
+          ),
+          width: 420,
+        ),
+      );
+
+      expect(find.text('8904482800948'), findsOneWidget);
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'e.g. baking soda'),
+        'amul butter',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '0').first,
+        '2',
+      );
+      await tester.ensureVisible(find.text('Add to Inventory'));
+      await tester.tap(find.text('Add to Inventory'));
+      await tester.pumpAndSettle();
+      expect(submittedBarcode, '8904482800948');
+    });
+  });
+
+  group('BarcodeLookupService', () {
+    test('parses OpenFoodFacts product response cleanly', () {
+      final info = BarcodeLookupService.parseOpenFoodFactsResponse(
+        '8904482800948',
+        {
+          'status': 1,
+          'product': {
+            'product_name': 'Gold Milk',
+            'brands': 'Amul, Gujarat Dairy',
+            'quantity': '1 L',
+            'categories_tags': ['en:dairies', 'en:milks'],
+          },
+        },
+      );
+      expect(info, isNotNull);
+      expect(info!.name, 'Amul Gold Milk 1 L');
+      expect(info.category, 'Dairy');
+      expect(info.suggestedUnit, 'pack');
+      expect(info.packSize, '1 L');
+    });
+
+    test('returns null on status 0 or missing product', () {
+      expect(
+        BarcodeLookupService.parseOpenFoodFactsResponse('0000', {'status': 0}),
+        isNull,
+      );
+    });
+
+    test('does not classify plant-based-foods-and-beverages ancestor as Beverages', () {
+      final info = BarcodeLookupService.parseOpenFoodFactsResponse(
+        '8901234567890',
+        {
+          'status': 1,
+          'product': {
+            'product_name': 'Basmati Rice',
+            'brands': 'India Gate',
+            'quantity': '1 kg',
+            'categories_tags': [
+              'en:plant-based-foods-and-beverages',
+              'en:plant-based-foods',
+              'en:rices',
+            ],
+          },
+        },
+      );
+      expect(info, isNotNull);
+      expect(info!.category, 'Groceries');
+    });
+
+    test('does not classify peanut butter as Dairy', () {
+      final info = BarcodeLookupService.parseOpenFoodFactsResponse(
+        '8901112223334',
+        {
+          'status': 1,
+          'product': {
+            'product_name': 'Crunchy Peanut Butter',
+            'brands': 'Pintola',
+            'quantity': '500 g',
+            'categories_tags': [
+              'en:plant-based-foods-and-beverages',
+              'en:spreads',
+              'en:peanut-butters',
+            ],
+          },
+        },
+      );
+      expect(info, isNotNull);
+      expect(info!.category, isNot('Dairy'));
+      expect(info.category, isNot('Beverages'));
+    });
+  });
+
+  group('InventoryService.mergeBarcodeMaps', () {
+    test('pending override wins over DB barcode and skips DB-owned legacy links', () {
+      final dbItems = [
+        sampleItems.first.copyWith(barcode: 'OLD-CODE'),
+        sampleItems.last.copyWith(barcode: 'TAKEN-CODE'),
+      ];
+      final merged = InventoryService.mergeBarcodeMaps(
+        items: dbItems,
+        legacyBarcodeMap: const {
+          'TAKEN-CODE': 'i1', // conflicts with i2's DB barcode
+        },
+        pendingOverrides: const {
+          'i1': 'NEW-LOCAL-CODE', // replaces OLD-CODE locally
+        },
+      );
+      expect(merged[0].barcode, 'NEW-LOCAL-CODE');
+      expect(merged[1].barcode, 'TAKEN-CODE');
+
+      final cleared = InventoryService.mergeBarcodeMaps(
+        items: dbItems,
+        legacyBarcodeMap: const {'TAKEN-CODE': 'i1'},
+        pendingOverrides: const {'i1': ''},
+      );
+      expect(cleared[0].barcode, isNull);
+    });
+
+    test('pending override suppresses stale DB owner claiming the same barcode', () {
+      final dbItems = [
+        sampleItems.first.copyWith(barcode: 'SHARED-CODE'),
+        sampleItems.last,
+      ];
+      final merged = InventoryService.mergeBarcodeMaps(
+        items: dbItems,
+        legacyBarcodeMap: const {'SHARED-CODE': 'i1'},
+        pendingOverrides: const {'i2': 'SHARED-CODE'},
+      );
+      expect(merged[0].barcode, isNull);
+      expect(merged[1].barcode, 'SHARED-CODE');
     });
   });
 }

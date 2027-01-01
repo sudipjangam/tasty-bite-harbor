@@ -92,6 +92,7 @@ class InventoryItem {
     List<InventoryLotSummary>? lotSummaries,
     DateTime? lastRestocked,
     bool clearReorderLevel = false,
+    bool clearBarcode = false,
   }) {
     return InventoryItem(
       id: id ?? this.id,
@@ -103,7 +104,7 @@ class InventoryItem {
           clearReorderLevel ? null : (reorderLevel ?? this.reorderLevel),
       costPerUnit: costPerUnit ?? this.costPerUnit,
       restaurantId: restaurantId ?? this.restaurantId,
-      barcode: barcode ?? this.barcode,
+      barcode: clearBarcode ? null : (barcode ?? this.barcode),
       isProduced: isProduced ?? this.isProduced,
       notificationSent: notificationSent ?? this.notificationSent,
       storageLocationId: storageLocationId ?? this.storageLocationId,
@@ -165,6 +166,8 @@ class InventoryItem {
       'reorder_level': reorderLevel,
       'cost_per_unit': costPerUnit,
       'restaurant_id': restaurantId,
+      if (barcode != null && barcode!.trim().isNotEmpty)
+        'barcode': barcode!.trim(),
       'is_produced': isProduced,
       'notification_sent': notificationSent,
       'storage_location_id': storageLocationId,
@@ -177,8 +180,8 @@ class InventoryItem {
     };
   }
 
-  /// Strictly valid Supabase `inventory_items` columns (no `barcode`/`last_restocked`).
-  Map<String, dynamic> toRemoteJson() {
+  /// Valid Supabase `inventory_items` columns (`barcode` only included when set).
+  Map<String, dynamic> toRemoteJson({bool includeBarcode = false}) {
     return {
       'restaurant_id': restaurantId,
       'name': name.trim().toLowerCase(),
@@ -188,6 +191,10 @@ class InventoryItem {
       'reorder_level': reorderLevel,
       'cost_per_unit': costPerUnit,
       'is_produced': isProduced,
+      if (includeBarcode)
+        'barcode': (barcode != null && barcode!.trim().isNotEmpty)
+            ? barcode!.trim()
+            : null,
       if (storageLocationId != null) 'storage_location_id': storageLocationId,
     };
   }

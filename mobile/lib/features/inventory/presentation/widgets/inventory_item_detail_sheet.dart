@@ -14,6 +14,7 @@ class InventoryItemDetailSheet extends StatefulWidget {
   final String currencySymbol;
   final VoidCallback onAddStock;
   final VoidCallback onEdit;
+  final VoidCallback? onLinkBarcode;
   final VoidCallback onDelete;
   final VoidCallback onChanged;
 
@@ -24,6 +25,7 @@ class InventoryItemDetailSheet extends StatefulWidget {
     this.currencySymbol = '₹',
     required this.onAddStock,
     required this.onEdit,
+    this.onLinkBarcode,
     required this.onDelete,
     required this.onChanged,
   });
@@ -35,6 +37,7 @@ class InventoryItemDetailSheet extends StatefulWidget {
     String currencySymbol = '₹',
     required VoidCallback onAddStock,
     required VoidCallback onEdit,
+    VoidCallback? onLinkBarcode,
     required VoidCallback onDelete,
     required VoidCallback onChanged,
   }) {
@@ -48,6 +51,7 @@ class InventoryItemDetailSheet extends StatefulWidget {
         currencySymbol: currencySymbol,
         onAddStock: onAddStock,
         onEdit: onEdit,
+        onLinkBarcode: onLinkBarcode,
         onDelete: onDelete,
         onChanged: onChanged,
       ),
@@ -171,6 +175,32 @@ class _InventoryItemDetailSheetState extends State<InventoryItemDetailSheet> {
                           color: Colors.white.withValues(alpha: 0.9),
                         ),
                       ),
+                      if (widget.item.barcode != null &&
+                          widget.item.barcode!.trim().isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              LucideIcons.scanLine,
+                              size: 12,
+                              color: Colors.white70,
+                            ),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                widget.item.barcode!.trim(),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.robotoMono(
+                                  fontSize: 11,
+                                  color: Colors.white.withValues(alpha: 0.92),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -213,6 +243,20 @@ class _InventoryItemDetailSheetState extends State<InventoryItemDetailSheet> {
                         icon: const Icon(LucideIcons.edit, size: 15),
                         label: const Text('Edit'),
                       ),
+                      if (widget.onLinkBarcode != null)
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            Navigator.of(context).pop();
+                            widget.onLinkBarcode!();
+                          },
+                          icon: const Icon(LucideIcons.scanLine, size: 15),
+                          label: Text(
+                            widget.item.barcode != null &&
+                                    widget.item.barcode!.trim().isNotEmpty
+                                ? 'Change Barcode'
+                                : 'Link Barcode',
+                          ),
+                        ),
                       OutlinedButton.icon(
                         onPressed: () {
                           Navigator.of(context).pop();

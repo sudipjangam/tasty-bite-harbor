@@ -31,8 +31,10 @@ import {
   Calendar,
   Plus,
   Hammer,
+  ScanLine,
 } from "lucide-react";
 import { useCurrencyContext } from "@/contexts/CurrencyContext";
+import { useRestaurantId } from "@/hooks/useRestaurantId";
 import { format, isPast, differenceInDays } from "date-fns";
 import ProduceMoreDialog from "./ProduceMoreDialog";
 import { useToast } from "@/hooks/use-toast";
@@ -46,6 +48,7 @@ interface InventoryItem {
   cost_per_unit: number | null;
   restaurant_id: string;
   category: string;
+  barcode?: string | null;
   is_produced?: boolean;
 }
 
@@ -68,6 +71,7 @@ interface InventoryItemDetailProps {
   onEdit: (item: InventoryItem) => void;
   onDelete: (item: InventoryItem) => void;
   onAddStock: (item: InventoryItem) => void;
+  onLinkBarcode?: (item: InventoryItem) => void;
 }
 
 const InventoryItemDetail: React.FC<InventoryItemDetailProps> = ({
@@ -77,8 +81,10 @@ const InventoryItemDetail: React.FC<InventoryItemDetailProps> = ({
   onEdit,
   onDelete,
   onAddStock,
+  onLinkBarcode,
 }) => {
   const { symbol: currencySymbol } = useCurrencyContext();
+  const { restaurantId: activeRestaurantId } = useRestaurantId();
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [produceMoreOpen, setProduceMoreOpen] = useState(false);
@@ -107,16 +113,10 @@ const InventoryItemDetail: React.FC<InventoryItemDetailProps> = ({
 
       if (lotError) throw lotError;
 
-      const { data: profile } = await supabase.auth.getUser();
-      const { data: userProfile } = await supabase
-        .from("profiles")
-        .select("restaurant_id")
-        .eq("id", profile?.user?.id)
-        .single();
-
-      if (userProfile?.restaurant_id) {
+      const targetRestaurantId = item.restaurant_id || activeRestaurantId;
+      if (targetRestaurantId) {
         await supabase.from("inventory_transactions").insert({
-          restaurant_id: userProfile.restaurant_id,
+          restaurant_id: targetRestaurantId,
           inventory_item_id: item.id,
           transaction_type: "waste",
           quantity_change: -lot.quantity_remaining,
@@ -239,6 +239,14 @@ const InventoryItemDetail: React.FC<InventoryItemDetailProps> = ({
               <Badge variant="outline" className="border-white/40 text-white text-xs">{item.category}</Badge>
               <span>·</span>
               <span>{item.quantity.toFixed(item.quantity % 1 === 0 ? 0 : 2)} {item.unit} in stock</span>
+              {item.barcode && (
+                <>
+                  <span>·</span>
+                  <span className="inline-flex items-center gap-1 font-mono text-xs text-white/90">
+                    <ScanLine className="h-3 w-3" /> {item.barcode}
+                  </span>
+                </>
+              )}
               {isLow && (
                 <>
                   <span>·</span>
@@ -278,6 +286,17 @@ const InventoryItemDetail: React.FC<InventoryItemDetailProps> = ({
             >
               <Edit className="h-3.5 w-3.5 mr-1.5" /> Edit Item
             </Button>
+            {onLinkBarcode && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => { onOpenChange(false); onLinkBarcode(item); }}
+                className="rounded-xl text-xs"
+              >
+                <ScanLine className="h-3.5 w-3.5 mr-1.5" />{" "}
+                {item.barcode ? "Change Barcode" : "Link Barcode"}
+              </Button>
+            )}
             <Button
               variant="outline"
               size="sm"
