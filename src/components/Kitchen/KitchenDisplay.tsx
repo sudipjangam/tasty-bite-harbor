@@ -16,6 +16,8 @@ import {
   Zap,
   Bell,
   BellOff,
+  ClipboardList,
+  Undo2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import HelpProvider from "@/components/Help/HelpProvider";
@@ -123,11 +125,19 @@ const KitchenDisplay = () => {
   const fetchOrdersRef = useRef<(resetPage?: boolean) => Promise<void>>(
     async () => {},
   );
+  const stationFilterRef = useRef(stationFilter);
+  const dateFilterRef = useRef(dateFilter);
+  useEffect(() => {
+    stationFilterRef.current = stationFilter;
+    dateFilterRef.current = dateFilter;
+  }, [stationFilter, dateFilter]);
   const [page, setPage] = useState(0);
   const [hasMore, setHasMore] = useState(true);
   const [restaurantId, setRestaurantId] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<"detailed" | "compact">("compact");
+  const [viewMode, setViewMode] = useState<"detailed" | "compact">("detailed");
   const [expandedOrders, setExpandedOrders] = useState<Set<string>>(new Set());
+  const [showAllDayPrep, setShowAllDayPrep] = useState(false);
+  const [lastBumpedOrder, setLastBumpedOrder] = useState<KitchenOrder | null>(null);
   const [show86Modal, setShow86Modal] = useState(false);
   const [showVoiceSettings, setShowVoiceSettings] = useState(false);
   const { unavailableCount } = use86Cascade();
@@ -800,13 +810,31 @@ const KitchenDisplay = () => {
 
       if (error) throw error;
 
-      // Sync status to orders table
+      // Sync status to orders table only when no sibling ticket remains active/ready
       if (existingOrder?.order_id) {
-        await supabase
-          .from("orders")
-          .update({ status: "completed", updated_at: new Date().toISOString() })
-          .eq("id", existingOrder.order_id);
+        const { data: siblings } = await supabase
+          .from("kitchen_orders")
+          .select("id, status, bumped_at")
+          .eq("order_id", existingOrder.order_id);
+        const activeSiblings = (siblings || []).filter(
+          (s: any) =>
+            s.id !== orderId &&
+            !s.bumped_at &&
+            ["new", "pending", "cooking", "preparing", "ready"].includes(
+              String(s.status || "").toLowerCase(),
+            ),
+        );
+        if (activeSiblings.length === 0) {
+          await supabase
+            .from("orders")
+            .update({ status: "completed", updated_at: new Date().toISOString() })
+            .eq("id", existingOrder.order_id);
+        }
       }
+
+      // Capture bumped ticket for 1-tap Undo Bump
+      const bumpedTicket = orders.find((o) => o.id === orderId) || null;
+      if (bumpedTicket) setLastBumpedOrder(bumpedTicket);
 
       // Optimistically remove from UI (realtime will also handle this)
       setOrders((prev) => prev.filter((order) => order.id !== orderId));
@@ -820,7 +848,7 @@ const KitchenDisplay = () => {
 
       toast({
         title: "Order Bumped",
-        description: "Order has been archived",
+        description: "Order archived. Use Undo Bump to restore.",
       });
     } catch (error) {
       console.error("Error bumping order:", error);
@@ -828,6 +856,114 @@ const KitchenDisplay = () => {
         variant: "destructive",
         title: "Error",
         description: "Failed to bump order",
+      });
+    }
+  };
+
+  // Undo last bump (checks parent/siblings, errors, latest filters & preserves newer edits)
+  const handleUndoBump = async () => {
+    const prevOrder = lastBumpedOrder;
+    if (!prevOrder) return;
+    try {
+      const { data: existingOrder, error: lookupError } = await supabase
+        .from("kitchen_orders")
+        .select("order_id")
+        .eq("id", prevOrder.id)
+        .maybeSingle();
+      if (lookupError) throw lookupError;
+
+      const { error } = await supabase
+        .from("kitchen_orders")
+        .update({ bumped_at: null, status: "ready" })
+        .eq("id", prevOrder.id);
+      if (error) throw error;
+
+      if (existingOrder?.order_id) {
+        // Set parent to ready only when no active sibling ticket is still cooking/new
+        const { data: siblings, error: siblingErr } = await supabase
+          .from("kitchen_orders")
+          .select("id, status, bumped_at")
+          .eq("order_id", existingOrder.order_id);
+        if (siblingErr) throw siblingErr;
+
+        const hasCookingSibling = (siblings || []).some(
+          (s: any) =>
+            s.id !== prevOrder.id &&
+            !s.bumped_at &&
+            ["new", "pending", "cooking", "preparing"].includes(
+              String(s.status || "").toLowerCase(),
+            ),
+        );
+        const nextParentStatus = hasCookingSibling ? "preparing" : "ready";
+        const { error: parentErr } = await supabase
+          .from("orders")
+          .update({ status: nextParentStatus, updated_at: new Date().toISOString() })
+          .eq("id", existingOrder.order_id);
+        if (parentErr) throw parentErr;
+      }
+
+      // Fetch latest server row so newer item edits are preserved and latest filters apply
+      const { data: freshRow } = await supabase
+        .from("kitchen_orders")
+        .select("*")
+        .eq("id", prevOrder.id)
+        .maybeSingle();
+
+      const activeDate = dateFilterRef.current;
+      const activeStation = stationFilterRef.current;
+      const matchesDate = (iso?: string) => {
+        if (!iso || activeDate === "all") return true;
+        const d = new Date(iso);
+        const now = new Date();
+        if (activeDate === "today") return d >= startOfDay(now) && d <= endOfDay(now);
+        if (activeDate === "yesterday") {
+          const y = subDays(now, 1);
+          return d >= startOfDay(y) && d <= endOfDay(y);
+        }
+        if (activeDate === "last7days") return d >= startOfDay(subDays(now, 6));
+        if (activeDate === "thisMonth") return d >= startOfMonth(now) && d <= endOfMonth(now);
+        return true;
+      };
+
+      if (
+        freshRow &&
+        matchesDate(freshRow.created_at) &&
+        (activeStation === "all" || freshRow.station === activeStation)
+      ) {
+        const transformed = transformOrderData(freshRow);
+        setOrders((prev) => {
+          const merged = [
+            transformed,
+            ...prev.filter((o) => o.id !== transformed.id),
+          ];
+          const priorityOrder = { vip: 0, rush: 1, normal: 2 };
+          return merged.sort((a, b) => {
+            const pA = priorityOrder[a.priority as keyof typeof priorityOrder] ?? 2;
+            const pB = priorityOrder[b.priority as keyof typeof priorityOrder] ?? 2;
+            if (pA !== pB) return pA - pB;
+            return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+          });
+        });
+      } else {
+        void fetchOrdersRef.current(true);
+      }
+
+      setLastBumpedOrder((curr) => (curr === prevOrder ? null : curr));
+      queryClient.invalidateQueries({ queryKey: ["all-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["active-kitchen-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["active-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["orders"] });
+
+      toast({
+        title: "Bump Undone",
+        description: `${prevOrder.source} restored to Ready`,
+      });
+    } catch (error) {
+      console.error("Error undoing bump:", error);
+      toast({
+        variant: "destructive",
+        title: "Undo Failed",
+        description: "Could not restore ticket to Ready",
       });
     }
   };
@@ -1024,13 +1160,28 @@ const KitchenDisplay = () => {
   };
 
   const isMobile = useIsMobile();
-  const [mobileTab, setMobileTab] = useState<"new" | "preparing" | "ready" | "all">("new");
+  const [mobileTab, setMobileTab] = useState<"new" | "preparing" | "ready" | "all" | "allday">("new");
 
   const totalOrders = orders.length;
   const newOrders = filterOrdersByStatus("new").length;
   const preparingOrders = filterOrdersByStatus("preparing").length;
   const readyOrders = filterOrdersByStatus("ready").length;
   const lateOrders = orders.filter(isOrderLate).length;
+
+  // All-Day Batch Prep: aggregate unchecked item counts across active new/preparing tickets
+  const allDayItems = (() => {
+    const counts = new Map<string, number>();
+    for (const order of orders) {
+      if (order.bumped_at || (order.status !== "new" && order.status !== "preparing")) continue;
+      order.items.forEach((item, idx) => {
+        if (order.item_completion_status?.[idx]) return;
+        counts.set(item.name, (counts.get(item.name) || 0) + (item.quantity || 1));
+      });
+    }
+    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+  })();
+  const allDayTotalQty = allDayItems.reduce((sum, [, qty]) => sum + qty, 0);
+  const currentLang = SUPPORTED_LANGUAGES.find((l) => l.code === selectedLanguage) || SUPPORTED_LANGUAGES[0];
 
   // Periodic audio alert for delayed / overdue orders (>20 min) with mute support
   useEffect(() => {
@@ -1052,14 +1203,14 @@ const KitchenDisplay = () => {
   }, [orders, isAudioEnabled, isOverdueAlertEnabled, playOverdueAlert]);
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-100 dark:from-gray-900 dark:via-slate-900 dark:to-indigo-950 p-3 sm:p-6 pb-28 sm:pb-8">
+    <div className="min-h-screen bg-[#f4f6fa] dark:bg-[#09111f] p-3 sm:p-5 pb-28 sm:pb-8">
       {isMobile ? (
-        /* Mobile Top Bar */
-        <div className="mb-3 bg-white/95 dark:bg-gray-800/95 backdrop-blur-xl border border-gray-200/80 dark:border-gray-700/80 rounded-2xl p-3 shadow-md">
+        /* Mobile Top Bar — Swadeshi Navy/Orange */
+        <div className="mb-3 bg-white dark:bg-[#101c31] border border-slate-200 dark:border-slate-700 rounded-2xl p-3 shadow-md">
           {/* Row 1: Brand / Title + Quick Action Icons */}
           <div className="flex items-center justify-between gap-2 mb-2.5">
             <div className="flex items-center gap-2 min-w-0">
-              <div className="p-1.5 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-xl text-white shadow-sm flex-shrink-0">
+              <div className="p-1.5 bg-gradient-to-br from-[#f97316] to-[#ea580c] rounded-xl text-white shadow-sm flex-shrink-0">
                 <ChefHat className="h-4 w-4" />
               </div>
               <div className="min-w-0">
@@ -1223,22 +1374,20 @@ const KitchenDisplay = () => {
             </div>
           </div>
 
-          {/* Row 3: Status Segmented Control Tabs with Counters */}
-          <div className="grid grid-cols-4 gap-1.5 mt-2.5 p-1 bg-gray-100/90 dark:bg-gray-900/90 rounded-2xl border border-gray-200/60 dark:border-gray-700/60">
+          {/* Row 3: Status Segmented Control Tabs w/ All-Day Prep */}
+          <div className="flex items-center gap-1.5 mt-2.5 overflow-x-auto pb-0.5 p-1 bg-slate-100 dark:bg-[#09111f] rounded-2xl border border-slate-200 dark:border-slate-700">
             <button
               type="button"
               onClick={() => setMobileTab("new")}
-              className={`py-2 px-1 rounded-xl text-xs font-bold transition-all flex flex-col items-center justify-center gap-0.5 ${
+              className={`flex-1 min-w-[60px] py-1.5 px-1.5 rounded-xl text-[11px] font-bold transition-all flex flex-col items-center gap-0.5 ${
                 mobileTab === "new"
-                  ? "bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-md shadow-orange-500/25"
-                  : "text-amber-700 dark:text-amber-400 hover:bg-white/50 dark:hover:bg-gray-800"
+                  ? "bg-gradient-to-r from-[#f97316] to-[#ea580c] text-white shadow-sm"
+                  : "text-[#ea580c] dark:text-orange-400"
               }`}
             >
-              <span className="flex items-center gap-1 leading-none text-[11px]">
-                ⚡ New
-              </span>
+              <span className="leading-none">New</span>
               <span className={`text-[10px] px-1.5 rounded-full font-extrabold ${
-                mobileTab === "new" ? "bg-white/25 text-white" : "bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300"
+                mobileTab === "new" ? "bg-white/25 text-white" : "bg-orange-100 dark:bg-orange-950/60 text-orange-800 dark:text-orange-300"
               }`}>
                 {newOrders}
               </span>
@@ -1247,15 +1396,13 @@ const KitchenDisplay = () => {
             <button
               type="button"
               onClick={() => setMobileTab("preparing")}
-              className={`py-2 px-1 rounded-xl text-xs font-bold transition-all flex flex-col items-center justify-center gap-0.5 ${
+              className={`flex-1 min-w-[60px] py-1.5 px-1.5 rounded-xl text-[11px] font-bold transition-all flex flex-col items-center gap-0.5 ${
                 mobileTab === "preparing"
-                  ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-indigo-600/25"
-                  : "text-blue-700 dark:text-blue-400 hover:bg-white/50 dark:hover:bg-gray-800"
+                  ? "bg-gradient-to-r from-[#0f2547] to-[#1d4ed8] text-white shadow-sm"
+                  : "text-[#1e3a8a] dark:text-blue-300"
               }`}
             >
-              <span className="flex items-center gap-1 leading-none text-[11px]">
-                🍳 Prep
-              </span>
+              <span className="leading-none">Prep</span>
               <span className={`text-[10px] px-1.5 rounded-full font-extrabold ${
                 mobileTab === "preparing" ? "bg-white/25 text-white" : "bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300"
               }`}>
@@ -1266,15 +1413,13 @@ const KitchenDisplay = () => {
             <button
               type="button"
               onClick={() => setMobileTab("ready")}
-              className={`py-2 px-1 rounded-xl text-xs font-bold transition-all flex flex-col items-center justify-center gap-0.5 ${
+              className={`flex-1 min-w-[60px] py-1.5 px-1.5 rounded-xl text-[11px] font-bold transition-all flex flex-col items-center gap-0.5 ${
                 mobileTab === "ready"
-                  ? "bg-gradient-to-r from-emerald-500 to-green-600 text-white shadow-md shadow-emerald-600/25"
-                  : "text-emerald-700 dark:text-emerald-400 hover:bg-white/50 dark:hover:bg-gray-800"
+                  ? "bg-gradient-to-r from-emerald-600 to-emerald-700 text-white shadow-sm"
+                  : "text-emerald-700 dark:text-emerald-400"
               }`}
             >
-              <span className="flex items-center gap-1 leading-none text-[11px]">
-                ✅ Ready
-              </span>
+              <span className="leading-none">Ready</span>
               <span className={`text-[10px] px-1.5 rounded-full font-extrabold ${
                 mobileTab === "ready" ? "bg-white/25 text-white" : "bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300"
               }`}>
@@ -1285,22 +1430,48 @@ const KitchenDisplay = () => {
             <button
               type="button"
               onClick={() => setMobileTab("all")}
-              className={`py-2 px-1 rounded-xl text-xs font-bold transition-all flex flex-col items-center justify-center gap-0.5 ${
+              className={`flex-1 min-w-[54px] py-1.5 px-1.5 rounded-xl text-[11px] font-bold transition-all flex flex-col items-center gap-0.5 ${
                 mobileTab === "all"
-                  ? "bg-slate-800 text-white shadow-md"
-                  : "text-slate-600 dark:text-slate-400 hover:bg-white/50 dark:hover:bg-gray-800"
+                  ? "bg-[#0f2547] text-white shadow-sm"
+                  : "text-slate-600 dark:text-slate-300"
               }`}
             >
-              <span className="flex items-center gap-1 leading-none text-[11px]">
-                📋 All
-              </span>
+              <span className="leading-none">All</span>
               <span className={`text-[10px] px-1.5 rounded-full font-extrabold ${
-                mobileTab === "all" ? "bg-white/25 text-white" : "bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-300"
+                mobileTab === "all" ? "bg-white/25 text-white" : "bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200"
               }`}>
                 {totalOrders}
               </span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setMobileTab("allday")}
+              className={`flex-1 min-w-[64px] py-1.5 px-1.5 rounded-xl text-[11px] font-bold transition-all flex flex-col items-center gap-0.5 ${
+                mobileTab === "allday"
+                  ? "bg-gradient-to-r from-[#f97316] to-[#ea580c] text-white shadow-sm"
+                  : "text-slate-700 dark:text-slate-300"
+              }`}
+            >
+              <span className="leading-none">All-Day</span>
+              <span className={`text-[10px] px-1.5 rounded-full font-extrabold ${
+                mobileTab === "allday" ? "bg-white/25 text-white" : "bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300"
+              }`}>
+                {allDayTotalQty}
+              </span>
+            </button>
           </div>
+
+          {lastBumpedOrder && (
+            <button
+              type="button"
+              onClick={() => void handleUndoBump()}
+              className="mt-2 w-full py-1.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold flex items-center justify-center gap-1.5"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              Undo Bump ({lastBumpedOrder.source})
+            </button>
+          )}
 
           {lateOrders > 0 && (
             <div className="mt-2 flex items-center justify-between px-3 py-1.5 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/50 rounded-xl text-rose-700 dark:text-rose-300 text-xs font-semibold animate-slow-pulse">
@@ -1312,43 +1483,66 @@ const KitchenDisplay = () => {
           )}
         </div>
       ) : (
-        /* Desktop Header — Space-Optimized KDS Command Bar */
-        <div className="mb-3 bg-white/90 dark:bg-gray-800/90 backdrop-blur-xl border border-gray-200/80 dark:border-gray-700/60 rounded-2xl shadow-xs px-4 py-2.5">
+        /* Desktop Header — Swadeshi Navy/Orange KDS Command Bar */
+        <div className="mb-3 bg-white dark:bg-[#101c31] border border-slate-200 dark:border-slate-700 rounded-2xl shadow-sm px-4 py-2.5">
           <div className="flex items-center justify-between gap-3 flex-wrap">
             {/* Left: Branding & Inline Date Filter */}
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 flex-wrap">
               <div className="flex items-center gap-2">
-                <h1 className="text-lg font-black tracking-tight bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 bg-clip-text text-transparent">
+                <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#f97316] to-[#ea580c] text-white flex items-center justify-center shadow-sm">
+                  <ChefHat className="h-4 w-4" />
+                </div>
+                <h1 className="text-lg font-black tracking-tight text-[#0f2547] dark:text-white">
                   Kitchen Display
                 </h1>
                 {restaurantName && (
-                  <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded-md bg-purple-50 dark:bg-purple-950/50 text-purple-600 dark:text-purple-300 border border-purple-200 dark:border-purple-800/50 truncate max-w-[130px]">
+                  <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded-md bg-[#1e3a8a] text-white truncate max-w-[130px]">
                     {restaurantName}
                   </span>
                 )}
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                    channelStatus === "connected"
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
+                      : channelStatus === "reconnecting"
+                        ? "border-amber-300 bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
+                        : "border-rose-300 bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300"
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      channelStatus === "connected"
+                        ? "bg-emerald-500 animate-pulse"
+                        : channelStatus === "reconnecting"
+                          ? "bg-amber-500 animate-pulse"
+                          : "bg-rose-500"
+                    }`}
+                  />
+                  {channelStatus === "connected" ? "LIVE" : channelStatus.toUpperCase()}
+                </span>
               </div>
 
               {/* Inline Compact Date Filter */}
               <DateFilter value={dateFilter} onChange={setDateFilter} compact />
             </div>
 
-            {/* Middle: Compact Stat Pills */}
-            <div className="flex items-center gap-1.5">
-              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 text-blue-700 dark:text-blue-300" title="Total Orders">
+            {/* Middle: Compact Swadeshi Stat Pills */}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200" title="Total Orders">
                 <span className="text-[11px] font-medium">Total</span>
-                <span className="text-xs font-black px-1.5 py-0.2 bg-blue-600 text-white rounded-md">{totalOrders}</span>
+                <span className="text-xs font-black px-1.5 py-0.2 bg-[#0f2547] text-white rounded-md tabular-nums">{totalOrders}</span>
               </div>
-              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-700 dark:text-amber-300" title="New Orders">
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-700/60 text-orange-800 dark:text-orange-300" title="New Orders">
                 <span className="text-[11px] font-medium">New</span>
-                <span className="text-xs font-black px-1.5 py-0.2 bg-amber-500 text-white rounded-md">{newOrders}</span>
+                <span className="text-xs font-black px-1.5 py-0.2 bg-[#ea580c] text-white rounded-md tabular-nums">{newOrders}</span>
               </div>
-              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800/60 text-purple-700 dark:text-purple-300" title="Preparing Orders">
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-700/60 text-[#1e3a8a] dark:text-blue-300" title="Preparing Orders">
                 <span className="text-[11px] font-medium">Prep</span>
-                <span className="text-xs font-black px-1.5 py-0.2 bg-purple-600 text-white rounded-md">{preparingOrders}</span>
+                <span className="text-xs font-black px-1.5 py-0.2 bg-[#1d4ed8] text-white rounded-md tabular-nums">{preparingOrders}</span>
               </div>
-              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300" title="Ready Orders">
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-700/60 text-emerald-700 dark:text-emerald-300" title="Ready Orders">
                 <span className="text-[11px] font-medium">Ready</span>
-                <span className="text-xs font-black px-1.5 py-0.2 bg-emerald-600 text-white rounded-md">{readyOrders}</span>
+                <span className="text-xs font-black px-1.5 py-0.2 bg-emerald-600 text-white rounded-md tabular-nums">{readyOrders}</span>
               </div>
               {lateOrders > 0 && (
                 <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 animate-slow-pulse" title="Late Orders (>15 min)">
@@ -1366,19 +1560,51 @@ const KitchenDisplay = () => {
               {/* Kitchen Load & Surge Throttle Meter */}
               {isOnlineDeliveryEnabled && <KitchenLoadGauge compact />}
 
-              {/* Vernacular Voice Language Dropdown Selector */}
+              {/* All-Day Batch Prep Toggle */}
+              <Button
+                variant={showAllDayPrep ? "default" : "outline"}
+                size="sm"
+                onClick={() => setShowAllDayPrep((v) => !v)}
+                className={`h-8 px-2.5 rounded-xl text-xs font-bold gap-1.5 ${
+                  showAllDayPrep
+                    ? "bg-gradient-to-r from-[#f97316] to-[#ea580c] text-white border-0"
+                    : "border-slate-200 dark:border-slate-700 text-[#0f2547] dark:text-slate-200"
+                }`}
+                title="Combined remaining items across New & Preparing tickets"
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                <span>All-Day</span>
+                <span className="px-1.5 rounded-md text-[10px] font-black bg-black/10 dark:bg-white/15 tabular-nums">
+                  {allDayTotalQty}
+                </span>
+              </Button>
+
+              {/* Undo Last Bump */}
+              {lastBumpedOrder && (
+                <Button
+                  size="sm"
+                  onClick={() => void handleUndoBump()}
+                  className="h-8 px-2.5 rounded-xl text-xs font-bold gap-1 bg-amber-500 hover:bg-amber-600 text-white"
+                  title="Restore last bumped order to Ready"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  <span>Undo</span>
+                </Button>
+              )}
+
+              {/* Vernacular Voice Language Dropdown Selector (fixed width, zero clipping) */}
               <Select value={selectedLanguage} onValueChange={(val) => setLanguage(val)}>
-                <SelectTrigger className="w-36 h-8 bg-white/80 dark:bg-gray-700/80 rounded-xl border border-indigo-200 dark:border-indigo-700 text-xs font-bold shadow-2xs">
-                  <Languages className="w-3.5 h-3.5 mr-1 text-indigo-500" />
-                  <SelectValue placeholder="Voice" />
+                <SelectTrigger className="w-[168px] h-8 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold">
+                  <Languages className="w-3.5 h-3.5 mr-1 text-[#1d4ed8] shrink-0" />
+                  <span className="truncate flex-1 text-left">{currentLang.name}</span>
                 </SelectTrigger>
-                <SelectContent className="max-h-64 rounded-xl border-2 border-indigo-100 dark:border-indigo-800">
+                <SelectContent className="max-h-64 rounded-xl border border-slate-200 dark:border-slate-700">
                   {SUPPORTED_LANGUAGES.map((lang) => (
                     <SelectItem key={lang.code} value={lang.code} className="text-xs font-medium">
                       <div className="flex items-center gap-1.5">
                         <span>{lang.flag}</span>
                         <span className="font-bold">{lang.name}</span>
-                        <span className="text-gray-400 font-normal">({lang.nativeName})</span>
+                        <span className="text-slate-400 font-normal">({lang.nativeName})</span>
                       </div>
                     </SelectItem>
                   ))}
@@ -1390,7 +1616,7 @@ const KitchenDisplay = () => {
                 variant="ghost"
                 size="icon"
                 onClick={() => setShowVoiceSettings(true)}
-                className="h-8 w-8 rounded-xl bg-purple-100 dark:bg-purple-900/50 text-purple-600 dark:text-purple-300 hover:bg-purple-200 transition-all"
+                className="h-8 w-8 rounded-xl bg-[#0f2547] hover:bg-[#1e3a8a] text-white transition-all"
                 title="Kitchen Voice Calls Settings"
               >
                 <Mic className="h-4 w-4" />
@@ -1458,9 +1684,9 @@ const KitchenDisplay = () => {
                   size="icon"
                   onClick={() => setViewMode(viewMode === "detailed" ? "compact" : "detailed")}
                   className={`h-7 w-7 rounded-lg transition-all ${
-                    viewMode === "compact"
-                      ? "text-purple-600 dark:text-purple-400 bg-purple-100/80 dark:bg-purple-900/50"
-                      : "text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-600"
+                    viewMode === "detailed"
+                      ? "text-[#1e3a8a] dark:text-blue-300 bg-blue-100/80 dark:bg-blue-900/50"
+                      : "text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-600"
                   }`}
                   title={viewMode === "compact" ? "Switch to Detailed View" : "Switch to Compact View"}
                 >
@@ -1534,9 +1760,81 @@ const KitchenDisplay = () => {
         </div>
       )}
 
+      {/* Desktop All-Day Batch Prep Panel */}
+      {!isMobile && showAllDayPrep && (
+        <div className="mb-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#101c31] overflow-hidden shadow-sm">
+          <div className="bg-gradient-to-r from-[#0f2547] via-[#1e3a8a] to-[#1d4ed8] px-4 py-2.5 flex items-center justify-between text-white">
+            <div>
+              <h3 className="text-sm font-extrabold">All-Day Batch Prep</h3>
+              <p className="text-[11px] text-blue-100">
+                {hasMore
+                  ? "Loaded tickets only — tap Load More below for remaining dishes"
+                  : "Combined remaining dishes across active New & Preparing tickets"}
+              </p>
+            </div>
+            <span className="px-2.5 py-0.5 rounded-lg bg-white/20 text-xs font-black tabular-nums">{allDayTotalQty} left</span>
+          </div>
+          <div className="p-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+            {allDayItems.length === 0 ? (
+              <p className="col-span-full text-xs text-center text-slate-500 py-3">All active items completed</p>
+            ) : (
+              allDayItems.map(([name, qty]) => (
+                <div
+                  key={name}
+                  className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 px-3 py-2 flex items-center justify-between gap-2"
+                >
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">{name}</span>
+                  <span className="px-2 py-0.5 rounded-lg bg-gradient-to-r from-[#f97316] to-[#ea580c] text-white text-xs font-black tabular-nums shrink-0">
+                    {qty}×
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Columns: On Mobile render selected tab; On Desktop render 3-column grid */}
       {isMobile ? (
         <div>
+          {mobileTab === "allday" && (
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#101c31] overflow-hidden shadow-sm">
+              <div className="bg-gradient-to-r from-[#0f2547] via-[#1e3a8a] to-[#1d4ed8] px-4 py-3 flex items-center justify-between text-white">
+                <div>
+                  <h3 className="text-sm font-extrabold">All-Day Batch Prep</h3>
+                  <p className="text-[11px] text-blue-100">
+                    {hasMore
+                      ? "Loaded tickets only — scroll & tap Load More for rest"
+                      : "Remaining dishes to fire"}
+                  </p>
+                </div>
+                <span className="px-2 py-0.5 rounded-lg bg-white/20 text-xs font-black tabular-nums">{allDayTotalQty}</span>
+              </div>
+              <div className="p-3 grid grid-cols-1 gap-2">
+                {allDayItems.length === 0 ? (
+                  <p className="text-xs text-center text-slate-500 py-8">
+                    {isLoading
+                      ? "Loading active items..."
+                      : hasMore
+                        ? "All loaded items completed (tap Load More for rest)"
+                        : "All active items completed"}
+                  </p>
+                ) : (
+                  allDayItems.map(([name, qty]) => (
+                    <div
+                      key={name}
+                      className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 px-3 py-2.5 flex items-center justify-between"
+                    >
+                      <span className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">{name}</span>
+                      <span className="px-2.5 py-0.5 rounded-lg bg-gradient-to-r from-[#f97316] to-[#ea580c] text-white text-sm font-black tabular-nums shrink-0">
+                        {qty}×
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
           {mobileTab === "new" && (
             <OrdersColumn
               title="New Orders"
@@ -1682,7 +1980,7 @@ const KitchenDisplay = () => {
           <Button
             onClick={loadMore}
             disabled={isLoading}
-            className="bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white rounded-xl px-6 py-2.5 text-sm shadow-lg"
+            className="bg-gradient-to-r from-[#0f2547] to-[#1d4ed8] hover:from-[#0b1b36] hover:to-[#1e3a8a] text-white rounded-xl px-6 py-2.5 text-sm font-bold shadow-lg"
           >
             {isLoading ? "Loading..." : "Load More Orders"}
           </Button>

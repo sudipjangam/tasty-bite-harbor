@@ -160,7 +160,7 @@ const OrderTicket = ({
               ? "bg-gradient-to-r from-amber-500 to-orange-500 text-white"
               : "bg-gradient-to-r from-emerald-500 to-teal-600 text-white",
           button:
-            "bg-gradient-to-r from-blue-500 to-indigo-600 hover:from-blue-600 hover:to-indigo-700 text-white",
+            "bg-gradient-to-r from-[#0f2547] to-[#1d4ed8] hover:from-[#0b1b36] hover:to-[#1e3a8a] text-white",
           icon: <Play className="w-4 h-4" />,
         };
       case "preparing":
@@ -169,23 +169,23 @@ const OrderTicket = ({
             ? "border-l-4 border-rose-600"
             : isWarningAging
               ? "border-l-4 border-amber-500"
-              : "border-l-4 border-blue-500",
+              : "border-l-4 border-[#1d4ed8]",
           statusBadge: isCriticalAging
             ? "bg-gradient-to-r from-rose-600 to-red-600 text-white"
             : isWarningAging
               ? "bg-gradient-to-r from-amber-500 to-orange-500 text-white"
-              : "bg-gradient-to-r from-blue-500 to-indigo-600 text-white",
+              : "bg-gradient-to-r from-[#0f2547] to-[#1d4ed8] text-white",
           button:
-            "bg-gradient-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 text-white",
+            "bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-700 hover:to-emerald-800 text-white",
           icon: <CheckCircle2 className="w-4 h-4" />,
         };
       case "ready":
         return {
-          border: "border-l-4 border-green-500",
+          border: "border-l-4 border-emerald-600",
           statusBadge:
-            "bg-gradient-to-r from-green-500 to-emerald-500 text-white",
+            "bg-gradient-to-r from-emerald-600 to-emerald-700 text-white",
           button:
-            "bg-gradient-to-r from-gray-500 to-gray-600 hover:from-gray-600 hover:to-gray-700 text-white",
+            "bg-gradient-to-r from-[#f97316] to-[#ea580c] hover:from-[#ea580c] hover:to-[#c2410c] text-white",
           icon: <Archive className="w-4 h-4" />,
         };
       default:
@@ -319,21 +319,21 @@ const OrderTicket = ({
               </div>
             )}
 
-            <div className="flex items-center text-sm text-gray-500 dark:text-gray-400 gap-4 mt-2">
+            <div className="flex flex-wrap items-center text-xs text-slate-500 dark:text-slate-400 gap-x-3 gap-y-1.5 mt-2">
               <div
-                className={`flex items-center gap-1 ${
+                className={`flex items-center gap-1 whitespace-nowrap ${
                   isCriticalAging
                     ? "text-rose-600 dark:text-rose-400 font-bold"
                     : isWarningAging
                       ? "text-amber-600 dark:text-amber-400 font-semibold"
-                      : "text-gray-500 dark:text-gray-400"
+                      : "text-slate-500 dark:text-slate-400"
                 }`}
               >
-                <Timer className="w-4 h-4" />
+                <Timer className="w-3.5 h-3.5 shrink-0" />
                 <span>{orderAge}</span>
               </div>
-              <div className="flex items-center gap-2">
-                <span>
+              <div className="flex items-center gap-2 whitespace-nowrap">
+                <span className="font-semibold tabular-nums">
                   {completedItems.size}/{order.items.length} items
                 </span>
                 {order.items.length > 0 && completedItems.size < order.items.length && (
@@ -342,10 +342,10 @@ const OrderTicket = ({
                     variant="ghost"
                     size="sm"
                     onClick={handleCompleteAll}
-                    className="h-6 px-2 text-xs font-semibold text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-md border border-emerald-200 dark:border-emerald-800/40"
+                    className="h-6 px-2 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:text-emerald-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-md border border-emerald-300 dark:border-emerald-700"
                     title="Mark all items completed"
                   >
-                    <Check className="w-3.5 h-3.5 mr-1" />
+                    <Check className="w-3 h-3 mr-1" />
                     All Done
                   </Button>
                 )}
@@ -508,8 +508,8 @@ const OrderTicket = ({
                                     : "text-gray-800 dark:text-gray-100"
                                 }`}
                               >
-                                <span className="bg-gradient-to-r from-indigo-600 to-purple-600 bg-clip-text text-transparent font-bold mr-1">
-                                  {item.quantity}x
+                                <span className={`px-1.5 py-0.5 rounded-md text-xs font-black tabular-nums mr-1 ${isCompleted ? "bg-emerald-600/20 text-emerald-700 dark:text-emerald-300" : "bg-[#1e3a8a] text-white"}`}>
+                                  {item.quantity}×
                                 </span>
                                 <span>{item.name}</span>
                                 {hasAllergy && !isCompleted && (

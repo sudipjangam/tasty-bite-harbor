@@ -52,6 +52,11 @@ export const KitchenVoiceSettings: React.FC<KitchenVoiceSettingsProps> = ({
     setVoiceEnabled,
     setVoiceRate,
     setOverdueAlertEnabled,
+    playNewOrder,
+    playModified,
+    playRushOrder,
+    playReadyChime,
+    playOverdueAlert,
     testVoice,
   } = useKitchenSounds();
 
@@ -61,18 +66,18 @@ export const KitchenVoiceSettings: React.FC<KitchenVoiceSettingsProps> = ({
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-md rounded-3xl p-0 overflow-hidden bg-white/95 dark:bg-gray-900/95 backdrop-blur-2xl border-2 border-indigo-200 dark:border-indigo-900 shadow-2xl">
-        {/* Top Gradient Banner */}
-        <div className="bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 p-5 text-white flex items-center justify-between">
+      <DialogContent className="max-w-md rounded-3xl p-0 overflow-hidden bg-white dark:bg-[#101c31] border border-slate-200 dark:border-slate-700 shadow-2xl">
+        {/* Top Swadeshi Navy Banner w/ Orange Accent */}
+        <div className="bg-gradient-to-r from-[#0f2547] via-[#1e3a8a] to-[#1d4ed8] border-b-4 border-[#f97316] p-5 text-white flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-white/20 rounded-2xl backdrop-blur-md border border-white/30 shadow-md">
-              <Mic className="h-6 w-6 text-yellow-300 fill-yellow-300" />
+            <div className="p-2.5 bg-gradient-to-br from-[#f97316] to-[#ea580c] rounded-2xl shadow-md">
+              <Mic className="h-6 w-6 text-white" />
             </div>
             <div>
-              <DialogTitle className="text-xl font-black tracking-tight text-white flex items-center gap-2">
+              <DialogTitle className="text-lg font-extrabold tracking-tight text-white flex items-center gap-2">
                 Kitchen Voice Calls
               </DialogTitle>
-              <DialogDescription className="text-xs text-purple-100 font-medium">
+              <DialogDescription className="text-xs text-blue-100 font-medium mt-0.5">
                 Vernacular audio expediter for kitchen orders
               </DialogDescription>
             </div>
@@ -122,7 +127,7 @@ export const KitchenVoiceSettings: React.FC<KitchenVoiceSettingsProps> = ({
                 <div
                   className={`p-2 rounded-xl ${
                     isVoiceEnabled
-                      ? "bg-purple-100 dark:bg-purple-900/60 text-purple-600 dark:text-purple-300"
+                      ? "bg-blue-100 dark:bg-blue-900/60 text-[#1e3a8a] dark:text-blue-200"
                       : "bg-gray-200 dark:bg-gray-700 text-gray-400"
                   }`}
                 >
@@ -242,11 +247,11 @@ export const KitchenVoiceSettings: React.FC<KitchenVoiceSettingsProps> = ({
           {/* Voice Speed Slider */}
           <div className="space-y-1.5 p-3 rounded-2xl bg-gray-50 dark:bg-gray-800/80 border border-gray-100 dark:border-gray-800">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-gray-700 dark:text-gray-300 flex items-center gap-1">
-                <Gauge className="w-3.5 h-3.5 text-purple-500" />
+              <span className="font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1">
+                <Gauge className="w-3.5 h-3.5 text-[#1d4ed8]" />
                 Speech Speed Rate
               </span>
-              <span className="font-black text-purple-600 dark:text-purple-400">
+              <span className="font-black text-[#1d4ed8] dark:text-blue-300 tabular-nums">
                 {voiceRate.toFixed(1)}x
               </span>
             </div>
@@ -267,20 +272,40 @@ export const KitchenVoiceSettings: React.FC<KitchenVoiceSettingsProps> = ({
           </div>
 
           {/* Spoken Preview Box */}
-          <div className="p-3 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60">
-            <p className="text-[10px] uppercase font-black text-indigo-500 tracking-wider mb-1">
+          <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+            <p className="text-[10px] uppercase font-black text-[#1e3a8a] dark:text-blue-300 tracking-wider mb-1">
               Sample Voice Callout ({currentLangObj.nativeName}):
             </p>
-            <p className="text-xs font-bold text-gray-900 dark:text-indigo-100 italic">
+            <p className="text-xs font-bold text-slate-900 dark:text-slate-100 italic">
               "{currentLangObj.testSample}"
             </p>
+          </div>
+
+          {/* Chime test chips */}
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              { label: "New Chime", fn: () => { enableAudio(); playNewOrder(); } },
+              { label: "Modified", fn: () => { enableAudio(); playModified(); } },
+              { label: "Rush", fn: () => { enableAudio(); playRushOrder(); } },
+              { label: "Ready", fn: () => { enableAudio(); playReadyChime(); } },
+              { label: "Overdue Siren", fn: () => { enableAudio(); setOverdueAlertEnabled(true); playOverdueAlert(); } },
+            ].map((chip) => (
+              <button
+                key={chip.label}
+                type="button"
+                onClick={chip.fn}
+                className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-[#f97316] text-[11px] font-bold text-slate-700 dark:text-slate-200 transition"
+              >
+                🔊 {chip.label}
+              </button>
+            ))}
           </div>
 
           {/* Test Voice Sample Button */}
           <Button
             onClick={() => testVoice()}
             disabled={!isAudioEnabled || !isVoiceEnabled}
-            className="w-full h-11 rounded-2xl bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 hover:from-indigo-700 hover:to-purple-700 text-white font-black text-xs shadow-md gap-2"
+            className="w-full h-11 rounded-2xl bg-gradient-to-r from-[#f97316] to-[#ea580c] hover:from-[#ea580c] hover:to-[#c2410c] text-white font-black text-xs shadow-md gap-2"
           >
             <Play className="w-4 h-4 fill-white" />
             Play Test Order Call ({currentLangObj.name})

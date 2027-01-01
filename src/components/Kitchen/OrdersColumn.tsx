@@ -55,36 +55,36 @@ const OrdersColumn = ({
       case "new":
         return {
           container:
-            "bg-gradient-to-br from-amber-50 via-orange-50 to-amber-100 dark:from-amber-950/30 dark:via-orange-950/30 dark:to-amber-900/20 border-amber-200/50 dark:border-amber-700/50",
+            "bg-orange-50/70 dark:bg-[#1a1512] border-orange-200 dark:border-orange-500/40",
           header:
-            "text-amber-800 dark:text-amber-100 bg-gradient-to-r from-amber-500 to-orange-500",
-          badge: "bg-amber-500 text-white shadow-lg",
+            "text-white bg-gradient-to-r from-[#f97316] to-[#ea580c]",
+          badge: "bg-white/25 text-white shadow-sm",
           icon: <AlertCircle className="w-5 h-5" />,
         };
       case "preparing":
         return {
           container:
-            "bg-gradient-to-br from-blue-50 via-indigo-50 to-purple-50 dark:from-blue-950/30 dark:via-indigo-950/30 dark:to-purple-900/20 border-blue-200/50 dark:border-blue-700/50",
+            "bg-blue-50/70 dark:bg-[#0e1a2e] border-blue-200 dark:border-blue-500/40",
           header:
-            "text-blue-800 dark:text-blue-100 bg-gradient-to-r from-blue-500 to-indigo-600",
-          badge: "bg-blue-500 text-white shadow-lg",
+            "text-white bg-gradient-to-r from-[#0f2547] via-[#1e3a8a] to-[#1d4ed8]",
+          badge: "bg-white/25 text-white shadow-sm",
           icon: <ChefHat className="w-5 h-5" />,
         };
       case "ready":
         return {
           container:
-            "bg-gradient-to-br from-green-50 via-emerald-50 to-green-100 dark:from-green-950/30 dark:via-emerald-950/30 dark:to-green-900/20 border-green-200/50 dark:border-green-700/50",
+            "bg-emerald-50/70 dark:bg-[#0c1d18] border-emerald-200 dark:border-emerald-500/40",
           header:
-            "text-green-800 dark:text-green-100 bg-gradient-to-r from-green-500 to-emerald-500",
-          badge: "bg-green-500 text-white shadow-lg",
+            "text-white bg-gradient-to-r from-emerald-600 to-emerald-700",
+          badge: "bg-white/25 text-white shadow-sm",
           icon: <CheckCircle className="w-5 h-5" />,
         };
       default:
         return {
           container:
-            "bg-gray-50 dark:bg-gray-800/50 border-gray-200 dark:border-gray-700",
-          header: "text-gray-800 dark:text-gray-100 bg-gray-500",
-          badge: "bg-gray-500 text-white",
+            "bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700",
+          header: "text-white bg-slate-600",
+          badge: "bg-white/25 text-white",
           icon: <Clock className="w-5 h-5" />,
         };
     }

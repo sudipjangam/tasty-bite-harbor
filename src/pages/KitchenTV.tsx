@@ -22,6 +22,7 @@ import {
   Languages,
   Mic,
 } from "lucide-react";
+import { differenceInMinutes } from "date-fns";
 import { useKitchenSounds, SUPPORTED_LANGUAGES } from "@/hooks/useKitchenSounds";
 import { useKitchenTVOrders } from "@/hooks/useKitchenTVOrders";
 import OrdersColumn from "@/components/Kitchen/OrdersColumn";
@@ -796,9 +797,9 @@ const KitchenTV = () => {
           )}
           <div className="flex flex-col">
             <h2 className="text-lg font-bold flex items-center gap-2">
-              <Tv className="w-5 h-5 text-indigo-400" />
+              <Tv className="w-5 h-5 text-[#f97316]" />
               <span>{session.restaurantName} KDS</span>
-              <Badge className="bg-indigo-900/50 text-indigo-400 border border-indigo-800 uppercase font-bold text-[10px] tracking-widest">
+              <Badge className="bg-[#1e3a8a] text-white border border-blue-700 uppercase font-bold text-[10px] tracking-widest">
                 TV Mode
               </Badge>
             </h2>
@@ -947,7 +948,11 @@ const KitchenTV = () => {
           onPriorityChange={updatePriority}
           onUpdateItems={updateOrderItems}
           variant="new"
-          isOrderLate={() => false}
+          isOrderLate={(order) =>
+            order.status !== "ready" &&
+            !order.bumped_at &&
+            differenceInMinutes(new Date(), new Date(order.created_at)) >= 15
+          }
           isCompact={false}
           expandedOrders={expandedOrders}
           onToggleExpand={handleToggleExpand}
@@ -961,7 +966,11 @@ const KitchenTV = () => {
           onPriorityChange={updatePriority}
           onUpdateItems={updateOrderItems}
           variant="preparing"
-          isOrderLate={() => false}
+          isOrderLate={(order) =>
+            order.status !== "ready" &&
+            !order.bumped_at &&
+            differenceInMinutes(new Date(), new Date(order.created_at)) >= 15
+          }
           isCompact={false}
           expandedOrders={expandedOrders}
           onToggleExpand={handleToggleExpand}
@@ -972,6 +981,7 @@ const KitchenTV = () => {
           onStatusUpdate={handleStatusUpdateAndPlay}
           onBumpOrder={bumpOrder}
           onItemComplete={updateItemComplete}
+          onPriorityChange={updatePriority}
           onUpdateItems={updateOrderItems}
           variant="ready"
           isOrderLate={() => false}

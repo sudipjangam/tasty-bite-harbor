@@ -489,6 +489,36 @@ class OfflineSyncManager {
           final id = clean['id'].toString();
           final updateFields = Map<String, dynamic>.from(clean)..remove('id');
           await client.from('kitchen_orders').update(updateFields).eq('id', id);
+          // Reconcile linked parent order status from current sibling ticket states on replay.
+          final parentOrderId = rawPayload['_reconcileParentOrderId']?.toString();
+          if (parentOrderId != null && parentOrderId.isNotEmpty) {
+            final siblings = await client
+                .from('kitchen_orders')
+                .select('id, status, bumped_at')
+                .eq('order_id', parentOrderId);
+            final list = List<Map<String, dynamic>>.from(siblings);
+            final hasActivePrep = list.any((s) {
+              if ((s['bumped_at']?.toString() ?? '').isNotEmpty) return false;
+              final st = (s['status'] ?? '').toString().toLowerCase();
+              return st == 'new' ||
+                  st == 'pending' ||
+                  st == 'cooking' ||
+                  st == 'preparing';
+            });
+            final hasReady = list.any((s) {
+              if ((s['bumped_at']?.toString() ?? '').isNotEmpty) return false;
+              return (s['status'] ?? '').toString().toLowerCase() == 'ready';
+            });
+            final nextParentStatus =
+                hasActivePrep ? 'preparing' : (hasReady ? 'ready' : 'completed');
+            await client
+                .from('orders')
+                .update({
+                  'status': nextParentStatus,
+                  'updated_at': DateTime.now().toUtc().toIso8601String(),
+                })
+                .eq('id', parentOrderId);
+          }
         } else {
           await client.from('kitchen_orders').upsert(clean, onConflict: 'id');
         }
