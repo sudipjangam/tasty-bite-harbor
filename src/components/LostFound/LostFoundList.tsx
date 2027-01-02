@@ -112,12 +112,12 @@ const LostFoundList: React.FC = () => {
       {/* Header */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <div className="p-3 bg-gradient-to-r from-violet-500 to-purple-500 rounded-xl shadow-lg">
-            <Package className="h-6 w-6 text-white" />
+          <div className="p-2.5 bg-gradient-to-br from-[#0f2547] to-[#1e3a8a] rounded-xl shadow-sm">
+            <Package className="h-5 w-5 text-white" />
           </div>
           <div>
-            <h1 className="text-2xl font-bold bg-gradient-to-r from-violet-600 to-purple-600 bg-clip-text text-transparent">
-              Lost & Found
+            <h1 className="text-lg font-extrabold text-[#0f2547] dark:text-white">
+              Lost &amp; Found
             </h1>
             <p className="text-gray-500 text-sm">Track lost items</p>
           </div>

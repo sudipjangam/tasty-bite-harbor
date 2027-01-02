@@ -14,7 +14,10 @@ import {
   ArrowLeft,
   Clock,
   Sparkles,
+  LayoutGrid,
+  List,
 } from "lucide-react";
+import { formatEntityLabel } from "./entityLabel";
 import {
   MenuItemCard,
   CustomerMenuItem,
@@ -119,6 +122,8 @@ export const MenuBrowser: React.FC<MenuBrowserProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>("All");
   const [vegOnly, setVegOnly] = useState(false);
   const [tagFilter, setTagFilter] = useState<DietaryTagFilter>("all");
+  const [menuLayout, setMenuLayout] = useState<"grid" | "list">("grid");
+  const entityLabel = formatEntityLabel(entityType, tableName, t.room, t.table);
 
   // Map category name -> category metadata (menu_type, active window)
   const categoryMetaMap = useMemo(() => {
@@ -325,8 +330,7 @@ export const MenuBrowser: React.FC<MenuBrowserProps> = ({
               <p className="text-[11px] text-white/75 flex items-center gap-1.5 font-semibold truncate">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
                 <span>
-                  {entityType === "room" ? t.roomServiceLabel : t.dineIn} •{" "}
-                  {entityType === "room" ? t.room : t.table} {tableName}
+                  {entityType === "room" ? t.roomServiceLabel : t.dineIn} • {entityLabel}
                 </span>
               </p>
             </div>
@@ -360,7 +364,7 @@ export const MenuBrowser: React.FC<MenuBrowserProps> = ({
                 className="h-8 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border-white/15 text-[11px] font-bold"
               >
                 <BellRing className="w-3.5 h-3.5 sm:mr-1 text-emerald-300" />
-                <span className="hidden sm:inline">{t.waiter}</span>
+                <span className="hidden sm:inline">{entityType === "room" ? t.roomServiceLabel : t.waiter}</span>
               </Button>
             )}
 
@@ -433,7 +437,7 @@ export const MenuBrowser: React.FC<MenuBrowserProps> = ({
             type="button"
             onClick={handleToggleVegOnly}
             aria-pressed={vegOnly}
-            className={`h-9 px-3 rounded-2xl text-xs font-extrabold whitespace-nowrap flex items-center gap-1.5 border transition-all shrink-0 ${
+            className={`h-9 px-2.5 rounded-2xl text-xs font-extrabold whitespace-nowrap flex items-center gap-1 border transition-all shrink-0 ${
               vegOnly
                 ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
                 : `${theme.surface} ${theme.border} ${theme.textSecondary}`
@@ -442,6 +446,30 @@ export const MenuBrowser: React.FC<MenuBrowserProps> = ({
             <Leaf className="w-3.5 h-3.5" />
             <span>{t.vegOnly}</span>
           </button>
+
+          {/* QSR Grid / List Toggle */}
+          <div className={`inline-flex rounded-2xl p-0.5 border ${theme.border} ${theme.surface} shrink-0`}>
+            <button
+              type="button"
+              onClick={() => setMenuLayout("grid")}
+              aria-label="Grid view"
+              className={`p-1.5 rounded-xl transition-all ${
+                menuLayout === "grid" ? theme.pillActive : theme.textMuted
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setMenuLayout("list")}
+              aria-label="List view"
+              className={`p-1.5 rounded-xl transition-all ${
+                menuLayout === "list" ? theme.pillActive : theme.textMuted
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         {/* Dietary Tag Pills */}
@@ -525,13 +553,20 @@ export const MenuBrowser: React.FC<MenuBrowserProps> = ({
           </Button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
+        <div
+          className={
+            menuLayout === "grid"
+              ? "grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1"
+              : "grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1"
+          }
+        >
           {filteredItems.map((item) => (
             <MenuItemCard
               key={item.id}
               item={item}
               theme={theme}
               lang={lang}
+              layout={menuLayout}
               onCustomize={onCustomize}
             />
           ))}

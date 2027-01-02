@@ -201,28 +201,56 @@ export const useHousekeeping = () => {
         .from("room_cleaning_schedules")
         .update(updateData)
         .eq("id", taskId)
-        .select('room_id')
+        .select("room_id")
         .single();
 
       if (error) throw error;
 
-      // Then sync room status based on the new task status
+      // Sync room status: keep room unavailable during 'in_progress'/'inspected'; release ONLY on 'completed'
+      let roomSyncFailed = false;
       if (taskData?.room_id) {
-        if (status === "in_progress") {
-          await supabase.from("rooms").update({ status: "cleaning" }).eq("id", taskData.room_id);
-        } else if (status === "completed" || status === "inspected") {
-          await supabase.from("rooms").update({ status: "available" }).eq("id", taskData.room_id);
+        if (status === "in_progress" || status === "inspected") {
+          const { error: roomErr } = await supabase
+            .from("rooms")
+            .update({ status: "cleaning" })
+            .eq("id", taskData.room_id)
+            .neq("status", "occupied");
+          if (roomErr) {
+            console.error("Failed to sync room cleaning status:", roomErr);
+            roomSyncFailed = true;
+          }
+        } else if (status === "completed") {
+          const { error: roomErr } = await supabase
+            .from("rooms")
+            .update({ status: "available" })
+            .eq("id", taskData.room_id)
+            .neq("status", "occupied");
+          if (roomErr) {
+            console.error("Failed to mark room available:", roomErr);
+            roomSyncFailed = true;
+          }
         }
       }
 
-      return taskData;
+      return { ...taskData, roomSyncFailed };
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ["housekeeping_tasks"] });
       queryClient.invalidateQueries({ queryKey: ["cleaning-schedules"] });
+      queryClient.invalidateQueries({ queryKey: ["cleaning-board"] });
+      queryClient.invalidateQueries({ queryKey: ["hk-summary-schedules"] });
+      queryClient.invalidateQueries({ queryKey: ["hk-summary-rooms"] });
       queryClient.invalidateQueries({ queryKey: ["rooms"] });
       queryClient.invalidateQueries({ queryKey: ["rooms-status"] });
-      toast({ title: "Status Updated" });
+      if (result?.roomSyncFailed) {
+        toast({
+          variant: "destructive",
+          title: "Task Saved, Room Sync Failed",
+          description: "Task status was updated, but the room status could not sync. Use Mark Ready on the board to retry.",
+        });
+      } else {
+        toast({ title: "Status Updated" });
+      }
     },
     onError: (error) => {
       console.error("Error updating status:", error);
@@ -267,9 +295,9 @@ export const useHousekeeping = () => {
     }
   };
 
-  // Assign Task Mutation
+  // Assign / Unassign Task Mutation
   const assignTaskMutation = useMutation({
-    mutationFn: async ({ taskId, staffId }: { taskId: string; staffId: string }) => {
+    mutationFn: async ({ taskId, staffId }: { taskId: string; staffId: string | null }) => {
       if (!restaurantId) throw new Error("No restaurant ID");
       
       const { error } = await supabase
@@ -280,6 +308,8 @@ export const useHousekeeping = () => {
         })
         .eq("id", taskId);
       if (error) throw error;
+
+      if (!staffId) return;
 
       // Get room name for notification
       const { data: scheduleData } = await supabase
@@ -302,18 +332,25 @@ export const useHousekeeping = () => {
         is_read: false,
       }]);
     },
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
       queryClient.invalidateQueries({ queryKey: ["housekeeping_tasks"] });
       queryClient.invalidateQueries({ queryKey: ["cleaning-schedules"] });
-      toast({ title: "Staff Assigned", description: "Task successfully assigned to staff." });
+      queryClient.invalidateQueries({ queryKey: ["cleaning-board"] });
+      queryClient.invalidateQueries({ queryKey: ["hk-summary-schedules"] });
+      toast({
+        title: vars.staffId ? "Staff Assigned" : "Task Unassigned",
+        description: vars.staffId
+          ? "Task successfully assigned to staff."
+          : "Returned task to unassigned pool.",
+      });
     },
     onError: (error) => {
       console.error("Error assigning staff:", error);
-      toast({ variant: "destructive", title: "Error", description: "Failed to assign staff." });
+      toast({ variant: "destructive", title: "Error", description: "Failed to update assignment." });
     }
   });
 
-  const assignTask = async (taskId: string, staffId: string) => {
+  const assignTask = async (taskId: string, staffId: string | null) => {
     try {
       await assignTaskMutation.mutateAsync({ taskId, staffId });
       return true;

@@ -38,6 +38,7 @@ import {
   getGuestTranslations,
 } from "@/components/CustomerOrder/venueI18n";
 import { fireVenueEvent } from "@/components/CustomerOrder/venueAnalytics";
+import { formatEntityLabel } from "@/components/CustomerOrder/entityLabel";
 
 type OrderStep = "welcome" | "menu" | "checkout" | "success";
 
@@ -57,6 +58,7 @@ interface CustomerInfo {
   name: string;
   phone: string;
   specialInstructions?: string;
+  paymentPreference?: "room_bill" | "upi";
 }
 
 const VALID_LANGS: GuestLang[] = ["en", "hi", "mr"];
@@ -188,6 +190,33 @@ const CustomerOrderContent = ({
     items: any[];
     total: number;
   } | null>(null);
+  const [lastPaymentPreference, setLastPaymentPreference] = useState<"room_bill" | "upi" | null>(
+    null,
+  );
+  const [lastFolioLinked, setLastFolioLinked] = useState<boolean | undefined>(undefined);
+  const [showUpiNow, setShowUpiNow] = useState(false);
+
+  const isRoom = orderData.entityType === "room";
+  const entityLabel = formatEntityLabel(
+    orderData.entityType,
+    orderData.entityName,
+    t.room,
+    t.table,
+  );
+  const savedGuestInfo = (() => {
+    if (typeof window === "undefined") return { name: "", phone: "" };
+    try {
+      const raw = sessionStorage.getItem(`guest_info_${orderData.entityId}`);
+      if (!raw) return { name: "", phone: "" };
+      const parsed = JSON.parse(raw);
+      return {
+        name: typeof parsed?.name === "string" ? parsed.name : "",
+        phone: typeof parsed?.phone === "string" ? parsed.phone : "",
+      };
+    } catch {
+      return { name: "", phone: "" };
+    }
+  })();
 
   const initialLandingEvaluatedRef = useRef(false);
   const { itemCount, clearCart, items, total, addItem, removeItem } = useCart();
@@ -654,6 +683,12 @@ const CustomerOrderContent = ({
 
   const handleSubmitOrder = async (customerInfo: CustomerInfo) => {
     try {
+      const effectivePaymentPref: "room_bill" | "upi" = isRoom
+        ? customerInfo.paymentPreference === "upi"
+          ? "upi"
+          : "room_bill"
+        : "upi";
+
       const resolvedSessionId =
         effectiveSessionId ||
         orderData.sessionId ||
@@ -672,6 +707,7 @@ const CustomerOrderContent = ({
             customerPhone: customerInfo.phone,
             specialInstructions:
               customerInfo.specialInstructions || orderNote || undefined,
+            paymentPreference: effectivePaymentPref,
             sessionId: resolvedSessionId,
             items: items.map((item) => ({
               menuItemId: item.menuItemId,
@@ -687,8 +723,27 @@ const CustomerOrderContent = ({
 
       if (submitError) throw submitError;
 
+      if (typeof window !== "undefined") {
+        try {
+          sessionStorage.setItem(
+            `guest_info_${orderData.entityId}`,
+            JSON.stringify({
+              name: customerInfo.name.trim(),
+              phone: customerInfo.phone.trim(),
+            }),
+          );
+        } catch {
+          // ignore storage errors
+        }
+      }
+
       setOrderId(data.orderId);
       setPaymentData(data.payment);
+      setLastFolioLinked(data?.folioLinked);
+      setLastPaymentPreference(
+        data?.payment?.method === "room_bill" ? "room_bill" : effectivePaymentPref,
+      );
+      setShowUpiNow(false);
 
       if (data.orderId && typeof window !== "undefined") {
         try {
@@ -741,8 +796,7 @@ const CustomerOrderContent = ({
         <div className="text-center space-y-4">
           <Loader2 className="w-10 h-10 animate-spin text-amber-500 mx-auto" />
           <p className="text-sm font-bold tracking-wide text-stone-300">
-            Loading Menu for {orderData.entityType === "room" ? "Room" : "Table"}{" "}
-            {orderData.entityName}...
+            Loading Menu for {entityLabel}...
           </p>
         </div>
       </div>
@@ -782,12 +836,46 @@ const CustomerOrderContent = ({
           activeOrdersCount={activeTableOrders.length}
           runningTotal={runningTotal}
           hasActiveTracker={Boolean(orderId || activeTableOrders[0]?.id)}
+          guestName={savedGuestInfo.name || undefined}
           onStartOrder={() => setCurrentStep("menu")}
           onViewBill={() => setIsViewBillOpen(true)}
           onCallWaiter={() => setIsCallWaiterOpen(true)}
+          onQuickRoomRequest={async (reasonKey) => {
+            const { error: insertError } = await supabase
+              .from("owner_notifications")
+              .insert({
+                restaurant_id: orderData.restaurantId,
+                title: `🔔 Room Service • ${entityLabel}`,
+                message: `${entityLabel} requested: ${reasonKey}`,
+                type: "table_call_waiter",
+                staff_name: `Guest (${entityLabel})`,
+                reference_id: orderData.entityId || null,
+                action_url: "/rooms",
+              });
+            if (insertError) throw insertError;
+          }}
           onTrackLatestOrder={() => {
-            if (!orderId && activeTableOrders[0]?.id) {
-              setOrderId(activeTableOrders[0].id);
+            const latest = activeTableOrders[0];
+            if (!orderId && latest?.id) {
+              setOrderId(latest.id);
+              setPlacedOrderDetails({
+                items: Array.isArray(latest.items)
+                  ? latest.items.map((it: any) =>
+                      typeof it === "string"
+                        ? { name: it, quantity: 1, price: 0 }
+                        : {
+                            name: it?.name || "Item",
+                            quantity: Number(it?.quantity) || 1,
+                            price: Number(it?.price) || 0,
+                          },
+                    )
+                  : [],
+                total: Number(latest.total) || 0,
+              });
+              setLastPaymentPreference(null);
+              setLastFolioLinked(undefined);
+              setPaymentData(null);
+              setShowUpiNow(false);
             }
             setCurrentStep("success");
           }}
@@ -878,6 +966,8 @@ const CustomerOrderContent = ({
             theme={theme}
             lang={lang}
             initialOrderNote={orderNote}
+            initialCustomerName={savedGuestInfo.name}
+            initialCustomerPhone={savedGuestInfo.phone}
             onOrderNoteChange={setOrderNote}
           />
         </div>
@@ -889,6 +979,7 @@ const CustomerOrderContent = ({
           <OrderTracker
             orderId={orderId}
             sessionId={effectiveSessionId || orderData.sessionId}
+            entityType={orderData.entityType as "table" | "room"}
             theme={theme}
             lang={lang}
             onCancelled={() => fetchActiveTableOrders()}
@@ -905,8 +996,7 @@ const CustomerOrderContent = ({
               <p className={`text-xs ${theme.textMuted}`}>
                 {t.orderSubmittedPendingDesc}{" "}
                 <span className={`font-extrabold ${theme.textPrimary}`}>
-                  {orderData.entityType === "room" ? t.room : t.table}{" "}
-                  {orderData.entityName}
+                  {entityLabel}
                 </span>
                 .
               </p>
@@ -942,29 +1032,98 @@ const CustomerOrderContent = ({
             </CardContent>
           </Card>
 
-          {paymentData?.upi?.id ? (
-            <DynamicUPIQRCode
-              amount={paymentData.upi.amount || placedOrderDetails?.total || 0}
-              upiId={paymentData.upi.id}
-              payeeName={paymentData.upi.name || restaurantInfo.name}
-              orderNumber={orderId.slice(-6).toUpperCase()}
-              tableName={orderData.entityName}
-            />
-          ) : upiPaymentData?.upiId && placedOrderDetails ? (
-            <DynamicUPIQRCode
-              amount={placedOrderDetails.total}
-              upiId={upiPaymentData.upiId}
-              payeeName={upiPaymentData.payeeName || restaurantInfo.name}
-              orderNumber={orderId.slice(-6).toUpperCase()}
-              tableName={orderData.entityName}
-            />
+          {isRoom && lastPaymentPreference === "room_bill" && !showUpiNow ? (
+            <Card className="border border-emerald-500/35 bg-emerald-50/90 dark:bg-emerald-950/40 rounded-3xl shadow-sm">
+              <CardContent className="p-5 text-center space-y-2.5">
+                <div className="inline-flex p-2.5 rounded-full bg-emerald-600/15 text-emerald-700 dark:text-emerald-300">
+                  <CheckCircle2 className="w-6 h-6" />
+                </div>
+                <h3 className="font-black text-sm text-emerald-900 dark:text-emerald-100">
+                  {lastFolioLinked === false
+                    ? "Order Received — Reception Will Link Folio"
+                    : `Added to ${entityLabel} Folio`}
+                </h3>
+                <p className="text-xs text-emerald-800/85 dark:text-emerald-200/80 max-w-sm mx-auto">
+                  {lastFolioLinked === false
+                    ? "Your order is saved and our front desk will link it to your room folio before checkout."
+                    : "No payment needed right now. Settle your room stay, food orders, and extras together at checkout."}
+                </p>
+                {(paymentData?.upi?.id || (upiPaymentData?.upiId && (placedOrderDetails?.total || 0) > 0)) && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setShowUpiNow(true)}
+                    className="mt-1 rounded-xl text-[11px] font-bold border-emerald-600/35 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-600/10"
+                  >
+                    Pay now via UPI instead
+                  </Button>
+                )}
+              </CardContent>
+            </Card>
+          ) : isRoom && lastPaymentPreference === null && !showUpiNow ? (
+            <Card className={`${theme.surface} border ${theme.border} rounded-3xl shadow-sm`}>
+              <CardContent className="p-5 text-center space-y-2.5">
+                <h3 className={`font-black text-sm ${theme.textPrimary}`}>
+                  Payment Pending Confirmation
+                </h3>
+                <p className={`text-xs ${theme.textMuted} max-w-sm mx-auto`}>
+                  Settle via your {entityLabel} folio at checkout, or pay now via UPI.
+                </p>
+                {upiPaymentData?.upiId && (placedOrderDetails?.total || 0) > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => setShowUpiNow(true)}
+                    className="rounded-xl text-[11px] font-bold bg-[#ea580c] hover:bg-[#c2410c] text-white"
+                    style={{ color: "#ffffff" }}
+                  >
+                    Pay now via UPI (₹{(placedOrderDetails?.total || 0).toFixed(2)})
+                  </Button>
+                )}
+              </CardContent>
+            </Card>
+          ) : paymentData?.upi?.id ? (
+            <div className="space-y-2">
+              <DynamicUPIQRCode
+                amount={paymentData.upi.amount || placedOrderDetails?.total || 0}
+                upiId={paymentData.upi.id}
+                payeeName={paymentData.upi.name || restaurantInfo.name}
+                orderNumber={orderId.slice(-6).toUpperCase()}
+                tableName={orderData.entityName}
+                entityType={orderData.entityType as "table" | "room"}
+              />
+              {isRoom && (showUpiNow || lastPaymentPreference === "upi") && (
+                <p className={`text-[11px] text-center ${theme.textMuted}`}>
+                  Staff will verify your UPI payment and remove this order from your room folio.
+                </p>
+              )}
+            </div>
+          ) : upiPaymentData?.upiId && placedOrderDetails && placedOrderDetails.total > 0 ? (
+            <div className="space-y-2">
+              <DynamicUPIQRCode
+                amount={placedOrderDetails.total}
+                upiId={upiPaymentData.upiId}
+                payeeName={upiPaymentData.payeeName || restaurantInfo.name}
+                orderNumber={orderId.slice(-6).toUpperCase()}
+                tableName={orderData.entityName}
+                entityType={orderData.entityType as "table" | "room"}
+              />
+              {isRoom && (showUpiNow || lastPaymentPreference === "upi") && (
+                <p className={`text-[11px] text-center ${theme.textMuted}`}>
+                  Staff will verify your UPI payment and remove this order from your room folio.
+                </p>
+              )}
+            </div>
           ) : (
             <div className={`${theme.surface} rounded-2xl p-4 text-center border ${theme.border} space-y-1`}>
               <p className={`font-bold text-xs ${theme.textPrimary}`}>
-                {t.payAtCounterTitle}
+                {isRoom ? "Pay at Reception / Checkout" : t.payAtCounterTitle}
               </p>
               <p className={`text-[11px] ${theme.textMuted}`}>
-                {t.payAtCounterDesc}
+                {isRoom
+                  ? "This order will be added to your room folio."
+                  : t.payAtCounterDesc}
               </p>
             </div>
           )}
@@ -973,7 +1132,7 @@ const CustomerOrderContent = ({
             onClick={() => setCurrentStep("menu")}
             className={`w-full ${theme.ctaGradient} font-extrabold py-5 rounded-2xl text-xs`}
           >
-            + {t.addMoreToTable} ({orderData.entityName})
+            + {t.addMoreToTable} ({entityLabel})
           </Button>
 
           <Button
@@ -982,7 +1141,7 @@ const CustomerOrderContent = ({
             className={`w-full rounded-2xl py-5 text-xs font-bold border ${theme.border} ${theme.surface}`}
           >
             <Receipt className={`w-3.5 h-3.5 mr-2 ${theme.accentText}`} />
-            {t.viewRunningTab} (₹{runningTotal.toFixed(2)})
+            {isRoom ? "View Room Folio" : t.viewRunningTab} (₹{runningTotal.toFixed(2)})
           </Button>
         </div>
       )}
@@ -1189,7 +1348,7 @@ const CustomerOrder = () => {
         <div className="text-center space-y-4">
           <Loader2 className="w-10 h-10 animate-spin text-amber-500 mx-auto" />
           <p className="text-sm font-bold tracking-wide text-stone-300">
-            Connecting to Table...
+            Connecting...
           </p>
         </div>
       </div>
@@ -1204,7 +1363,7 @@ const CustomerOrder = () => {
             <UtensilsCrossed className="w-6 h-6" />
           </div>
           <h3 className="font-bold text-lg text-white">Invalid QR Link</h3>
-          <p className="text-xs text-stone-400">{error || "Please re-scan table QR code."}</p>
+          <p className="text-xs text-stone-400">{error || "Please re-scan the QR code."}</p>
         </Card>
       </div>
     );

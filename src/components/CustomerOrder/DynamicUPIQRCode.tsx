@@ -1,20 +1,18 @@
 import React, { useState, useEffect } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import {
   QrCode,
   Smartphone,
   Copy,
   Check,
-  ExternalLink,
   ShieldCheck,
   Clock,
-  Sparkles,
   ArrowRight,
 } from "lucide-react";
 import { generateQRCodeImage } from "@/utils/qrCodeUtils";
 import { useToast } from "@/hooks/use-toast";
+import { formatEntityLabel } from "./entityLabel";
 
 interface DynamicUPIQRCodeProps {
   amount: number;
@@ -22,6 +20,7 @@ interface DynamicUPIQRCodeProps {
   payeeName: string;
   orderNumber?: string;
   tableName?: string;
+  entityType?: "table" | "room";
   onPaymentSuccess?: () => void;
 }
 
@@ -31,17 +30,17 @@ export const DynamicUPIQRCode: React.FC<DynamicUPIQRCodeProps> = ({
   payeeName,
   orderNumber,
   tableName,
-  onPaymentSuccess,
+  entityType = "table",
 }) => {
   const { toast } = useToast();
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [copied, setCopied] = useState(false);
-  const [timeLeft, setTimeLeft] = useState(300); // 5 minute countdown
+  const [timeLeft, setTimeLeft] = useState(300);
 
-  // Format standard NPCI UPI payment URL
-  const note = `Order ${orderNumber || ""} Table ${tableName || ""}`.trim();
+  const entityLabel = formatEntityLabel(entityType, tableName);
+  const note = `Order ${orderNumber || ""} ${entityLabel}`.trim();
   const upiUrl = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(
-    payeeName
+    payeeName,
   )}&am=${amount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(note)}`;
 
   useEffect(() => {
@@ -57,7 +56,6 @@ export const DynamicUPIQRCode: React.FC<DynamicUPIQRCodeProps> = ({
     };
   }, [upiUrl]);
 
-  // Countdown timer
   useEffect(() => {
     if (timeLeft <= 0) return;
     const interval = setInterval(() => {
@@ -77,62 +75,65 @@ export const DynamicUPIQRCode: React.FC<DynamicUPIQRCodeProps> = ({
   const seconds = timeLeft % 60;
 
   return (
-    <Card className="rounded-3xl border-2 border-purple-200 dark:border-purple-800 bg-white/95 dark:bg-gray-900/95 backdrop-blur-xl shadow-2xl overflow-hidden">
-      {/* Header Banner */}
-      <div className="bg-gradient-to-r from-purple-600 via-indigo-600 to-pink-600 p-4 text-white text-center">
-        <Badge className="bg-white/20 hover:bg-white/30 text-white font-black text-[10px] uppercase tracking-wider mb-1">
+    <Card className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-lg overflow-hidden">
+      {/* High-Contrast Swadeshi Navy Header (fixes unreadable dark text on purple/pink!) */}
+      <div
+        className="p-4 text-center"
+        style={{
+          background: "linear-gradient(135deg, #0f2547 0%, #1e3a8a 65%, #1d4ed8 100%)",
+          color: "#ffffff",
+        }}
+      >
+        <span className="inline-block px-2.5 py-0.5 rounded-full bg-white/15 text-white font-extrabold text-[10px] uppercase tracking-wider mb-1">
           Instant UPI Payment
-        </Badge>
-        <h3 className="text-xl font-black">Scan & Pay ₹{amount.toFixed(2)}</h3>
-        <p className="text-xs text-purple-100 mt-0.5 opacity-90">
-          Zero-login direct table settlement • GPay, PhonePe, Paytm
+        </span>
+        <h3 className="text-xl font-black text-white" style={{ color: "#ffffff" }}>
+          Scan &amp; Pay ₹{amount.toFixed(2)}
+        </h3>
+        <p className="text-xs text-blue-100 mt-0.5">
+          {entityLabel} • GPay, PhonePe, Paytm
         </p>
       </div>
 
-      <CardContent className="p-6 flex flex-col items-center space-y-5">
-        {/* Dynamic QR Display */}
-        <div className="relative p-4 rounded-3xl bg-white border-2 border-gray-100 shadow-xl flex flex-col items-center">
+      <CardContent className="p-5 flex flex-col items-center space-y-4">
+        <div className="relative p-3.5 rounded-3xl bg-white border border-slate-200 shadow-sm flex flex-col items-center">
           {qrDataUrl ? (
             <img
               src={qrDataUrl}
               alt="Dynamic UPI QR Code"
-              className="w-56 h-56 rounded-2xl object-contain"
+              className="w-52 h-52 rounded-2xl object-contain"
             />
           ) : (
-            <div className="w-56 h-56 flex items-center justify-center">
-              <QrCode className="w-12 h-12 text-gray-400 animate-pulse" />
+            <div className="w-52 h-52 flex items-center justify-center">
+              <QrCode className="w-12 h-12 text-slate-400 animate-pulse" />
             </div>
           )}
 
-          {/* Table & Timer Pill */}
-          <div className="mt-3 flex items-center justify-between w-full text-xs font-extrabold text-gray-700 px-1">
-            <span className="text-purple-600 bg-purple-50 dark:bg-purple-950/50 px-2.5 py-1 rounded-xl">
-              {tableName ? `Table ${tableName}` : "Dine-In"}
+          <div className="mt-3 flex items-center justify-between w-full text-xs font-extrabold px-1 gap-2">
+            <span className="text-[#0f2547] bg-blue-50 px-2.5 py-1 rounded-xl">
+              {entityLabel}
             </span>
-
-            <span className="flex items-center gap-1 text-amber-600 bg-amber-50 dark:bg-amber-950/50 px-2.5 py-1 rounded-xl font-mono">
+            <span className="flex items-center gap-1 text-[#c2410c] bg-orange-50 px-2.5 py-1 rounded-xl font-mono">
               <Clock className="w-3.5 h-3.5" />
               {String(minutes).padStart(2, "0")}:{String(seconds).padStart(2, "0")}
             </span>
           </div>
         </div>
 
-        {/* 1-Tap Mobile UPI Intent Button */}
         <div className="w-full space-y-2">
           <a
             href={upiUrl}
-            className="w-full flex items-center justify-center gap-2 py-3.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-black text-sm shadow-lg shadow-emerald-500/25 transition-all text-center"
+            className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-2xl bg-[#059669] hover:bg-[#047857] text-white font-black text-sm shadow-md transition-all text-center"
           >
-            <Smartphone className="w-5 h-5" />
+            <Smartphone className="w-4 h-4" />
             Open UPI App (GPay / PhonePe / Paytm)
             <ArrowRight className="w-4 h-4" />
           </a>
 
-          {/* Copy UPI ID */}
-          <div className="flex items-center justify-between p-2.5 rounded-2xl bg-gray-50 dark:bg-gray-800/80 border border-gray-200 dark:border-gray-700 text-xs">
-            <div className="flex flex-col text-left pl-2">
-              <span className="text-[10px] font-bold text-gray-400">PAYEE VPA / UPI ID</span>
-              <span className="font-mono font-black text-gray-800 dark:text-gray-200 truncate max-w-[200px]">
+          <div className="flex items-center justify-between p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs">
+            <div className="flex flex-col text-left pl-2 min-w-0">
+              <span className="text-[10px] font-bold text-slate-400">PAYEE VPA / UPI ID</span>
+              <span className="font-mono font-black text-slate-800 dark:text-slate-100 truncate">
                 {upiId}
               </span>
             </div>
@@ -141,7 +142,7 @@ export const DynamicUPIQRCode: React.FC<DynamicUPIQRCodeProps> = ({
               size="sm"
               variant="outline"
               onClick={copyUpiId}
-              className="rounded-xl h-8 text-xs font-bold gap-1"
+              className="rounded-xl h-8 text-xs font-bold gap-1 shrink-0"
             >
               {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
               {copied ? "Copied" : "Copy"}
@@ -149,9 +150,9 @@ export const DynamicUPIQRCode: React.FC<DynamicUPIQRCodeProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 text-[11px] text-gray-400 font-semibold">
+        <div className="flex items-center gap-1.5 text-[11px] text-slate-400 font-semibold">
           <ShieldCheck className="w-4 h-4 text-emerald-500" />
-          <span>Encrypted Direct Bank Transfer • Automatic KOT Generation</span>
+          <span>Direct UPI Settlement • Verified by Staff</span>
         </div>
       </CardContent>
     </Card>

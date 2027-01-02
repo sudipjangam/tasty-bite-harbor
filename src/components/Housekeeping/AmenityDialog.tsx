@@ -11,6 +11,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 import { useRestaurantId } from "@/hooks/useRestaurantId";
+import { useCurrencyContext } from "@/contexts/CurrencyContext";
 
 interface AmenityDialogProps {
   open: boolean;
@@ -34,14 +35,15 @@ const AmenityDialog: React.FC<AmenityDialogProps> = ({
 
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const restaurantId = useRestaurantId();
+  const { restaurantId } = useRestaurantId();
+  const { symbol: currencySymbol } = useCurrencyContext();
 
   useEffect(() => {
     if (amenity) {
       setFormData({
         name: amenity.name || '',
         description: amenity.description || '',
-        category: amenity.category || '',
+        category: amenity.category || 'other',
         is_complimentary: amenity.is_complimentary ?? true,
         cost_per_unit: amenity.cost_per_unit?.toString() || '',
         is_active: amenity.is_active ?? true
@@ -50,7 +52,7 @@ const AmenityDialog: React.FC<AmenityDialogProps> = ({
       setFormData({
         name: '',
         description: '',
-        category: '',
+        category: 'other',
         is_complimentary: true,
         cost_per_unit: '',
         is_active: true
@@ -60,8 +62,10 @@ const AmenityDialog: React.FC<AmenityDialogProps> = ({
 
   const saveMutation = useMutation({
     mutationFn: async (data: any) => {
+      if (!restaurantId) throw new Error('No active restaurant selected');
       const payload = {
         ...data,
+        category: data.category || 'other',
         restaurant_id: restaurantId,
         cost_per_unit: data.is_complimentary ? 0 : (data.cost_per_unit ? parseFloat(data.cost_per_unit) : 0)
       };
@@ -160,7 +164,7 @@ const AmenityDialog: React.FC<AmenityDialogProps> = ({
 
           {!formData.is_complimentary && (
             <div>
-              <Label htmlFor="cost_per_unit">Cost per Unit</Label>
+              <Label htmlFor="cost_per_unit">Cost per Unit ({currencySymbol})</Label>
               <Input
                 type="number"
                 step="0.01"

@@ -58,14 +58,18 @@ import {
   Calendar,
   Hash,
   ShoppingBag,
+  Sun,
+  Moon,
+  Sparkles,
 } from "lucide-react";
 
 import SwadeshiLogoImage from "@/assets/swadeshi-logo.png";
 
 /**
- * PublicBillPage — Premium, luxury-styled public bill page.
+ * PublicBillPage — Crisp, shareable digital receipt for WhatsApp bill links.
  * Accessible at /bill/:encodedData — no login required.
  * Supports both short IDs (Supabase fetch) and legacy base64 URLs.
+ * Defaults to clean light paper receipt with optional Dark Mode toggle.
  */
 const PublicBillPage = () => {
   const { encodedData } = useParams<{ encodedData: string }>();
@@ -73,7 +77,33 @@ const PublicBillPage = () => {
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [shareSuccess, setShareSuccess] = useState(false);
+  const [logoFailed, setLogoFailed] = useState(false);
+  const [footerLogoFailed, setFooterLogoFailed] = useState(false);
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return localStorage.getItem("public_bill_theme") === "dark";
+    } catch {
+      return false;
+    }
+  });
   const billRef = useRef<HTMLDivElement>(null);
+
+  const toggleTheme = () => {
+    setIsDark((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("public_bill_theme", next ? "dark" : "light");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [billData?.logoUrl]);
 
   useEffect(() => {
     const loadBillData = async () => {
@@ -179,9 +209,13 @@ const PublicBillPage = () => {
         // user cancelled
       }
     } else {
-      await navigator.clipboard.writeText(window.location.href);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      try {
+        await navigator.clipboard.writeText(window.location.href);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      } catch {
+        // ignore clipboard denial
+      }
     }
   };
 
@@ -429,19 +463,33 @@ const PublicBillPage = () => {
   // Error state
   if (error) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-900 via-gray-900 to-zinc-900 p-4">
-        <div className="text-center max-w-md">
-          <div className="w-20 h-20 mx-auto mb-6 rounded-full bg-red-500/20 flex items-center justify-center">
-            <AlertTriangle className="w-10 h-10 text-red-400" />
+      <div
+        className={`min-h-screen flex items-center justify-center p-4 transition-colors duration-300 ${
+          isDark ? "bg-[#0B1220] text-slate-100" : "bg-[#EEF2F7] text-slate-900"
+        }`}
+      >
+        <div
+          className={`text-center max-w-md w-full rounded-3xl p-8 border shadow-xl ${
+            isDark
+              ? "bg-[#111A2E] border-[#233252]"
+              : "bg-white border-slate-200"
+          }`}
+        >
+          <div className="w-16 h-16 mx-auto mb-5 rounded-2xl bg-rose-500/15 flex items-center justify-center">
+            <AlertTriangle className="w-8 h-8 text-rose-500" />
           </div>
-          <h1 className="text-2xl font-bold text-white mb-3">
-            Invalid Bill Link
-          </h1>
-          <p className="text-gray-400 mb-6">{error}</p>
+          <h1 className="text-xl font-extrabold mb-2">Invalid Bill Link</h1>
+          <p
+            className={`text-sm mb-6 ${
+              isDark ? "text-slate-400" : "text-slate-600"
+            }`}
+          >
+            {error}
+          </p>
           <Button
-            variant="outline"
             onClick={() => (window.location.href = "/")}
-            className="border-gray-600 text-gray-300 hover:bg-gray-800"
+            className="bg-[#0F2547] hover:bg-[#1E3A8A] text-white rounded-xl px-6"
+            style={{ color: "#ffffff" }}
           >
             Go to Homepage
           </Button>
@@ -453,10 +501,20 @@ const PublicBillPage = () => {
   // Loading state
   if (!billData) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-900 via-gray-900 to-zinc-900">
+      <div
+        className={`min-h-screen flex items-center justify-center transition-colors duration-300 ${
+          isDark ? "bg-[#0B1220]" : "bg-[#EEF2F7]"
+        }`}
+      >
         <div className="flex flex-col items-center gap-4">
-          <div className="w-12 h-12 border-4 border-amber-400/30 border-t-amber-400 rounded-full animate-spin" />
-          <p className="text-gray-400 text-sm">Loading your bill...</p>
+          <div className="w-11 h-11 border-4 border-[#1E3A8A]/20 border-t-[#EA580C] rounded-full animate-spin" />
+          <p
+            className={`text-sm font-semibold ${
+              isDark ? "text-slate-300" : "text-slate-600"
+            }`}
+          >
+            Loading your bill...
+          </p>
         </div>
       </div>
     );
@@ -472,6 +530,7 @@ const PublicBillPage = () => {
         net_banking: "Net Banking",
         wallet: "Wallet",
         room_charge: "Room Charge",
+        room_bill: "Room Folio",
         nc: "Non-Chargeable",
       }[billData.paymentMethod.toLowerCase()] || billData.paymentMethod
     : null;
@@ -488,442 +547,617 @@ const PublicBillPage = () => {
       }[billData.orderType.toLowerCase()] || billData.orderType
     : null;
 
-  // Check if we have any order info data to show the grid
+  const isRoomOrder =
+    billData.orderType?.toLowerCase() === "room checkout" ||
+    billData.orderType?.toLowerCase() === "room_service";
+
+  const formatLocationTag = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    if (isRoomOrder) {
+      return /^room(?:\s|$|\d)/i.test(trimmed) ? trimmed : `Room ${trimmed}`;
+    }
+    return /^\d+$/.test(trimmed) ? `T${trimmed}` : trimmed;
+  };
+
   const gstMeta = getBillGstMeta(billData);
-  const hasOrderInfo =
-    billData.orderNumber ||
-    orderTypeLabel ||
-    billData.orderDate ||
-    billData.total;
-  const hasCustomerInfo =
-    billData.customerName || billData.customerPhone || gstMeta.buyerGstin;
+  const hasOrderInfo = Boolean(
+    billData.orderNumber || orderTypeLabel || billData.orderDate,
+  );
+  const hasCustomerInfo = Boolean(
+    billData.customerName || billData.customerPhone || gstMeta.buyerGstin,
+  );
   const totalItems = billData.items.reduce(
     (sum, item) => sum + item.quantity,
     0,
   );
+  const hasLoyalty =
+    (typeof billData.pointsEarned === "number" && billData.pointsEarned > 0) ||
+    typeof billData.totalLoyaltyPoints === "number";
+  const pageBg = isDark ? "#0B1220" : "#EEF2F7";
+  const cardBg = isDark ? "#111A2E" : "#FFFFFF";
+  const cardBorder = isDark ? "#233252" : "#E2E8F0";
+  const subBg = isDark ? "#17233B" : "#F8FAFC";
+  const subBorder = isDark ? "#263759" : "#E2E8F0";
+  const dashColor = isDark ? "#2A3B5E" : "#CBD5E1";
+  const textPrimary = isDark ? "text-slate-100" : "text-slate-900";
+  const textSecondary = isDark ? "text-slate-300" : "text-slate-600";
+  const textMuted = isDark ? "text-slate-400" : "text-slate-500";
+  const restaurantInitial =
+    billData.restaurantName?.trim().charAt(0).toUpperCase() || "R";
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-gray-900 to-zinc-900 relative overflow-hidden">
-      {/* Decorative background elements */}
-      <div className="absolute inset-0 overflow-hidden pointer-events-none">
-        <div className="absolute -top-40 -right-40 w-80 h-80 bg-amber-500/5 rounded-full blur-3xl" />
-        <div className="absolute -bottom-40 -left-40 w-96 h-96 bg-blue-500/5 rounded-full blur-3xl" />
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[600px] bg-amber-500/3 rounded-full blur-3xl" />
+    <div
+      className="min-h-screen transition-colors duration-300 flex flex-col items-center justify-center px-3 py-5 sm:p-6"
+      style={{ backgroundColor: pageBg }}
+    >
+      {/* Top Compact Theme Switcher */}
+      <div className="w-full max-w-md flex justify-end mb-3">
+        <button
+          type="button"
+          onClick={toggleTheme}
+          aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border shadow-sm transition-all active:scale-95"
+          style={{
+            backgroundColor: cardBg,
+            borderColor: cardBorder,
+            color: isDark ? "#E2E8F0" : "#0F2547",
+          }}
+        >
+          {isDark ? (
+            <>
+              <Sun className="w-3.5 h-3.5 text-amber-400" />
+              Light Mode
+            </>
+          ) : (
+            <>
+              <Moon className="w-3.5 h-3.5 text-[#1E3A8A]" />
+              Dark Mode
+            </>
+          )}
+        </button>
       </div>
 
-      <div className="relative z-10 flex flex-col items-center justify-center min-h-screen p-4 sm:p-6">
-        {/* Bill Card */}
+      {/* Receipt Card */}
+      <div ref={billRef} className="w-full max-w-md">
         <div
-          ref={billRef}
-          className="w-full max-w-md animate-in fade-in slide-in-from-bottom-6 duration-700"
+          className="rounded-3xl overflow-hidden shadow-2xl border transition-colors duration-300"
+          style={{ backgroundColor: cardBg, borderColor: cardBorder }}
         >
-          {/* Glass card */}
-          <div className="bg-white/[0.06] backdrop-blur-xl border border-white/[0.08] rounded-3xl shadow-2xl overflow-hidden">
-            {/* Gradient header */}
-            <div className="relative bg-gradient-to-br from-amber-500 via-orange-500 to-red-500 px-6 py-8 text-center overflow-hidden">
-              {/* Header decorative shapes */}
-              <div className="absolute top-0 right-0 w-32 h-32 bg-white/10 rounded-full -translate-y-1/2 translate-x-1/2" />
-              <div className="absolute bottom-0 left-0 w-24 h-24 bg-white/10 rounded-full translate-y-1/2 -translate-x-1/2" />
-              <div className="absolute top-1/2 right-0 w-16 h-16 bg-white/5 rounded-full translate-x-1/3 -translate-y-1/2" />
+          {/* Swadeshi Navy Header Band */}
+          <div
+            className="relative px-6 pt-6 pb-5 text-center overflow-hidden"
+            style={{
+              background:
+                "linear-gradient(135deg, #0F2547 0%, #1E3A8A 60%, #1D4ED8 100%)",
+            }}
+          >
+            {/* Subtle decorative shapes */}
+            <div
+              className="absolute -top-10 -right-10 w-28 h-28 rounded-full pointer-events-none"
+              style={{ background: "rgba(255,255,255,0.08)" }}
+            />
+            <div
+              className="absolute -bottom-8 -left-8 w-24 h-24 rounded-full pointer-events-none"
+              style={{ background: "rgba(234,88,12,0.22)" }}
+            />
 
-              <div className="relative z-10">
-                <div className="mx-auto mb-4 flex items-center justify-center">
-                  {billData.logoUrl ? (
-                    <div className="w-24 h-24 sm:w-28 sm:h-28 bg-white rounded-3xl p-1.5 shadow-2xl overflow-hidden ring-4 ring-white/20">
-                      <img
-                        src={billData.logoUrl}
-                        alt="Restaurant Logo"
-                        className="w-full h-full object-contain rounded-2xl"
-                        onError={(e) => {
-                          (e.currentTarget as HTMLImageElement).style.display = "none";
-                          const placeholder = e.currentTarget.closest("div")?.parentElement?.querySelector(".logo-placeholder") as HTMLElement | null;
-                          if (placeholder) placeholder.style.display = "flex";
-                        }}
-                      />
-                    </div>
-                  ) : (
-                    <div className="w-24 h-24 sm:w-28 sm:h-28 bg-white/20 backdrop-blur-sm rounded-3xl flex items-center justify-center rotate-3 shadow-2xl ring-4 ring-white/10">
-                      <span className="text-4xl text-white font-semibold flex flex-col items-center">
-                        <span className="opacity-80">Owner</span>
-                        <span className="opacity-80">Logo</span>
-                      </span>
-                    </div>
-                  )}
+            <div className="relative z-10 flex flex-col items-center">
+              {/* Status Pill (only shows PAID when paymentMethod exists or NC when non-chargeable) */}
+              {billData.isNonChargeable ? (
+                <div
+                  className="mb-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold"
+                  style={{
+                    background: "rgba(168,85,247,0.22)",
+                    color: "#E9D5FF",
+                    border: "1px solid rgba(192,132,252,0.45)",
+                  }}
+                >
+                  <span>●</span>
+                  <span>NON-CHARGEABLE</span>
                 </div>
-                <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight drop-shadow-sm">
-                  {billData.restaurantName}
-                </h1>
-                {billData.restaurantAddress && (
-                  <p className="text-white/80 text-sm mt-2 max-w-xs mx-auto leading-relaxed">
-                    📍 {billData.restaurantAddress}
-                  </p>
-                )}
-                {gstMeta.restaurantGstin && (
-                  <p className="text-white/70 text-[10px] mt-1.5 font-mono bg-white/10 px-3 py-0.5 rounded-full inline-block">
-                    GSTIN: {gstMeta.restaurantGstin}
-                  </p>
-                )}
-                <p className="text-white/95 text-[11px] font-semibold tracking-widest uppercase mt-2">
-                  {gstMeta.docTitle}
-                </p>
-                {gstMeta.mode === "composition" && (
-                  <p className="text-white/80 text-[10px] mt-1 max-w-xs mx-auto leading-snug">
-                    {COMPOSITION_DECLARATION}
-                  </p>
-                )}
-              </div>
-            </div>
+              ) : paymentMethodLabel ? (
+                <div
+                  className="mb-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold"
+                  style={{
+                    background: "rgba(5,150,105,0.24)",
+                    color: "#A7F3D0",
+                    border: "1px solid rgba(52,211,153,0.45)",
+                  }}
+                >
+                  <span>●</span>
+                  <span>PAID VIA {paymentMethodLabel.toUpperCase()}</span>
+                </div>
+              ) : null}
 
-            {/* Order Info Grid — like Petpooja */}
-            {hasOrderInfo && (
-              <div className="px-5 pt-5 pb-3">
-                <div className="grid grid-cols-2 gap-2.5">
-                  {/* Order Number */}
+              {/* Logo with clean Swadeshi Orange initials fallback */}
+              {billData.logoUrl && !logoFailed ? (
+                <div
+                  className="w-20 h-20 rounded-2xl bg-white p-1.5 shadow-lg mb-3 overflow-hidden border-2"
+                  style={{ borderColor: "rgba(255,255,255,0.3)" }}
+                >
+                  <img
+                    src={billData.logoUrl}
+                    alt={`${billData.restaurantName} logo`}
+                    className="w-full h-full object-contain rounded-xl"
+                    onError={() => setLogoFailed(true)}
+                  />
+                </div>
+              ) : (
+                <div
+                  className="w-16 h-16 rounded-2xl bg-[#EA580C] flex items-center justify-center shadow-lg mb-3 border-2"
+                  style={{
+                    borderColor: "rgba(255,255,255,0.28)",
+                    color: "#FFFFFF",
+                  }}
+                >
+                  <span className="text-3xl font-black">{restaurantInitial}</span>
+                </div>
+              )}
+
+              <h1
+                className="text-2xl font-black tracking-tight leading-tight break-words"
+                style={{ color: "#FFFFFF" }}
+              >
+                {billData.restaurantName}
+              </h1>
+
+              {billData.restaurantAddress && (
+                <p
+                  className="text-xs mt-1.5 max-w-xs leading-relaxed"
+                  style={{ color: "rgba(255,255,255,0.82)" }}
+                >
+                  {billData.restaurantAddress}
+                </p>
+              )}
+
+              {billData.restaurantPhone && (
+                <p
+                  className="text-xs mt-1 font-medium tabular-nums"
+                  style={{ color: "rgba(255,255,255,0.75)" }}
+                >
+                  {billData.restaurantPhone}
+                </p>
+              )}
+
+              {gstMeta.restaurantGstin && (
+                <p
+                  className="text-xs font-mono mt-2 px-3 py-0.5 rounded-full"
+                  style={{
+                    background: "rgba(255,255,255,0.14)",
+                    color: "#FFFFFF",
+                  }}
+                >
+                  GSTIN: {gstMeta.restaurantGstin}
+                </p>
+              )}
+
+              <p
+                className="text-xs font-extrabold uppercase tracking-widest mt-2.5"
+                style={{ color: "#FDBA74" }}
+              >
+                {gstMeta.docTitle}
+              </p>
+
+              {gstMeta.mode === "composition" && (
+                <p
+                  className="text-xs mt-1 max-w-xs leading-snug"
+                  style={{ color: "rgba(255,255,255,0.78)" }}
+                >
+                  {COMPOSITION_DECLARATION}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Compact Metadata Grid */}
+          {(hasOrderInfo || hasCustomerInfo) && (
+            <div className="px-5 pt-4 pb-2 space-y-2">
+              {hasOrderInfo && (
+                <div className="grid grid-cols-2 gap-2 text-xs">
                   {billData.orderNumber && (
-                    <div className="bg-white/[0.04] border border-white/[0.06] rounded-xl px-3.5 py-2.5">
-                      <div className="flex items-center gap-1.5 mb-0.5">
-                        <Hash className="w-3 h-3 text-amber-400/70" />
-                        <span className="text-[10px] uppercase tracking-wider text-gray-500 font-medium">
-                          Order Number
-                        </span>
+                    <div
+                      className="rounded-xl p-2.5 border"
+                      style={{ backgroundColor: subBg, borderColor: subBorder }}
+                    >
+                      <div className={`flex items-center gap-1 font-semibold uppercase tracking-wide ${textMuted}`}>
+                        <Hash className="w-3 h-3 text-[#EA580C]" />
+                        Bill No.
                       </div>
-                      <p className="text-sm font-semibold text-gray-200">
+                      <p className={`text-sm font-bold mt-0.5 tabular-nums truncate ${textPrimary}`}>
                         {billData.orderNumber}
                       </p>
                     </div>
                   )}
 
-                  {/* Order Type */}
                   {orderTypeLabel && (
-                    <div className="bg-white/[0.04] border border-white/[0.06] rounded-xl px-3.5 py-2.5">
-                      <div className="flex items-center gap-1.5 mb-0.5">
-                        <ShoppingBag className="w-3 h-3 text-blue-400/70" />
-                        <span className="text-[10px] uppercase tracking-wider text-gray-500 font-medium">
-                          Order Type
-                        </span>
-                      </div>
-                      <p className="text-sm font-semibold text-gray-200">
-                        {orderTypeLabel}
-                        {billData.tableNumber && (
-                          billData.orderType?.toLowerCase() === "room checkout"
-                            ? ` · Room ${billData.tableNumber}`
-                            : ` · T${billData.tableNumber}`
-                        )}
-                      </p>
-                    </div>
-                  )}
-
-                  {/* Order Amount */}
-                  <div className="bg-white/[0.04] border border-white/[0.06] rounded-xl px-3.5 py-2.5">
-                    <div className="flex items-center gap-1.5 mb-0.5">
-                      <span className="text-[10px] text-amber-400/70">💰</span>
-                      <span className="text-[10px] uppercase tracking-wider text-gray-500 font-medium">
-                        Order Amount
-                      </span>
-                    </div>
-                    <p className="text-sm font-bold text-amber-400">
-                      {billData.isNonChargeable
-                        ? `${currencySymbol}0.00`
-                        : `${currencySymbol} ${billData.total.toFixed(2)}`}
-                    </p>
-                  </div>
-
-                  {/* Date & Time */}
-                  {billData.orderDate && (
-                    <div className="bg-white/[0.04] border border-white/[0.06] rounded-xl px-3.5 py-2.5">
-                      <div className="flex items-center gap-1.5 mb-0.5">
-                        <Calendar className="w-3 h-3 text-green-400/70" />
-                        <span className="text-[10px] uppercase tracking-wider text-gray-500 font-medium">
-                          Date
-                        </span>
-                      </div>
-                      <p className="text-sm font-semibold text-gray-200">
-                        {billData.orderDate}
-                      </p>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Customer Details */}
-            {hasCustomerInfo && (
-              <div className="px-5 pb-3">
-                <div className="bg-gradient-to-r from-blue-500/[0.06] to-purple-500/[0.06] border border-white/[0.06] rounded-xl px-4 py-3">
-                  <p className="text-[10px] uppercase tracking-wider text-gray-500 font-medium mb-1.5">
-                    Customer Details
-                  </p>
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                    {billData.customerName && (
-                      <div className="flex items-center gap-2">
-                        <User className="w-3.5 h-3.5 text-blue-400/70" />
-                        <span className="text-sm font-medium text-gray-200">
-                          {billData.customerName}
-                        </span>
-                      </div>
-                    )}
-                    {billData.customerPhone && (
-                      <div className="flex items-center gap-2">
-                        <Phone className="w-3.5 h-3.5 text-green-400/70" />
-                        <span className="text-sm text-gray-300">
-                          {billData.customerPhone}
-                        </span>
-                      </div>
-                    )}
-                    {gstMeta.buyerGstin && (
-                      <span className="text-xs font-mono text-amber-300/90">
-                        Buyer GSTIN: {gstMeta.buyerGstin}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Divider */}
-            <div className="px-5">
-              <div className="border-t border-dashed border-white/10" />
-            </div>
-
-            {/* Items */}
-            <div className="px-5 py-4">
-              <div className="flex items-center justify-between mb-3">
-                <h2 className="text-xs font-semibold text-amber-400/80 uppercase tracking-widest">
-                  Order Details
-                </h2>
-                <span className="text-[10px] text-gray-500 font-medium">
-                  {totalItems} {totalItems === 1 ? "item" : "items"}
-                </span>
-              </div>
-              <div className="space-y-1">
-                {billData.items.map((item, idx) => {
-                  const itemTotal = item.price * item.quantity;
-                  return (
                     <div
-                      key={idx}
-                      className="flex items-center justify-between py-1.5 group"
+                      className="rounded-xl p-2.5 border"
+                      style={{ backgroundColor: subBg, borderColor: subBorder }}
                     >
-                      <div className="flex items-center gap-3 flex-1 min-w-0">
-                        <span className="flex-shrink-0 w-7 h-7 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-xs font-bold text-amber-400">
-                          {item.quantity}
-                        </span>
-                        <span className="text-sm text-gray-200 truncate">
-                          {item.name}
-                        </span>
+                      <div className={`flex items-center gap-1 font-semibold uppercase tracking-wide ${textMuted}`}>
+                        <ShoppingBag className="w-3 h-3 text-[#1D4ED8]" />
+                        Order Type
                       </div>
-                      <span className="text-sm font-medium text-gray-300 ml-3 tabular-nums">
-                        {currencySymbol}
-                        {itemTotal.toFixed(2)}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Divider */}
-            <div className="px-5">
-              <div className="border-t border-dashed border-white/10" />
-            </div>
-
-            {/* Totals */}
-            <div className="px-5 py-4 space-y-2">
-              {/* Subtotal */}
-              <div className="flex justify-between text-sm">
-                <span className="text-gray-400">Subtotal</span>
-                <span className="text-gray-300 tabular-nums">
-                  {currencySymbol}
-                  {billData.subtotal.toFixed(2)}
-                </span>
-              </div>
-
-              {/* Discount */}
-              {billData.discount && billData.discount > 0 && (
-                <div className="space-y-1">
-                  {billData.discountNotes ? (
-                    /* Detailed discount breakdown from discountNotes */
-                    billData.discountNotes.split(' + ').map((note, idx) => (
-                      <div key={idx} className="flex justify-between text-sm">
-                        <span className="text-emerald-400 flex items-center gap-1.5">
-                          {note.toLowerCase().includes('coupon') ? '🎟️' :
-                           note.toLowerCase().includes('pts') || note.toLowerCase().includes('redeemed') ? '⭐' :
-                           note.toLowerCase().includes('manual') ? '✏️' :
-                           note.toLowerCase().includes('%') ? '🏷️' : '🏷️'}{' '}
-                          {note.replace(/\(₹[\d.]+\)/, '').trim()}
-                        </span>
-                        <span className="text-emerald-400 tabular-nums">
-                          {(() => {
-                            const amountMatch = note.match(/₹([\d.]+)/);
-                            return amountMatch ? `-${currencySymbol}${parseFloat(amountMatch[1]).toFixed(2)}` : '';
-                          })()}
-                        </span>
-                      </div>
-                    ))
-                  ) : (
-                    /* Fallback: generic discount display */
-                    <div className="flex justify-between text-sm">
-                      <span className="text-emerald-400 flex items-center gap-1.5">
-                        🏷️{" "}
-                        {billData.promotionName
-                          ? `Promo (${billData.promotionName})`
-                          : billData.manualDiscountPercent
-                            ? `Discount (${billData.manualDiscountPercent}%)`
-                            : "Discount"}
-                      </span>
-                      <span className="text-emerald-400 tabular-nums">
-                        -{currencySymbol}
-                        {billData.discount.toFixed(2)}
-                      </span>
+                      <p className={`text-sm font-bold mt-0.5 truncate ${textPrimary}`}>
+                        {orderTypeLabel}
+                        {billData.tableNumber
+                          ? ` · ${formatLocationTag(billData.tableNumber)}`
+                          : ""}
+                      </p>
                     </div>
                   )}
-                  {/* Total discount summary line */}
-                  {billData.discountNotes && billData.discountNotes.includes('+') && (
-                    <div className="flex justify-between text-xs pt-0.5 border-t border-white/5">
-                      <span className="text-emerald-400/70">Total Savings</span>
-                      <span className="text-emerald-400/70 tabular-nums font-medium">
-                        -{currencySymbol}
-                        {billData.discount.toFixed(2)}
-                      </span>
+
+                  {(billData.orderDate || billData.customerName) && (
+                    <div
+                      className="col-span-2 rounded-xl p-2.5 border flex flex-wrap items-start justify-between gap-2"
+                      style={{ backgroundColor: subBg, borderColor: subBorder }}
+                    >
+                      {billData.orderDate && (
+                        <div className="min-w-0">
+                          <div className={`flex items-center gap-1 font-semibold uppercase tracking-wide ${textMuted}`}>
+                            <Calendar className="w-3 h-3 text-[#059669]" />
+                            Date &amp; Time
+                          </div>
+                          <p className={`text-xs sm:text-sm font-bold mt-0.5 tabular-nums ${textPrimary}`}>
+                            {billData.orderDate}
+                          </p>
+                        </div>
+                      )}
+                      {billData.customerName && (
+                        <div className={billData.orderDate ? "text-right min-w-0" : "min-w-0"}>
+                          <div className={`flex items-center gap-1 font-semibold uppercase tracking-wide ${billData.orderDate ? "justify-end" : ""} ${textMuted}`}>
+                            <User className="w-3 h-3 text-[#1D4ED8]" />
+                            Guest
+                          </div>
+                          <p className={`text-xs sm:text-sm font-bold mt-0.5 truncate ${textPrimary}`}>
+                            {billData.customerName}
+                          </p>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
               )}
 
-              {/* Tax breakdown */}
-              {gstMeta.showTax && gstMeta.cgst > 0 && (
-                <div className="flex justify-between text-sm">
-                  <span className="text-gray-400">{gstMeta.cgstLabel}</span>
-                  <span className="text-gray-300 tabular-nums">
-                    {currencySymbol}
-                    {gstMeta.cgst.toFixed(2)}
-                  </span>
-                </div>
-              )}
-              {gstMeta.showTax && gstMeta.sgst > 0 && (
-                <div className="flex justify-between text-sm">
-                  <span className="text-gray-400">{gstMeta.sgstLabel}</span>
-                  <span className="text-gray-300 tabular-nums">
-                    {currencySymbol}
-                    {gstMeta.sgst.toFixed(2)}
-                  </span>
-                </div>
-              )}
-
-              {/* Grand total */}
-              <div className="pt-2 border-t border-white/10">
-                <div className="flex justify-between items-center">
-                  <span className="text-lg font-bold text-white">Total</span>
-                  <div className="text-right">
-                    {billData.isNonChargeable ? (
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-medium px-2 py-0.5 bg-purple-500/20 text-purple-300 rounded-full border border-purple-500/30">
-                          Non-Chargeable
-                        </span>
-                        <span className="text-2xl font-bold text-white tabular-nums">
-                          {currencySymbol}0.00
-                        </span>
-                      </div>
-                    ) : (
-                      <span className="text-2xl font-bold bg-gradient-to-r from-amber-400 to-orange-400 bg-clip-text text-transparent tabular-nums">
-                        {currencySymbol}
-                        {billData.total.toFixed(2)}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Payment method badge */}
-              {paymentMethodLabel && (
-                <div className="flex justify-end pt-1">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-500/10 border border-emerald-500/20 rounded-full text-xs text-emerald-400">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    Paid via {paymentMethodLabel}
-                  </span>
-                </div>
-              )}
-
-              {/* Points Earned */}
-              {(billData.pointsEarned && billData.pointsEarned > 0) || (billData.totalLoyaltyPoints !== undefined) ? (
-                <div className="flex flex-col items-center gap-1.5 pt-2">
-                  {billData.pointsEarned && billData.pointsEarned > 0 && (
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-500/10 border border-amber-500/20 rounded-full text-xs text-amber-400">
-                      ⭐ You earned <strong>{billData.pointsEarned}</strong> loyalty points from this order!
+              {/* Extra customer row for phone / buyer GSTIN / name when no orderInfo grid */}
+              {((!hasOrderInfo && billData.customerName) ||
+                billData.customerPhone ||
+                gstMeta.buyerGstin) && (
+                <div
+                  className="rounded-xl px-3 py-2 border flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs"
+                  style={{ backgroundColor: subBg, borderColor: subBorder }}
+                >
+                  {!hasOrderInfo && billData.customerName && (
+                    <span className={`flex items-center gap-1.5 font-semibold ${textPrimary}`}>
+                      <User className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                      {billData.customerName}
                     </span>
                   )}
-                  {billData.totalLoyaltyPoints !== undefined && (
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-blue-500/10 border border-blue-500/20 rounded-full text-xs text-blue-400">
-                      🎁 Total Loyalty Balance: <strong>{billData.totalLoyaltyPoints}</strong> points
+                  {billData.customerPhone && (
+                    <span className={`flex items-center gap-1.5 tabular-nums ${textSecondary}`}>
+                      <Phone className="w-3.5 h-3.5 text-[#059669]" />
+                      {billData.customerPhone}
+                    </span>
+                  )}
+                  {gstMeta.buyerGstin && (
+                    <span
+                      className={`font-mono font-semibold ${
+                        isDark ? "text-amber-300" : "text-[#0F2547]"
+                      }`}
+                    >
+                      Buyer GSTIN: {gstMeta.buyerGstin}
                     </span>
                   )}
                 </div>
-              ) : null}
+              )}
             </div>
+          )}
 
-            {/* Footer */}
-            <div className="px-5 py-5 bg-gradient-to-b from-transparent to-white/[0.03]">
-              <div className="text-center mb-5">
-                <p className="text-sm text-gray-400">
-                  Thank you for dining with us! 🙏
-                </p>
-                <p className="text-xs text-gray-500 mt-1">
-                  — {billData.restaurantName}
-                </p>
-              </div>
-
-              {/* Action buttons */}
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  onClick={handleDownloadPdf}
-                  className="flex flex-col items-center gap-1.5 py-3 px-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.06] hover:border-amber-500/30 transition-all duration-300 group active:scale-95"
-                >
-                  <Download className="w-4 h-4 text-gray-400 group-hover:text-amber-400 transition-colors" />
-                  <span className="text-[10px] font-medium text-gray-400 group-hover:text-gray-300 transition-colors">
-                    Download
-                  </span>
-                </button>
-                <button
-                  onClick={handleShare}
-                  className="flex flex-col items-center gap-1.5 py-3 px-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.06] hover:border-blue-500/30 transition-all duration-300 group active:scale-95"
-                >
-                  {shareSuccess ? (
-                    <CheckCircle2 className="w-4 h-4 text-green-400" />
-                  ) : (
-                    <Share2 className="w-4 h-4 text-gray-400 group-hover:text-blue-400 transition-colors" />
-                  )}
-                  <span className="text-[10px] font-medium text-gray-400 group-hover:text-gray-300 transition-colors">
-                    {shareSuccess ? "Shared!" : "Share"}
-                  </span>
-                </button>
-                <button
-                  onClick={handleCopyBill}
-                  className="flex flex-col items-center gap-1.5 py-3 px-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.06] hover:border-purple-500/30 transition-all duration-300 group active:scale-95"
-                >
-                  {copied ? (
-                    <CheckCircle2 className="w-4 h-4 text-green-400" />
-                  ) : (
-                    <Copy className="w-4 h-4 text-gray-400 group-hover:text-purple-400 transition-colors" />
-                  )}
-                  <span className="text-[10px] font-medium text-gray-400 group-hover:text-gray-300 transition-colors">
-                    {copied ? "Copied!" : "Copy"}
-                  </span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Powered by footer */}
-          <div className="flex flex-col items-center justify-center mt-6 mb-4">
-            <p className="text-[10px] uppercase tracking-widest text-gray-500 font-medium mb-1.5">
-              Billed by
-            </p>
-            <img 
-              src={SwadeshiLogoImage} 
-              alt="Swadeshi Solutions" 
-              className="h-6 sm:h-7 object-contain opacity-80 hover:opacity-100 transition-opacity drop-shadow-sm"
+          {/* Perforated Ticket Notch Divider */}
+          <div className="relative py-2.5 flex items-center">
+            <div
+              className="w-5 h-5 rounded-full -ml-2.5 shrink-0 transition-colors duration-300"
+              style={{ backgroundColor: pageBg }}
+            />
+            <div
+              className="flex-1 border-t-2 border-dashed mx-1.5"
+              style={{ borderColor: dashColor }}
+            />
+            <div
+              className="w-5 h-5 rounded-full -mr-2.5 shrink-0 transition-colors duration-300"
+              style={{ backgroundColor: pageBg }}
             />
           </div>
+
+          {/* Line Items */}
+          <div className="px-5 py-1.5">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-xs font-extrabold text-[#EA580C] uppercase tracking-wider">
+                Order Items
+              </h2>
+              <span className={`text-xs font-semibold ${textMuted}`}>
+                {totalItems} {totalItems === 1 ? "item" : "items"}
+              </span>
+            </div>
+
+            <div className="space-y-2.5">
+              {billData.items.map((item, idx) => {
+                const itemTotal = item.price * item.quantity;
+                return (
+                  <div
+                    key={idx}
+                    className="flex items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                      <span
+                        className="flex-shrink-0 w-7 h-7 rounded-lg flex items-center justify-center text-xs font-extrabold border tabular-nums"
+                        style={{
+                          backgroundColor: isDark
+                            ? "rgba(234,88,12,0.18)"
+                            : "#FFF7ED",
+                          borderColor: isDark
+                            ? "rgba(234,88,12,0.38)"
+                            : "#FED7AA",
+                          color: "#EA580C",
+                        }}
+                      >
+                        {item.quantity}
+                      </span>
+                      <span className={`text-sm font-medium truncate ${textPrimary}`}>
+                        {item.name}
+                      </span>
+                    </div>
+                    <span className={`text-sm font-semibold tabular-nums shrink-0 ${textPrimary}`}>
+                      {currencySymbol}
+                      {itemTotal.toFixed(2)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Inner Divider */}
+          <div className="px-5 py-3">
+            <div
+              className="border-t border-dashed"
+              style={{ borderColor: dashColor }}
+            />
+          </div>
+
+          {/* Totals & Tax Breakdown */}
+          <div className="px-5 pb-3 space-y-2">
+            <div className="flex justify-between text-sm">
+              <span className={textSecondary}>Subtotal</span>
+              <span className={`font-semibold tabular-nums ${textPrimary}`}>
+                {currencySymbol}
+                {billData.subtotal.toFixed(2)}
+              </span>
+            </div>
+
+            {billData.discount !== undefined && billData.discount > 0 && (
+              <div className="space-y-1">
+                {billData.discountNotes ? (
+                  billData.discountNotes.split(" + ").map((note, idx) => (
+                    <div key={idx} className="flex justify-between text-xs gap-2">
+                      <span className="text-[#059669] font-semibold">
+                        {note.replace(/\(₹[\d.]+\)/, "").trim()}
+                      </span>
+                      <span className="text-[#059669] font-semibold tabular-nums shrink-0">
+                        {(() => {
+                          const amountMatch = note.match(/₹([\d.]+)/);
+                          return amountMatch
+                            ? `-${currencySymbol}${parseFloat(amountMatch[1]).toFixed(2)}`
+                            : "";
+                        })()}
+                      </span>
+                    </div>
+                  ))
+                ) : (
+                  <div className="flex justify-between text-xs gap-2">
+                    <span className="text-[#059669] font-semibold">
+                      {billData.promotionName
+                        ? `Promo (${billData.promotionName})`
+                        : billData.manualDiscountPercent
+                          ? `Discount (${billData.manualDiscountPercent}%)`
+                          : "Discount"}
+                    </span>
+                    <span className="text-[#059669] font-semibold tabular-nums shrink-0">
+                      -{currencySymbol}
+                      {billData.discount.toFixed(2)}
+                    </span>
+                  </div>
+                )}
+                {billData.discountNotes && billData.discountNotes.includes("+") && (
+                  <div
+                    className="flex justify-between text-xs pt-1 border-t"
+                    style={{ borderColor: subBorder }}
+                  >
+                    <span className="text-[#059669] font-bold">Total Savings</span>
+                    <span className="text-[#059669] font-bold tabular-nums">
+                      -{currencySymbol}
+                      {billData.discount.toFixed(2)}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {gstMeta.showTax && gstMeta.cgst > 0 && (
+              <div className="flex justify-between text-xs">
+                <span className={textSecondary}>{gstMeta.cgstLabel}</span>
+                <span className={`tabular-nums font-medium ${textPrimary}`}>
+                  {currencySymbol}
+                  {gstMeta.cgst.toFixed(2)}
+                </span>
+              </div>
+            )}
+            {gstMeta.showTax && gstMeta.sgst > 0 && (
+              <div className="flex justify-between text-xs">
+                <span className={textSecondary}>{gstMeta.sgstLabel}</span>
+                <span className={`tabular-nums font-medium ${textPrimary}`}>
+                  {currencySymbol}
+                  {gstMeta.sgst.toFixed(2)}
+                </span>
+              </div>
+            )}
+
+            {/* Grand Total */}
+            <div
+              className="pt-3 mt-2 border-t flex items-center justify-between gap-2"
+              style={{ borderColor: subBorder }}
+            >
+              <div>
+                <p className={`text-xs uppercase tracking-wider font-extrabold ${textMuted}`}>
+                  Grand Total
+                </p>
+                {billData.isNonChargeable ? (
+                  <p className="text-xs font-semibold text-purple-500">
+                    Non-Chargeable
+                  </p>
+                ) : paymentMethodLabel ? (
+                  <p className="text-xs font-semibold text-[#059669] flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Paid via {paymentMethodLabel}
+                  </p>
+                ) : null}
+              </div>
+
+              <span className="text-2xl font-black text-[#EA580C] tabular-nums">
+                {billData.isNonChargeable
+                  ? `${currencySymbol}0.00`
+                  : `${currencySymbol}${billData.total.toFixed(2)}`}
+              </span>
+            </div>
+          </div>
+
+          {/* Loyalty Rewards Card */}
+          {hasLoyalty && (
+            <div className="px-5 pt-1 pb-2">
+              <div
+                className="rounded-2xl p-3.5 border flex items-center justify-between gap-3"
+                style={{
+                  backgroundColor: isDark ? "rgba(5,150,105,0.14)" : "#ECFDF5",
+                  borderColor: isDark ? "rgba(16,185,129,0.35)" : "#A7F3D0",
+                }}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-[#059669]">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Loyalty Rewards
+                  </div>
+                  {typeof billData.totalLoyaltyPoints === "number" && (
+                    <p className={`text-xs mt-0.5 ${textSecondary}`}>
+                      Total balance:{" "}
+                      <strong className={`tabular-nums ${textPrimary}`}>
+                        {billData.totalLoyaltyPoints} pts
+                      </strong>
+                    </p>
+                  )}
+                </div>
+                {typeof billData.pointsEarned === "number" &&
+                  billData.pointsEarned > 0 && (
+                    <span
+                      className="shrink-0 px-3 py-1.5 rounded-xl text-xs font-black tabular-nums shadow-sm"
+                      style={{
+                        background: "linear-gradient(135deg, #059669, #047857)",
+                        color: "#FFFFFF",
+                      }}
+                    >
+                      +{billData.pointsEarned} pts
+                    </span>
+                  )}
+              </div>
+            </div>
+          )}
+
+          {/* Footer + Action Buttons */}
+          <div className="px-5 pt-3 pb-5 space-y-4">
+            <div className="text-center">
+              <p className={`text-xs font-semibold ${textSecondary}`}>
+                {isRoomOrder
+                  ? "Thank you for staying with us!"
+                  : "Thank you for dining with us!"}
+              </p>
+              <p className={`text-xs mt-0.5 ${textMuted}`}>
+                — {billData.restaurantName}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={handleDownloadPdf}
+                className="flex flex-col items-center gap-1 py-2.5 px-2 rounded-xl border text-xs font-bold transition-transform active:scale-95"
+                style={{
+                  backgroundColor: subBg,
+                  borderColor: subBorder,
+                  color: isDark ? "#E2E8F0" : "#0F2547",
+                }}
+              >
+                <Download className="w-4 h-4 text-[#EA580C]" />
+                <span>PDF</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleShare}
+                className="flex flex-col items-center gap-1 py-2.5 px-2 rounded-xl border text-xs font-bold transition-transform active:scale-95"
+                style={{
+                  backgroundColor: subBg,
+                  borderColor: subBorder,
+                  color: isDark ? "#E2E8F0" : "#0F2547",
+                }}
+              >
+                {shareSuccess ? (
+                  <CheckCircle2 className="w-4 h-4 text-[#059669]" />
+                ) : (
+                  <Share2 className="w-4 h-4 text-[#1D4ED8]" />
+                )}
+                <span>{shareSuccess ? "Shared!" : "Share"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCopyBill}
+                className="flex flex-col items-center gap-1 py-2.5 px-2 rounded-xl border text-xs font-bold transition-transform active:scale-95"
+                style={{
+                  backgroundColor: subBg,
+                  borderColor: subBorder,
+                  color: isDark ? "#E2E8F0" : "#0F2547",
+                }}
+              >
+                {copied ? (
+                  <CheckCircle2 className="w-4 h-4 text-[#059669]" />
+                ) : (
+                  <Copy className="w-4 h-4 text-[#059669]" />
+                )}
+                <span>{copied ? "Copied!" : "Copy"}</span>
+              </button>
+            </div>
+          </div>
         </div>
+      </div>
+
+      {/* High-contrast Billed By Footer Pill */}
+      <div
+        className="mt-5 inline-flex items-center gap-2 px-4 py-1.5 rounded-full border shadow-sm text-xs font-semibold transition-colors duration-300"
+        style={{ backgroundColor: cardBg, borderColor: cardBorder }}
+      >
+        <span className={`uppercase tracking-wider ${textMuted}`}>Billed by</span>
+        {!footerLogoFailed ? (
+          <img
+            src={SwadeshiLogoImage}
+            alt="Swadeshi Solutions"
+            onError={() => setFooterLogoFailed(true)}
+            className="h-5 object-contain"
+          />
+        ) : null}
+        <span className="font-extrabold">
+          <span style={{ color: isDark ? "#60A5FA" : "#1D4ED8" }}>Swadeshi</span>{" "}
+          <span style={{ color: "#EA580C" }}>Solutions</span>
+        </span>
       </div>
     </div>
   );

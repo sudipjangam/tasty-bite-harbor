@@ -17,6 +17,7 @@ import { GuestLang, getGuestTranslations } from "./venueI18n";
 interface OrderTrackerProps {
   orderId: string;
   sessionId?: string;
+  entityType?: "table" | "room";
   theme?: VenueThemeTokens;
   lang?: GuestLang;
   onCancelled?: () => void;
@@ -25,12 +26,14 @@ interface OrderTrackerProps {
 export const OrderTracker = ({
   orderId,
   sessionId,
+  entityType = "table",
   theme: providedTheme,
   lang = "en",
   onCancelled,
 }: OrderTrackerProps) => {
   const theme = providedTheme || resolveVenueTheme("classic_amber");
   const t = getGuestTranslations(lang);
+  const isRoom = entityType === "room";
 
   const [status, setStatus] = useState<string>("pending_approval");
   const [rejectedReason, setRejectedReason] = useState<string | null>(null);
@@ -195,7 +198,13 @@ export const OrderTracker = ({
     },
     {
       label: t.stepServed,
-      desc: t.stepServedDesc,
+      desc: isRoom
+        ? lang === "hi"
+          ? "आपके रूम में पहुँचा दिया गया। भोजन का आनंद लें!"
+          : lang === "mr"
+            ? "तुमच्या रूममध्ये पोहोचवले आहे. जेवणाचा आनंद घ्या!"
+            : "Delivered to your room. Enjoy your meal!"
+        : t.stepServedDesc,
       icon: CheckCircle2,
     },
   ];

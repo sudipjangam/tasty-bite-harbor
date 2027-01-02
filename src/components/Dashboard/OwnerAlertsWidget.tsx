@@ -12,11 +12,13 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import {
   Bell,
   BellOff,
+  BellRing,
   CalendarDays,
   Clock,
   ArrowRight,
   Check,
   AlertTriangle,
+  Receipt,
 } from 'lucide-react';
 
 interface OwnerNotification {
@@ -35,21 +37,55 @@ interface OwnerNotification {
  * Only renders for users with staff.view permission.
  */
 const OwnerAlertsWidget: React.FC = () => {
-  const { hasPermission } = useAuth();
+  const { hasPermission, isRole } = useAuth();
   const { restaurantId } = useRestaurantId();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
-  const isOwnerOrAdmin = hasPermission('staff.view' as any);
+  const SERVICE_ALERT_TYPES = ['table_call_waiter', 'table_request_bill'];
+  const isStaffAlertViewer =
+    hasPermission('staff.view' as any) ||
+    isRole('admin') ||
+    isRole('owner') ||
+    isRole('manager') ||
+    isRole('regional_manager');
+  const isServiceAlertViewer =
+    isStaffAlertViewer ||
+    hasPermission('rooms.view' as any) ||
+    hasPermission('reservations.view' as any);
+
+  const isRoomViewer = hasPermission('rooms.view' as any);
+  const serviceFallbackRoute = isRoomViewer ? '/rooms' : '/reservations';
+
+  const resolveNotificationUrl = (n: OwnerNotification) => {
+    if (n.action_url) {
+      if (n.action_url === '/rooms' && !isStaffAlertViewer && !isRoomViewer) {
+        return '/reservations';
+      }
+      return n.action_url;
+    }
+    if (SERVICE_ALERT_TYPES.includes(n.type)) {
+      return n.title?.toLowerCase().includes('room')
+        ? serviceFallbackRoute
+        : '/tables';
+    }
+    return isStaffAlertViewer ? '/staff' : serviceFallbackRoute;
+  };
 
   const { data: notifications = [], isLoading } = useQuery<OwnerNotification[]>({
-    queryKey: ['owner-notifications', restaurantId],
-    enabled: !!restaurantId && isOwnerOrAdmin,
+    queryKey: ['owner-notifications', restaurantId, isStaffAlertViewer],
+    enabled: !!restaurantId && isServiceAlertViewer,
     queryFn: async () => {
-      const { data, error } = await supabase
+      let query = supabase
         .from('owner_notifications')
         .select('*')
-        .eq('restaurant_id', restaurantId)
+        .eq('restaurant_id', restaurantId);
+
+      if (!isStaffAlertViewer) {
+        query = query.in('type', SERVICE_ALERT_TYPES);
+      }
+
+      const { data, error } = await query
         .order('created_at', { ascending: false })
         .limit(10);
 
@@ -81,6 +117,10 @@ const OwnerAlertsWidget: React.FC = () => {
         return <Clock className="h-4 w-4 text-amber-500" />;
       case 'missed_punch':
         return <Clock className="h-4 w-4 text-red-500" />;
+      case 'table_call_waiter':
+        return <BellRing className="h-4 w-4 text-emerald-500" />;
+      case 'table_request_bill':
+        return <Receipt className="h-4 w-4 text-orange-500" />;
       default:
         return <Bell className="h-4 w-4 text-blue-500" />;
     }
@@ -94,12 +134,16 @@ const OwnerAlertsWidget: React.FC = () => {
         return <Badge className="bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400 text-[10px]">Late</Badge>;
       case 'missed_punch':
         return <Badge className="bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400 text-[10px]">Missed</Badge>;
+      case 'table_call_waiter':
+        return <Badge className="bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400 text-[10px]">Service</Badge>;
+      case 'table_request_bill':
+        return <Badge className="bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400 text-[10px]">Bill</Badge>;
       default:
         return null;
     }
   };
 
-  if (!isOwnerOrAdmin) return null;
+  if (!isServiceAlertViewer) return null;
 
   return (
     <Card className="bg-white/80 dark:bg-gray-800/80 backdrop-blur-xl border-0 shadow-xl shadow-gray-200/50 dark:shadow-gray-900/50 rounded-3xl overflow-hidden">
@@ -110,7 +154,7 @@ const OwnerAlertsWidget: React.FC = () => {
               <AlertTriangle className="h-5 w-5 text-white" />
             </div>
             <span className="bg-gradient-to-r from-amber-600 to-orange-600 bg-clip-text text-transparent">
-              Staff Alerts
+              Alerts &amp; Requests
             </span>
             {unreadCount > 0 && (
               <Badge className="bg-red-500 text-white text-xs ml-1">{unreadCount} new</Badge>
@@ -120,7 +164,7 @@ const OwnerAlertsWidget: React.FC = () => {
             variant="ghost"
             size="sm"
             className="text-xs text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-900/20"
-            onClick={() => navigate('/staff')}
+            onClick={() => navigate(isStaffAlertViewer ? '/staff' : serviceFallbackRoute)}
           >
             View All
             <ArrowRight className="h-3 w-3 ml-1" />
@@ -133,9 +177,9 @@ const OwnerAlertsWidget: React.FC = () => {
         ) : notifications.length === 0 ? (
           <div className="text-center py-8">
             <BellOff className="h-10 w-10 mx-auto text-gray-300 dark:text-gray-600 mb-2" />
-            <p className="text-sm text-gray-500 dark:text-gray-400">No staff alerts</p>
+            <p className="text-sm text-gray-500 dark:text-gray-400">No alerts or requests</p>
             <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
-              You'll see leave requests & attendance issues here
+              Room requests, bill alerts &amp; staff updates appear here
             </p>
           </div>
         ) : (
@@ -151,7 +195,7 @@ const OwnerAlertsWidget: React.FC = () => {
                   }`}
                   onClick={() => {
                     if (!n.is_read) markReadMutation.mutate(n.id);
-                    navigate(n.action_url || '/staff');
+                    navigate(resolveNotificationUrl(n));
                   }}
                 >
                   <div className="mt-0.5 p-1.5 rounded-lg bg-white dark:bg-gray-700 shadow-sm">

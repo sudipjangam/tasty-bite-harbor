@@ -28,6 +28,7 @@ interface SubmitOrderRequest {
   customerName: string;
   customerPhone: string;
   specialInstructions?: string;
+  paymentPreference?: 'room_bill' | 'upi';
   sessionId?: string;
   items: OrderItem[];
   totalAmount?: number;
@@ -59,9 +60,17 @@ serve(async (req) => {
       customerName,
       customerPhone,
       specialInstructions,
+      paymentPreference,
       sessionId,
       items,
     } = requestBody;
+
+    const effectivePaymentPref: 'room_bill' | 'upi' =
+      entityType === 'room'
+        ? paymentPreference === 'upi'
+          ? 'upi'
+          : 'room_bill'
+        : 'upi';
 
     if (!restaurantId || !entityType || !entityId || !items || items.length === 0) {
       return new Response(
@@ -331,6 +340,28 @@ serve(async (req) => {
       }
     }
 
+    // For room service orders, link to active checked-in reservation when present (1 retry on transient error)
+    let activeReservationId: string | null = null;
+    if (entityType === 'room') {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const { data: activeRes, error: resErr } = await supabaseClient
+          .from('reservations')
+          .select('id')
+          .eq('restaurant_id', restaurantId)
+          .eq('room_id', entityId)
+          .eq('status', 'checked_in')
+          .order('start_time', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (!resErr) {
+          activeReservationId = activeRes?.id ?? null;
+          break;
+        }
+        console.warn(`Active reservation lookup attempt ${attempt + 1} failed:`, resErr.message);
+      }
+    }
+
     // Globally enforce staff approval for ALL restaurants:
     // Insert order in pending_approval state and do NOT insert kitchen_orders yet.
     const { data: order, error: orderError } = await supabaseClient
@@ -351,6 +382,7 @@ serve(async (req) => {
         delivery_notes: specialInstructions || null,
         table_id: entityType === 'table' ? entityId : null,
         room_id: entityType === 'room' ? entityId : null,
+        reservation_id: activeReservationId,
         entity_name: entityName,
         qr_session_id: validSessionId || null,
       })
@@ -366,6 +398,43 @@ serve(async (req) => {
         }),
         { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 500 }
       );
+    }
+
+    // Keep room_food_orders folio ledger in sync for room service orders (idempotent retry)
+    let folioLinked: boolean | undefined = entityType === 'room' ? false : undefined;
+    if (entityType === 'room') {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (attempt > 0) {
+          const { data: existingLedger } = await supabaseClient
+            .from('room_food_orders')
+            .select('id')
+            .eq('order_id', order.id)
+            .limit(1)
+            .maybeSingle();
+          if (existingLedger?.id) {
+            folioLinked = true;
+            break;
+          }
+        }
+
+        const { error: roomFoodErr } = await supabaseClient
+          .from('room_food_orders')
+          .insert({
+            restaurant_id: restaurantId,
+            room_id: entityId,
+            order_id: order.id,
+            customer_name: customerName,
+            items: orderItems,
+            total: calculatedTotal,
+            status: 'pending',
+          });
+
+        if (!roomFoodErr || roomFoodErr.code === '23505') {
+          folioLinked = true;
+          break;
+        }
+        console.error(`room_food_orders insert attempt ${attempt + 1} failed:`, roomFoodErr);
+      }
     }
 
     // Notify active restaurant staff via staff_notifications (type = 'qr_order_approval')
@@ -465,10 +534,17 @@ serve(async (req) => {
         status: order.status,
         kitchen_status: order.kitchen_status,
         sessionId: validSessionId || undefined,
+        folioLinked,
+        reservationLinked: entityType === 'room' ? Boolean(activeReservationId) : undefined,
         message: 'Order submitted and awaiting staff approval.',
         payment: {
-          required: true,
-          method: paymentSettings?.upi_id ? 'upi' : 'pending',
+          required: !(entityType === 'room' && effectivePaymentPref === 'room_bill'),
+          method:
+            entityType === 'room' && effectivePaymentPref === 'room_bill'
+              ? 'room_bill'
+              : paymentSettings?.upi_id
+                ? 'upi'
+                : 'pending',
           upi: paymentSettings
             ? {
                 id: paymentSettings.upi_id,

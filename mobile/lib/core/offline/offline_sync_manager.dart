@@ -783,7 +783,30 @@ class OfflineSyncManager {
         break;
 
       case 'room':
-        await _upsertOrUpdateTable(client, 'rooms', operation, clean);
+        if (operation == 'update' && clean['id'] != null) {
+          final expectedStatus = clean.remove('expected_status')?.toString();
+          final disallowStatus = clean.remove('disallow_status')?.toString();
+          final disallowStatusesRaw = clean.remove('disallow_statuses');
+          final roomId = clean.remove('id');
+          var query = client.from('rooms').update(clean).eq('id', roomId);
+          if (expectedStatus != null && expectedStatus.isNotEmpty) {
+            query = query.eq('status', expectedStatus);
+          }
+          if (disallowStatus != null && disallowStatus.isNotEmpty) {
+            query = query.neq('status', disallowStatus);
+          }
+          if (disallowStatusesRaw is List) {
+            for (final s in disallowStatusesRaw) {
+              final val = s?.toString() ?? '';
+              if (val.isNotEmpty) {
+                query = query.neq('status', val);
+              }
+            }
+          }
+          await query;
+        } else {
+          await _upsertOrUpdateTable(client, 'rooms', operation, clean);
+        }
         break;
 
       case 'room_reservation':
@@ -807,6 +830,15 @@ class OfflineSyncManager {
         await _upsertOrUpdateTable(
           client,
           'room_maintenance_requests',
+          operation,
+          clean,
+        );
+        break;
+
+      case 'lost_found_item':
+        await _upsertOrUpdateTable(
+          client,
+          'lost_found_items',
           operation,
           clean,
         );

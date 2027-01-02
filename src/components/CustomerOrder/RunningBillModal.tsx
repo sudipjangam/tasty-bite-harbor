@@ -19,6 +19,7 @@ import {
 import { DynamicUPIQRCode } from "./DynamicUPIQRCode";
 import { VenueThemeTokens, resolveVenueTheme } from "./venueTheme";
 import { GuestLang, getGuestTranslations } from "./venueI18n";
+import { formatEntityLabel } from "./entityLabel";
 
 export interface ActiveTableOrder {
   id: string;
@@ -120,7 +121,7 @@ export const RunningBillModal: React.FC<RunningBillModalProps> = ({
               </div>
               <div className="min-w-0">
                 <DialogTitle className={`text-base font-bold ${theme.textPrimary} truncate`}>
-                  {entityType === "room" ? t.room : t.table} {tableName} {t.bill}
+                  {formatEntityLabel(entityType, tableName, t.room, t.table)} {entityType === "room" ? "Folio" : t.bill}
                 </DialogTitle>
                 <DialogDescription className={`text-xs ${theme.textMuted} truncate`}>
                   {restaurantName}
@@ -140,7 +141,9 @@ export const RunningBillModal: React.FC<RunningBillModalProps> = ({
               No Active Orders Yet
             </h4>
             <p className={`text-xs ${theme.textMuted} max-w-xs mx-auto`}>
-              Your table currently has no orders in progress. Browse our menu to start ordering!
+              {entityType === "room"
+                ? "No in-room food orders yet. Browse our menu to start ordering!"
+                : "Your table currently has no orders in progress. Browse our menu to start ordering!"}
             </p>
             <Button
               onClick={() => {
@@ -251,6 +254,7 @@ export const RunningBillModal: React.FC<RunningBillModalProps> = ({
                   payeeName={upiPaymentData.payeeName || restaurantName}
                   orderNumber={`TAB-${tableName}`}
                   tableName={tableName}
+                  entityType={entityType}
                 />
               </div>
             )}

@@ -65,7 +65,7 @@ export const CartDrawer = ({
     <Sheet open={isOpen} onOpenChange={onClose}>
       <SheetContent
         side="bottom"
-        className={`h-[90vh] flex flex-col rounded-t-3xl border-t-4 ${theme.accentBorder} p-0 ${theme.surface} transition-transform duration-300`}
+        className={`h-[90vh] flex flex-col rounded-t-3xl border-t-4 ${theme.accentBorder} p-0 ${theme.surface} transition-transform duration-300 [&>button]:hidden`}
       >
         {/* Pull Handle */}
         <div className="flex justify-center pt-3 pb-2 shrink-0">

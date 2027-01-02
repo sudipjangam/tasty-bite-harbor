@@ -129,6 +129,15 @@ export interface GuestTranslations {
   addItem: string;
   updateItem: string;
   base: string;
+  deliverTo: string;
+  paymentOptionTitle: string;
+  addToRoomBillTitle: string;
+  addToRoomBillDesc: string;
+  recommended: string;
+  payNowUpiTitle: string;
+  payNowUpiDesc: string;
+  placeOrderRoomBill: string;
+  roomApprovalNotice: string;
 }
 
 const EN: GuestTranslations = {
@@ -256,6 +265,15 @@ const EN: GuestTranslations = {
   addItem: "Add Item",
   updateItem: "Update Item",
   base: "Base",
+  deliverTo: "Deliver to",
+  paymentOptionTitle: "Payment Option",
+  addToRoomBillTitle: "Add to Room Bill (Pay at Checkout)",
+  addToRoomBillDesc: "Linked directly to your stay folio.",
+  recommended: "Recommended",
+  payNowUpiTitle: "Pay Now via UPI (GPay / PhonePe / Paytm)",
+  payNowUpiDesc: "Instant settlement via QR code after confirmation.",
+  placeOrderRoomBill: "Place Order & Add to Room Bill",
+  roomApprovalNotice: "Your order will be confirmed by our front desk before preparation begins.",
 };
 
 const HI: GuestTranslations = {
@@ -382,6 +400,15 @@ const HI: GuestTranslations = {
   addItem: "आइटम जोड़ें",
   updateItem: "आइटम अपडेट करें",
   base: "सामान्य",
+  deliverTo: "यहाँ पहुँचाएं",
+  paymentOptionTitle: "भुगतान का विकल्प",
+  addToRoomBillTitle: "रूम बिल में जोड़ें (चेकआउट पर भुगतान)",
+  addToRoomBillDesc: "सीधे आपके स्टे फोलियो से जुड़ेगा।",
+  recommended: "अनुशंसित",
+  payNowUpiTitle: "अभी UPI से भुगतान करें (GPay / PhonePe / Paytm)",
+  payNowUpiDesc: "पुष्टि के बाद QR कोड से तुरंत भुगतान करें।",
+  placeOrderRoomBill: "ऑर्डर करें और रूम बिल में जोड़ें",
+  roomApprovalNotice: "तैयारी शुरू होने से पहले फ्रंट डेस्क आपके ऑर्डर की पुष्टि करेगा।",
 };
 
 const MR: GuestTranslations = {
@@ -508,6 +535,15 @@ const MR: GuestTranslations = {
   addItem: "पदार्थ जोडा",
   updateItem: "अपडेट करा",
   base: "सामान्य",
+  deliverTo: "येथे पोहोचवा",
+  paymentOptionTitle: "पेमेंट पर्याय",
+  addToRoomBillTitle: "रूम बिलामध्ये जोडा (चेकआउटवेळी भरा)",
+  addToRoomBillDesc: "थेट तुमच्या स्टे फोलिओशी जोडले जाईल.",
+  recommended: "शिफारस केलेले",
+  payNowUpiTitle: "आता UPI ने पैसे भरा (GPay / PhonePe / Paytm)",
+  payNowUpiDesc: "खात्री झाल्यानंतर QR कोडद्वारे त्वरित पेमेंट.",
+  placeOrderRoomBill: "ऑर्डर करा आणि रूम बिलात जोडा",
+  roomApprovalNotice: "जेवण तयार करण्यापूर्वी फ्रंट डेस्क तुमच्या ऑर्डरची खात्री करेल.",
 };
 
 const DICTIONARY: Record<GuestLang, GuestTranslations> = {

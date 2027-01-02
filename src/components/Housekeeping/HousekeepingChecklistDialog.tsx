@@ -9,23 +9,23 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
-import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   ChevronDown,
   ChevronUp,
   CheckCircle2,
-  Clock,
   Sparkles,
-  AlertTriangle,
-  Zap,
   Wrench,
   MinusCircle,
   Timer,
+  PackageSearch,
+  Zap,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { supabase } from "@/integrations/supabase/client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { toLocalYmd } from "@/utils/housekeepingUtils";
 
 interface CleaningSchedule {
   id: string;
@@ -42,7 +42,6 @@ interface CleaningSchedule {
 
 interface ChecklistPhase {
   name: string;
-  emoji: string;
   items: string[];
 }
 
@@ -52,37 +51,32 @@ interface HousekeepingChecklistDialogProps {
   schedule: CleaningSchedule | null;
 }
 
-// Streamlined Post-Checkout Checklist - 10 essential items
-const DEFAULT_CHECKLIST: ChecklistPhase[] = [
+export const DEFAULT_CHECKLIST: ChecklistPhase[] = [
   {
-    name: "STRIP & CLEAR",
-    emoji: "🗑️",
+    name: "Strip & Clear",
     items: [
       "Empty all trash bins & collect dirty linens",
-      "Check for lost items (under bed, drawers, closet)",
+      "Check under bed, drawers & closet for lost items",
     ],
   },
   {
-    name: "BEDROOM CLEAN",
-    emoji: "🛏️",
+    name: "Bedroom Clean",
     items: [
       "Make bed with fresh linens",
-      "Dust & sanitize all surfaces (remote, switches, handles)",
+      "Dust & sanitize surfaces (remote, switches, handles)",
       "Restock amenities & check closet/safe",
     ],
   },
   {
-    name: "BATHROOM CLEAN",
-    emoji: "🚿",
+    name: "Bathroom Clean",
     items: [
       "Deep clean toilet, shower & sink",
-      "Polish mirrors & chrome (streak-free)",
+      "Polish mirrors & chrome",
       "Stock fresh towels & toiletries",
     ],
   },
   {
-    name: "FINAL TOUCHES",
-    emoji: "✅",
+    name: "Final Touches",
     items: [
       "Vacuum/mop floors & set AC to 22°C",
       "Final visual inspection from doorway",
@@ -90,261 +84,274 @@ const DEFAULT_CHECKLIST: ChecklistPhase[] = [
   },
 ];
 
-// Item status type: checked, skipped (N/A), or unchecked
 type ItemStatus = "checked" | "skipped" | "unchecked";
 
-const HousekeepingChecklistDialog: React.FC<
-  HousekeepingChecklistDialogProps
-> = ({ open, onClose, schedule }) => {
+const HousekeepingChecklistDialog: React.FC<HousekeepingChecklistDialogProps> = ({
+  open,
+  onClose,
+  schedule,
+}) => {
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [expandedPhases, setExpandedPhases] = useState<number[]>([0, 1, 2, 3]); // All expanded by default
-  const [itemStatuses, setItemStatuses] = useState<Record<string, ItemStatus>>(
-    {}
-  );
+  const [expandedPhases, setExpandedPhases] = useState<number[]>([0, 1, 2, 3]);
+  const [itemStatuses, setItemStatuses] = useState<Record<string, ItemStatus>>({});
   const [conditionNotes, setConditionNotes] = useState("");
-  const [maintenanceIssues, setMaintenanceIssues] = useState<string[]>([]);
   const [newIssue, setNewIssue] = useState("");
+  const [newLostItem, setNewLostItem] = useState("");
+  const [creatingIssue, setCreatingIssue] = useState(false);
+  const [creatingLost, setCreatingLost] = useState(false);
   const [isStarted, setIsStarted] = useState(false);
-  const [showIssueInput, setShowIssueInput] = useState(false);
-
-  // Timer state
   const [elapsedTime, setElapsedTime] = useState(0);
-  const timerRef = useRef<NodeJS.Timeout | null>(null);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const startPromiseRef = useRef<Promise<void> | null>(null);
+  const issueBusyRef = useRef(false);
+  const lostBusyRef = useRef(false);
 
-  // Initialize from schedule if exists
   useEffect(() => {
-    if (
-      schedule?.checklist_completed &&
-      Array.isArray(schedule.checklist_completed)
-    ) {
-      const initialStatuses: Record<string, ItemStatus> = {};
+    if (!open || !schedule) return;
+    const init: Record<string, ItemStatus> = {};
+    if (Array.isArray(schedule.checklist_completed)) {
       schedule.checklist_completed.forEach((item: any) => {
-        if (item.key) {
-          initialStatuses[item.key] = item.skipped
-            ? "skipped"
-            : item.checked
-            ? "checked"
-            : "unchecked";
+        if (item?.key) {
+          init[item.key] = item.skipped ? "skipped" : item.checked ? "checked" : "unchecked";
         }
       });
-      setItemStatuses(initialStatuses);
     }
-
-    if (schedule?.status === "in_progress") {
+    setItemStatuses(init);
+    // Preserve saved condition notes when inspector opens the checklist
+    setConditionNotes((schedule as any).room_condition_notes || "");
+    setNewIssue("");
+    setNewLostItem("");
+    startPromiseRef.current = null;
+    if (schedule.status === "in_progress") {
       setIsStarted(true);
-      // Calculate elapsed time from actual_start_time
       if (schedule.actual_start_time) {
-        const startTime = new Date(schedule.actual_start_time).getTime();
-        const now = Date.now();
-        setElapsedTime(Math.floor((now - startTime) / 1000));
+        const diff = Math.floor((Date.now() - new Date(schedule.actual_start_time).getTime()) / 1000);
+        setElapsedTime(Math.max(0, diff));
+      } else {
+        setElapsedTime(0);
       }
+    } else {
+      setIsStarted(false);
+      setElapsedTime(0);
     }
-  }, [schedule]);
+  }, [schedule, open]);
 
-  // Timer effect
   useEffect(() => {
-    if (isStarted && schedule?.status !== "completed") {
-      timerRef.current = setInterval(() => {
-        setElapsedTime((prev) => prev + 1);
-      }, 1000);
+    if (open && isStarted && schedule?.status !== "completed") {
+      timerRef.current = setInterval(() => setElapsedTime((prev) => prev + 1), 1000);
     }
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
     };
-  }, [isStarted, schedule?.status]);
+  }, [open, isStarted, schedule?.status]);
 
-  // Format elapsed time as MM:SS
-  const formatTime = (seconds: number) => {
+  const formatTimer = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
     const secs = seconds % 60;
-    return `${mins.toString().padStart(2, "0")}:${secs
-      .toString()
-      .padStart(2, "0")}`;
+    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
   };
 
-  // Calculate progress (checked OR skipped items count as complete)
-  const totalItems = DEFAULT_CHECKLIST.reduce(
-    (acc, phase) => acc + phase.items.length,
-    0
-  );
+  const totalItems = DEFAULT_CHECKLIST.reduce((acc, p) => acc + p.items.length, 0);
   const completedCount = Object.values(itemStatuses).filter(
-    (s) => s === "checked" || s === "skipped"
+    (s) => s === "checked" || s === "skipped",
   ).length;
-  const progressPercent =
-    totalItems > 0 ? (completedCount / totalItems) * 100 : 0;
+  const progressPercent = totalItems > 0 ? Math.round((completedCount / totalItems) * 100) : 0;
 
-  const togglePhase = (index: number) => {
-    setExpandedPhases((prev) =>
-      prev.includes(index) ? prev.filter((i) => i !== index) : [...prev, index]
-    );
-  };
-
-  const setItemStatus = async (
-    phaseIndex: number,
-    itemIndex: number,
-    status: ItemStatus
-  ) => {
-    const key = `${phaseIndex}-${itemIndex}`;
-
-    // Auto-start cleaning when first item is interacted with
-    if (!isStarted && schedule?.status === "pending") {
-      startCleaningMutation.mutate();
-    }
-
-    setItemStatuses((prev) => ({ ...prev, [key]: status }));
-  };
-
-  const toggleItem = (phaseIndex: number, itemIndex: number) => {
-    const key = `${phaseIndex}-${itemIndex}`;
-    const currentStatus = itemStatuses[key] || "unchecked";
-    const newStatus = currentStatus === "checked" ? "unchecked" : "checked";
-    setItemStatus(phaseIndex, itemIndex, newStatus);
-  };
-
-  const skipItem = (phaseIndex: number, itemIndex: number) => {
-    const key = `${phaseIndex}-${itemIndex}`;
-    const currentStatus = itemStatuses[key] || "unchecked";
-    const newStatus = currentStatus === "skipped" ? "unchecked" : "skipped";
-    setItemStatus(phaseIndex, itemIndex, newStatus);
-  };
-
-  const completePhase = (phaseIndex: number) => {
-    const phase = DEFAULT_CHECKLIST[phaseIndex];
-    const updates: Record<string, ItemStatus> = {};
-
-    // Auto-start if not started
-    if (!isStarted && schedule?.status === "pending") {
-      startCleaningMutation.mutate();
-    }
-
-    phase.items.forEach((_, itemIndex) => {
-      const key = `${phaseIndex}-${itemIndex}`;
-      if (itemStatuses[key] !== "skipped") {
-        updates[key] = "checked";
-      }
-    });
-
-    setItemStatuses((prev) => ({ ...prev, ...updates }));
-
-    toast({
-      title: `✅ ${phase.name} Complete!`,
-      description: "Moving to next phase...",
-    });
-  };
-
-  const isPhaseComplete = (phaseIndex: number) => {
-    const phase = DEFAULT_CHECKLIST[phaseIndex];
-    return phase.items.every((_, itemIndex) => {
-      const status = itemStatuses[`${phaseIndex}-${itemIndex}`];
-      return status === "checked" || status === "skipped";
-    });
-  };
-
-  const addMaintenanceIssue = () => {
-    if (newIssue.trim()) {
-      setMaintenanceIssues((prev) => [...prev, newIssue.trim()]);
-      setNewIssue("");
-      setShowIssueInput(false);
-      toast({
-        title: "🔧 Issue Reported",
-        description: "Maintenance will be notified.",
-      });
-    }
-  };
-
-  // Start cleaning mutation
   const startCleaningMutation = useMutation({
     mutationFn: async () => {
       if (!schedule) return;
-
       const { error } = await supabase
         .from("room_cleaning_schedules")
-        .update({
-          status: "in_progress",
-          actual_start_time: new Date().toISOString(),
-        })
+        .update({ status: "in_progress", actual_start_time: new Date().toISOString() })
         .eq("id", schedule.id);
-
       if (error) throw error;
     },
     onSuccess: () => {
       setIsStarted(true);
-      setElapsedTime(0);
       queryClient.invalidateQueries({ queryKey: ["cleaning-schedules"] });
-      toast({
-        title: "⏱️ Timer Started",
-        description: "Good luck! Complete all tasks to finish.",
-      });
-    },
-    onError: () => {
-      toast({
-        variant: "destructive",
-        title: "Error",
-        description: "Failed to start cleaning task.",
-      });
+      queryClient.invalidateQueries({ queryKey: ["housekeeping_tasks"] });
     },
   });
 
-  // Complete cleaning mutation
-  const completeCleaningMutation = useMutation({
-    mutationFn: async () => {
-      if (!schedule) return;
-
-      // Build checklist data with statuses
-      const checklistData = DEFAULT_CHECKLIST.flatMap((phase, phaseIndex) =>
-        phase.items.map((item, itemIndex) => {
-          const key = `${phaseIndex}-${itemIndex}`;
-          const status = itemStatuses[key] || "unchecked";
-          return {
-            key,
-            phase: phase.name,
-            item: item,
-            checked: status === "checked",
-            skipped: status === "skipped",
-            completedAt:
-              status !== "unchecked" ? new Date().toISOString() : null,
-          };
-        })
-      );
-
-      // Combine notes with maintenance issues
-      const allNotes = [
-        conditionNotes,
-        maintenanceIssues.length > 0
-          ? `\n🔧 MAINTENANCE ISSUES:\n${maintenanceIssues
-              .map((i) => `• ${i}`)
-              .join("\n")}`
-          : "",
-      ]
-        .filter(Boolean)
-        .join("\n");
-
-      const { error: scheduleError } = await supabase
-        .from("room_cleaning_schedules")
-        .update({
-          status: "completed",
-          actual_end_time: new Date().toISOString(),
-          checklist_completed: checklistData,
-          room_condition_notes: allNotes || null,
-        })
-        .eq("id", schedule.id);
-
-      if (scheduleError) throw scheduleError;
-
-      const { error: roomError } = await supabase
-        .from("rooms")
-        .update({ status: "available" })
-        .eq("id", schedule.room_id);
-
-      if (roomError) throw roomError;
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["cleaning-schedules"] });
-      queryClient.invalidateQueries({ queryKey: ["rooms-status"] });
+  const triggerStartIfNeeded = () => {
+    if (isStarted || schedule?.status !== "pending" || startPromiseRef.current) return;
+    const p = startCleaningMutation.mutateAsync().catch(() => {
       toast({
-        title: "🎉 Cleaning Complete!",
-        description: `Room ready in ${formatTime(elapsedTime)}. Great job!`,
+        variant: "destructive",
+        title: "Could not auto-start timer",
+        description: "Checklist still saved locally; try checking another item to retry.",
+      });
+    }).finally(() => {
+      startPromiseRef.current = null;
+    });
+    startPromiseRef.current = p;
+  };
+
+  const setItemStatus = (phaseIndex: number, itemIndex: number, status: ItemStatus) => {
+    const key = `${phaseIndex}-${itemIndex}`;
+    triggerStartIfNeeded();
+    setItemStatuses((prev) => ({ ...prev, [key]: status }));
+  };
+
+  const completePhase = (phaseIndex: number) => {
+    const phase = DEFAULT_CHECKLIST[phaseIndex];
+    triggerStartIfNeeded();
+    const updates: Record<string, ItemStatus> = {};
+    phase.items.forEach((_, idx) => {
+      const k = `${phaseIndex}-${idx}`;
+      if (itemStatuses[k] !== "skipped") updates[k] = "checked";
+    });
+    setItemStatuses((prev) => ({ ...prev, ...updates }));
+  };
+
+  // REAL DB insert into room_maintenance_requests (guarded against Enter spam)
+  const handleCreateMaintenanceTicket = async () => {
+    if (!schedule || !newIssue.trim() || issueBusyRef.current) return;
+    issueBusyRef.current = true;
+    setCreatingIssue(true);
+    try {
+      const { error } = await supabase.from("room_maintenance_requests").insert({
+        restaurant_id: schedule.restaurant_id,
+        room_id: schedule.room_id,
+        title: newIssue.trim().slice(0, 80),
+        description: `Reported during housekeeping checklist for ${schedule.rooms?.name || "Room"}: ${newIssue.trim()}`,
+        request_type: "other",
+        priority: "high",
+        status: "open",
+      });
+      if (error) throw error;
+      queryClient.invalidateQueries({ queryKey: ["maintenance-requests"] });
+      queryClient.invalidateQueries({ queryKey: ["maintenance-requests-open"] });
+      queryClient.invalidateQueries({ queryKey: ["hk-summary-maint"] });
+      setNewIssue("");
+      toast({
+        title: "Maintenance Ticket Created",
+        description: "Logged as Open in Maintenance tab.",
+      });
+    } catch (err: any) {
+      toast({
+        variant: "destructive",
+        title: "Error",
+        description: err.message || "Failed to log maintenance ticket.",
+      });
+    } finally {
+      issueBusyRef.current = false;
+      setCreatingIssue(false);
+    }
+  };
+
+  // REAL DB insert into lost_found_items (guarded against Enter spam)
+  const handleLogLostItem = async () => {
+    if (!schedule || !newLostItem.trim() || lostBusyRef.current) return;
+    lostBusyRef.current = true;
+    setCreatingLost(true);
+    try {
+      const { error } = await supabase.from("lost_found_items").insert({
+        restaurant_id: schedule.restaurant_id,
+        room_id: schedule.room_id,
+        item_name: newLostItem.trim(),
+        found_location: schedule.rooms?.name || "Guest Room",
+        found_date: toLocalYmd(),
+        status: "stored",
+        notes: "Logged during housekeeping checklist",
+      });
+      if (error) throw error;
+      queryClient.invalidateQueries({ queryKey: ["lost-found-items"] });
+      setNewLostItem("");
+      toast({
+        title: "Lost Item Logged",
+        description: "Added to Lost & Found tab.",
+      });
+    } catch (err: any) {
+      toast({
+        variant: "destructive",
+        title: "Error",
+        description: err.message || "Failed to log lost item.",
+      });
+    } finally {
+      lostBusyRef.current = false;
+      setCreatingLost(false);
+    }
+  };
+
+  const buildChecklistJson = () =>
+    DEFAULT_CHECKLIST.flatMap((phase, pi) =>
+      phase.items.map((item, ii) => {
+        const key = `${pi}-${ii}`;
+        const st = itemStatuses[key] || "unchecked";
+        return {
+          key,
+          phase: phase.name,
+          item,
+          checked: st === "checked",
+          skipped: st === "skipped",
+          completedAt: st !== "unchecked" ? new Date().toISOString() : null,
+        };
+      }),
+    );
+
+  // Optional completion: allows Send to Inspect OR Mark Ready directly without blocking room status!
+  const finishMutation = useMutation({
+    mutationFn: async (targetStatus: "inspected" | "completed") => {
+      if (!schedule) return;
+      // Wait for any in-flight auto-start update so it can never overwrite completed/inspected
+      if (startPromiseRef.current) {
+        await startPromiseRef.current;
+      }
+      const nowIso = new Date().toISOString();
+      const updatePayload: any = {
+        status: targetStatus,
+        checklist_completed: buildChecklistJson(),
+        room_condition_notes: conditionNotes.trim() || null,
+        updated_at: nowIso,
+      };
+      if (targetStatus === "completed") {
+        updatePayload.actual_end_time = nowIso;
+      } else {
+        updatePayload.inspected_at = null;
+      }
+
+      const { error: schedErr } = await supabase
+        .from("room_cleaning_schedules")
+        .update(updatePayload)
+        .eq("id", schedule.id);
+      if (schedErr) throw schedErr;
+
+      let roomUpdated = true;
+      if (targetStatus === "completed") {
+        const { data: updatedRooms, error: roomErr } = await supabase
+          .from("rooms")
+          .update({ status: "available" })
+          .eq("id", schedule.room_id)
+          .neq("status", "occupied")
+          .select("id");
+        if (roomErr) throw roomErr;
+        roomUpdated = !!updatedRooms && updatedRooms.length > 0;
+      }
+      return { targetStatus, roomUpdated };
+    },
+    onSuccess: (result) => {
+      const targetStatus = result?.targetStatus;
+      const roomUpdated = result?.roomUpdated ?? true;
+      queryClient.invalidateQueries({ queryKey: ["cleaning-schedules"] });
+      queryClient.invalidateQueries({ queryKey: ["cleaning-board"] });
+      queryClient.invalidateQueries({ queryKey: ["hk-summary-schedules"] });
+      queryClient.invalidateQueries({ queryKey: ["hk-summary-rooms"] });
+      queryClient.invalidateQueries({ queryKey: ["housekeeping_tasks"] });
+      queryClient.invalidateQueries({ queryKey: ["rooms-status"] });
+      queryClient.invalidateQueries({ queryKey: ["rooms"] });
+      toast({
+        title:
+          targetStatus === "completed"
+            ? (roomUpdated ? "Room Marked Ready" : "Checklist Saved (Room Occupied)")
+            : "Sent for Inspection",
+        description:
+          targetStatus === "completed"
+            ? (roomUpdated
+                ? `${schedule?.rooms?.name || "Room"} is now available on Front Desk.`
+                : "Task closed, but room stayed Occupied because a guest is checked in.")
+            : "Waiting for manager approval.",
       });
       onClose();
     },
@@ -352,201 +359,141 @@ const HousekeepingChecklistDialog: React.FC<
       toast({
         variant: "destructive",
         title: "Error",
-        description: "Failed to complete cleaning task.",
+        description: "Failed to save checklist status.",
       });
     },
   });
-
-  const handleCompleteCleaning = () => {
-    if (progressPercent < 100) {
-      toast({
-        variant: "destructive",
-        title: "Incomplete Checklist",
-        description: "Complete or skip all items before marking as done.",
-      });
-      return;
-    }
-    completeCleaningMutation.mutate();
-  };
 
   if (!schedule) return null;
 
   return (
     <Dialog open={open} onOpenChange={(isOpen) => !isOpen && onClose()}>
-      <DialogContent className="max-w-2xl max-h-[90vh] flex flex-col">
-        <DialogHeader className="flex-shrink-0 pb-2">
-          {/* Header with Timer */}
-          <div className="flex items-center justify-between pr-10">
-            <DialogTitle className="text-xl font-bold flex items-center gap-2">
-              <Sparkles className="h-5 w-5 text-purple-500" />
-              Post-Checkout Checklist
-            </DialogTitle>
-            <div className="flex items-center gap-2">
-              {/* Live Timer */}
-              {isStarted && (
-                <Badge className="bg-gradient-to-r from-blue-500 to-purple-500 text-white font-mono text-lg px-3 py-1 animate-pulse">
-                  <Timer className="h-4 w-4 mr-1" />
-                  {formatTime(elapsedTime)}
-                </Badge>
-              )}
-              <Badge
-                className={`${
-                  schedule.status === "completed"
-                    ? "bg-green-500"
-                    : schedule.status === "in_progress"
-                    ? "bg-blue-500"
-                    : "bg-orange-500"
-                } text-white`}
+      <DialogContent className="max-w-2xl max-h-[92vh] p-0 gap-0 overflow-hidden rounded-2xl flex flex-col">
+        {/* Swadeshi Navy Header */}
+        <DialogHeader
+          className="px-5 py-4 text-white shrink-0"
+          style={{
+            background: "linear-gradient(135deg, #0f2547 0%, #1e3a8a 65%, #1d4ed8 100%)",
+            color: "#ffffff",
+          }}
+        >
+          <div className="flex items-center justify-between gap-2 pr-6">
+            <div className="min-w-0">
+              <DialogTitle
+                className="text-lg font-extrabold flex items-center gap-2 text-white"
+                style={{ color: "#ffffff" }}
               >
-                {schedule.status === "in_progress"
-                  ? "🔄 In Progress"
-                  : schedule.status}
-              </Badge>
+                <Sparkles className="h-5 w-5 text-orange-400" />
+                {schedule.rooms?.name || "Room"} — Cleaning Checklist
+              </DialogTitle>
+              <p className="text-xs text-blue-100 mt-0.5">
+                Optional checklist ({completedCount}/{totalItems} done) — never blocks marking room Ready
+              </p>
             </div>
-          </div>
-
-          {/* Room Info */}
-          <div className="mt-2 p-3 bg-gradient-to-r from-gray-50 to-gray-100 dark:from-gray-800 dark:to-gray-900 rounded-lg">
-            <p className="text-sm font-medium">🏠 {schedule.rooms?.name}</p>
-            <p className="text-xs text-gray-500">{schedule.notes}</p>
-          </div>
-
-          {/* Progress Bar */}
-          <div className="mt-4 space-y-2">
-            <div className="flex items-center justify-between text-sm">
-              <span className="font-medium">Progress</span>
-              <span className="text-gray-500">
-                {completedCount}/{totalItems} items (
-                {Math.round(progressPercent)}%)
+            {isStarted && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/15 font-mono text-xs font-extrabold text-white shrink-0">
+                <Timer className="h-3.5 w-3.5" />
+                {formatTimer(elapsedTime)}
               </span>
-            </div>
-            <Progress
-              value={progressPercent}
-              className={`h-3 ${progressPercent === 100 ? "bg-green-200" : ""}`}
-            />
+            )}
           </div>
+          <Progress value={progressPercent} className="h-2 mt-3 bg-white/20" />
         </DialogHeader>
 
-        <ScrollArea
-          className="flex-1 overflow-y-auto pr-4 mt-2"
-          style={{ maxHeight: "calc(90vh - 300px)" }}
-        >
+        <ScrollArea className="flex-1 overflow-y-auto px-5 py-4" style={{ maxHeight: "calc(92vh - 200px)" }}>
           <div className="space-y-3">
-            {DEFAULT_CHECKLIST.map((phase, phaseIndex) => {
-              const isExpanded = expandedPhases.includes(phaseIndex);
-              const phaseComplete = isPhaseComplete(phaseIndex);
-              const phaseItemCount = phase.items.length;
-              const phaseCompletedCount = phase.items.filter((_, i) => {
-                const status = itemStatuses[`${phaseIndex}-${i}`];
-                return status === "checked" || status === "skipped";
+            {DEFAULT_CHECKLIST.map((phase, pi) => {
+              const expanded = expandedPhases.includes(pi);
+              const doneInPhase = phase.items.filter((_, ii) => {
+                const s = itemStatuses[`${pi}-${ii}`];
+                return s === "checked" || s === "skipped";
               }).length;
+              const phaseDone = doneInPhase === phase.items.length;
 
               return (
                 <div
-                  key={phaseIndex}
-                  className={`border rounded-xl overflow-hidden transition-all ${
-                    phaseComplete
-                      ? "border-green-400 bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-900/20 dark:to-emerald-900/20"
-                      : "border-gray-200 dark:border-gray-700"
+                  key={phase.name}
+                  className={`rounded-xl border overflow-hidden ${
+                    phaseDone
+                      ? "border-emerald-300 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20"
+                      : "border-slate-200 dark:border-slate-700"
                   }`}
                 >
-                  {/* Phase Header */}
-                  <div className="flex items-center justify-between p-3 hover:bg-gray-50/50 dark:hover:bg-gray-800/50">
+                  <div className="px-3 py-2.5 flex items-center justify-between gap-2 bg-slate-50/80 dark:bg-slate-800/50">
                     <button
-                      onClick={() => togglePhase(phaseIndex)}
-                      className="flex items-center gap-2 flex-1"
+                      type="button"
+                      onClick={() =>
+                        setExpandedPhases((prev) =>
+                          prev.includes(pi) ? prev.filter((x) => x !== pi) : [...prev, pi],
+                        )
+                      }
+                      className="flex items-center gap-2 text-left flex-1"
                     >
-                      <span className="text-xl">{phase.emoji}</span>
-                      <span className="font-medium text-sm">{phase.name}</span>
-                      <span className="text-xs text-gray-400">
-                        ({phaseCompletedCount}/{phaseItemCount})
+                      <span className="text-xs font-extrabold uppercase tracking-wider text-[#0f2547] dark:text-white">
+                        {phase.name}
                       </span>
-                      {phaseComplete && (
-                        <CheckCircle2 className="h-4 w-4 text-green-500" />
-                      )}
+                      <span className="text-[11px] font-bold text-slate-400">
+                        {doneInPhase}/{phase.items.length}
+                      </span>
+                      {phaseDone && <CheckCircle2 className="h-4 w-4 text-emerald-600" />}
                     </button>
-
-                    <div className="flex items-center gap-2">
-                      {/* Quick Complete Phase Button */}
-                      {!phaseComplete && (
+                    <div className="flex items-center gap-1.5">
+                      {!phaseDone && (
                         <Button
                           size="sm"
                           variant="ghost"
-                          onClick={() => completePhase(phaseIndex)}
-                          className="h-7 px-2 text-xs bg-green-100 hover:bg-green-200 text-green-700"
+                          onClick={() => completePhase(pi)}
+                          className="h-6 px-2 text-[11px] font-bold bg-emerald-100 hover:bg-emerald-200 text-emerald-800 rounded-lg"
                         >
                           <Zap className="h-3 w-3 mr-1" />
-                          Complete All
+                          All
                         </Button>
                       )}
-                      {isExpanded ? (
-                        <ChevronUp className="h-4 w-4" />
+                      {expanded ? (
+                        <ChevronUp className="h-4 w-4 text-slate-400" />
                       ) : (
-                        <ChevronDown className="h-4 w-4" />
+                        <ChevronDown className="h-4 w-4 text-slate-400" />
                       )}
                     </div>
                   </div>
-
-                  {/* Phase Items */}
-                  {isExpanded && (
-                    <div className="px-4 pb-4 space-y-2">
-                      {phase.items.map((item, itemIndex) => {
-                        const key = `${phaseIndex}-${itemIndex}`;
-                        const status = itemStatuses[key] || "unchecked";
-                        const isChecked = status === "checked";
-                        const isSkipped = status === "skipped";
-
+                  {expanded && (
+                    <div className="p-2.5 space-y-1.5">
+                      {phase.items.map((item, ii) => {
+                        const key = `${pi}-${ii}`;
+                        const st = itemStatuses[key] || "unchecked";
                         return (
                           <div
-                            key={itemIndex}
-                            className={`flex items-center gap-3 p-2 rounded-lg transition-all ${
-                              isChecked
-                                ? "bg-green-100 dark:bg-green-900/30"
-                                : isSkipped
-                                ? "bg-gray-100 dark:bg-gray-800"
-                                : "hover:bg-gray-100 dark:hover:bg-gray-700"
+                            key={key}
+                            className={`flex items-center gap-2.5 p-2 rounded-lg text-xs ${
+                              st === "checked"
+                                ? "bg-emerald-50 dark:bg-emerald-950/30"
+                                : st === "skipped"
+                                  ? "bg-slate-100 dark:bg-slate-800 opacity-75"
+                                  : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
                             }`}
                           >
-                            {/* Checkbox */}
                             <Checkbox
-                              checked={isChecked}
+                              checked={st === "checked"}
+                              disabled={st === "skipped"}
                               onCheckedChange={() =>
-                                toggleItem(phaseIndex, itemIndex)
+                                setItemStatus(pi, ii, st === "checked" ? "unchecked" : "checked")
                               }
-                              className="mt-0.5"
-                              disabled={isSkipped}
                             />
-
-                            {/* Item Text */}
                             <span
-                              className={`text-sm flex-1 ${
-                                isChecked ? "line-through text-gray-500" : ""
-                              } ${
-                                isSkipped
-                                  ? "line-through text-gray-400 italic"
-                                  : ""
-                              }`}
+                              className={`flex-1 ${st !== "unchecked" ? "line-through text-slate-400" : "text-slate-700 dark:text-slate-200"}`}
                             >
                               {item}
-                              {isSkipped && (
-                                <span className="ml-2 text-xs">(N/A)</span>
-                              )}
                             </span>
-
-                            {/* N/A Skip Button */}
                             <Button
                               size="sm"
                               variant="ghost"
-                              onClick={() => skipItem(phaseIndex, itemIndex)}
-                              className={`h-6 px-2 text-xs ${
-                                isSkipped
-                                  ? "bg-amber-100 text-amber-700"
-                                  : "text-gray-400 hover:text-amber-600"
-                              }`}
-                              title="Mark as Not Applicable"
+                              onClick={() =>
+                                setItemStatus(pi, ii, st === "skipped" ? "unchecked" : "skipped")
+                              }
+                              className="h-6 px-2 text-[10px] font-bold rounded-md text-slate-500"
                             >
-                              <MinusCircle className="h-3 w-3" />
-                              <span className="ml-1">N/A</span>
+                              <MinusCircle className="h-3 w-3 mr-1" />
+                              {st === "skipped" ? "Undo" : "N/A"}
                             </Button>
                           </div>
                         );
@@ -556,98 +503,93 @@ const HousekeepingChecklistDialog: React.FC<
                 </div>
               );
             })}
-          </div>
 
-          {/* Report Issue Section */}
-          <div className="mt-4 p-3 border border-amber-200 rounded-xl bg-amber-50 dark:bg-amber-900/20">
-            <div className="flex items-center justify-between">
-              <label className="text-sm font-medium flex items-center gap-2">
-                <Wrench className="h-4 w-4 text-amber-600" />
-                Report Maintenance Issue
-              </label>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => setShowIssueInput(!showIssueInput)}
-                className="h-7 px-2 text-xs bg-amber-100 hover:bg-amber-200 text-amber-700"
-              >
-                + Add Issue
-              </Button>
+            {/* Live Ticket & Lost-Item Quick Actions */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div className="rounded-xl border border-orange-200 dark:border-orange-900 bg-orange-50/70 dark:bg-orange-950/25 p-3 space-y-2">
+                <p className="text-xs font-extrabold text-[#c2410c] dark:text-orange-300 flex items-center gap-1.5">
+                  <Wrench className="h-3.5 w-3.5" />
+                  Report Broken Item
+                </p>
+                <div className="flex gap-1.5">
+                  <Input
+                    value={newIssue}
+                    onChange={(e) => setNewIssue(e.target.value)}
+                    placeholder="e.g., Shower leaking"
+                    className="h-8 text-xs rounded-lg bg-white dark:bg-slate-900"
+                    onKeyDown={(e) => e.key === "Enter" && handleCreateMaintenanceTicket()}
+                  />
+                  <Button
+                    size="sm"
+                    disabled={!newIssue.trim() || creatingIssue}
+                    onClick={handleCreateMaintenanceTicket}
+                    className="h-8 rounded-lg bg-[#ea580c] hover:bg-[#c2410c] text-white text-xs font-bold"
+                  >
+                    Log
+                  </Button>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/70 dark:bg-blue-950/25 p-3 space-y-2">
+                <p className="text-xs font-extrabold text-[#1e3a8a] dark:text-blue-300 flex items-center gap-1.5">
+                  <PackageSearch className="h-3.5 w-3.5" />
+                  Log Lost &amp; Found
+                </p>
+                <div className="flex gap-1.5">
+                  <Input
+                    value={newLostItem}
+                    onChange={(e) => setNewLostItem(e.target.value)}
+                    placeholder="e.g., USB-C Charger"
+                    className="h-8 text-xs rounded-lg bg-white dark:bg-slate-900"
+                    onKeyDown={(e) => e.key === "Enter" && handleLogLostItem()}
+                  />
+                  <Button
+                    size="sm"
+                    disabled={!newLostItem.trim() || creatingLost}
+                    onClick={handleLogLostItem}
+                    className="h-8 rounded-lg bg-[#1e3a8a] hover:bg-[#0f2547] text-white text-xs font-bold"
+                  >
+                    Log
+                  </Button>
+                </div>
+              </div>
             </div>
 
-            {showIssueInput && (
-              <div className="mt-2 flex gap-2">
-                <input
-                  type="text"
-                  placeholder="e.g., Leaking faucet, broken AC..."
-                  value={newIssue}
-                  onChange={(e) => setNewIssue(e.target.value)}
-                  className="flex-1 px-3 py-1.5 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-400"
-                  onKeyDown={(e) => e.key === "Enter" && addMaintenanceIssue()}
-                />
-                <Button
-                  size="sm"
-                  onClick={addMaintenanceIssue}
-                  className="bg-amber-500 hover:bg-amber-600 text-white"
-                >
-                  Report
-                </Button>
-              </div>
-            )}
-
-            {maintenanceIssues.length > 0 && (
-              <div className="mt-2 space-y-1">
-                {maintenanceIssues.map((issue, i) => (
-                  <div
-                    key={i}
-                    className="flex items-center gap-2 text-sm text-amber-700"
-                  >
-                    <span>🔧</span>
-                    <span>{issue}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Condition Notes */}
-          <div className="mt-4 space-y-2">
-            <label className="text-sm font-medium flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 text-amber-500" />
-              Additional Notes (Optional)
-            </label>
-            <Textarea
-              placeholder="Note any issues, damages, or items needing attention..."
-              value={conditionNotes}
-              onChange={(e) => setConditionNotes(e.target.value)}
-              className="resize-none"
-              rows={2}
-            />
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                Room Condition Notes (Optional)
+              </label>
+              <Textarea
+                value={conditionNotes}
+                onChange={(e) => setConditionNotes(e.target.value)}
+                placeholder="Any notes for Front Desk or supervisor..."
+                rows={2}
+                className="rounded-xl resize-none text-xs"
+              />
+            </div>
           </div>
         </ScrollArea>
 
-        {/* Action Buttons */}
-        <div className="flex-shrink-0 flex gap-3 pt-4 border-t mt-4">
-          <Button
-            onClick={handleCompleteCleaning}
-            disabled={
-              progressPercent < 100 || completeCleaningMutation.isPending
-            }
-            className={`flex-1 ${
-              progressPercent < 100
-                ? "bg-gray-400"
-                : "bg-gradient-to-r from-green-500 to-emerald-500 hover:from-green-600 hover:to-emerald-600"
-            } text-white`}
-          >
-            <CheckCircle2 className="h-4 w-4 mr-2" />
-            {completeCleaningMutation.isPending
-              ? "Completing..."
-              : progressPercent < 100
-              ? `Complete ${completedCount}/${totalItems} Tasks`
-              : "✨ Mark Room as Ready"}
-          </Button>
-          <Button variant="outline" onClick={onClose}>
+        <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900 flex flex-wrap justify-end gap-2 shrink-0">
+          <Button variant="outline" size="sm" onClick={onClose} className="rounded-xl font-bold">
             Close
+          </Button>
+          <Button
+            size="sm"
+            disabled={finishMutation.isPending}
+            onClick={() => finishMutation.mutate("inspected")}
+            className="rounded-xl font-bold bg-[#ea580c] hover:bg-[#c2410c] text-white"
+          >
+            Send to Inspect
+          </Button>
+          <Button
+            size="sm"
+            disabled={finishMutation.isPending}
+            onClick={() => finishMutation.mutate("completed")}
+            className="rounded-xl font-bold bg-[#059669] hover:bg-[#047857] text-white"
+          >
+            <CheckCircle2 className="h-4 w-4 mr-1.5" />
+            {finishMutation.isPending ? "Saving..." : "Mark Room Ready"}
           </Button>
         </div>
       </DialogContent>

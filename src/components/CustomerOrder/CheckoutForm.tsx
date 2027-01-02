@@ -24,11 +24,13 @@ import {
 } from "@/utils/formValidation";
 import { VenueThemeTokens, resolveVenueTheme } from "./venueTheme";
 import { GuestLang, getGuestTranslations } from "./venueI18n";
+import { formatEntityLabel } from "./entityLabel";
 
 interface CustomerInfo {
   name: string;
   phone: string;
   specialInstructions?: string;
+  paymentPreference?: "room_bill" | "upi";
 }
 
 interface CheckoutFormProps {
@@ -38,6 +40,8 @@ interface CheckoutFormProps {
   theme?: VenueThemeTokens;
   lang?: GuestLang;
   initialOrderNote?: string;
+  initialCustomerName?: string;
+  initialCustomerPhone?: string;
   onOrderNoteChange?: (note: string) => void;
 }
 
@@ -48,16 +52,21 @@ export const CheckoutForm = ({
   theme: providedTheme,
   lang = "en",
   initialOrderNote = "",
+  initialCustomerName = "",
+  initialCustomerPhone = "",
   onOrderNoteChange,
 }: CheckoutFormProps) => {
   const theme = providedTheme || resolveVenueTheme("classic_amber");
   const t = getGuestTranslations(lang);
   const { items, subtotal, serviceCharge, total } = useCart();
+  const isRoom = orderData.entityType === "room";
+  const entityLabel = formatEntityLabel(orderData.entityType, orderData.entityName, t.room, t.table);
 
   const [customerInfo, setCustomerInfo] = useState<CustomerInfo>({
-    name: "",
-    phone: "",
+    name: initialCustomerName,
+    phone: initialCustomerPhone,
     specialInstructions: initialOrderNote,
+    paymentPreference: isRoom ? "room_bill" : "upi",
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -95,7 +104,6 @@ export const CheckoutForm = ({
     setError(null);
 
     if (!validateForm()) {
-      setError("Please fix the errors above before continuing");
       return;
     }
 
@@ -138,14 +146,64 @@ export const CheckoutForm = ({
         <CardContent className="text-sm">
           <div className={`${theme.surfaceElevated} rounded-2xl p-3.5 border ${theme.border} flex items-center justify-between`}>
             <span className={`${theme.textSecondary} font-medium`}>
-              {orderData.entityType === "room" ? t.room : t.table}:
+              {isRoom ? t.deliverTo : t.table}:
             </span>
             <span className={`text-xl font-black ${theme.accentText}`}>
-              {orderData.entityName}
+              {entityLabel}
             </span>
           </div>
         </CardContent>
       </Card>
+
+      {/* Hotel Room Payment Preference (default: Add to Room Bill!) */}
+      {isRoom && (
+        <Card className={`${theme.surface} border ${theme.border} rounded-3xl shadow-sm`}>
+          <CardHeader className="pb-2">
+            <CardTitle className={`text-sm font-bold ${theme.textPrimary}`}>
+              {t.paymentOptionTitle}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <button
+              type="button"
+              onClick={() => setCustomerInfo((p) => ({ ...p, paymentPreference: "room_bill" }))}
+              className={`w-full text-left p-3 rounded-2xl border-2 transition-all ${
+                customerInfo.paymentPreference === "room_bill"
+                  ? "border-[#0f2547] bg-blue-500/10"
+                  : `${theme.border} ${theme.surfaceElevated}`
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className={`text-xs font-black ${theme.textPrimary}`}>
+                  {t.addToRoomBillTitle}
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold shrink-0">
+                  {t.recommended}
+                </span>
+              </div>
+              <p className={`text-[11px] ${theme.textMuted} mt-0.5`}>
+                {entityLabel} • {t.addToRoomBillDesc}
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCustomerInfo((p) => ({ ...p, paymentPreference: "upi" }))}
+              className={`w-full text-left p-3 rounded-2xl border-2 transition-all ${
+                customerInfo.paymentPreference === "upi"
+                  ? "border-[#ea580c] bg-orange-500/10"
+                  : `${theme.border} ${theme.surfaceElevated}`
+              }`}
+            >
+              <span className={`text-xs font-black ${theme.textPrimary}`}>
+                {t.payNowUpiTitle}
+              </span>
+              <p className={`text-[11px] ${theme.textMuted} mt-0.5`}>
+                {t.payNowUpiDesc}
+              </p>
+            </button>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Customer Information Form */}
       <Card className={`${theme.surface} border ${theme.border} rounded-3xl shadow-sm`}>
@@ -316,7 +374,7 @@ export const CheckoutForm = ({
       <Alert className={`rounded-2xl ${theme.surfaceElevated} border ${theme.accentBorder}`}>
         <CheckCircle2 className={`w-4 h-4 ${theme.accentText}`} />
         <AlertDescription className={`text-xs ${theme.textSecondary}`}>
-          {t.payNoticeApproval}
+          {isRoom ? t.roomApprovalNotice : t.payNoticeApproval}
         </AlertDescription>
       </Alert>
 
@@ -334,7 +392,9 @@ export const CheckoutForm = ({
         ) : (
           <>
             <CheckCircle2 className="w-4 h-4 mr-2" />
-            {t.placeOrder} (₹{total.toFixed(2)})
+            {isRoom && customerInfo.paymentPreference === "room_bill"
+              ? `${t.placeOrderRoomBill} (₹${total.toFixed(2)})`
+              : `${t.placeOrder} (₹${total.toFixed(2)})`}
           </>
         )}
       </Button>

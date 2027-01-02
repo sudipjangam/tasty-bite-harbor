@@ -8,11 +8,12 @@ import { formatDistanceToNow } from 'date-fns';
 import {
   Bell,
   BellOff,
+  BellRing,
   CalendarDays,
   Clock,
   ArrowRight,
   Check,
-  X,
+  Receipt,
 } from 'lucide-react';
 
 interface OwnerNotification {
@@ -41,7 +42,35 @@ const OwnerNotificationBell: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  const isOwnerOrAdmin = hasPermission('staff.view' as any) || isRole('admin') || isRole('owner');
+  const SERVICE_ALERT_TYPES = ['table_call_waiter', 'table_request_bill'];
+  const isStaffAlertViewer =
+    hasPermission('staff.view' as any) ||
+    isRole('admin') ||
+    isRole('owner') ||
+    isRole('manager') ||
+    isRole('regional_manager');
+  const isServiceAlertViewer =
+    isStaffAlertViewer ||
+    hasPermission('rooms.view' as any) ||
+    hasPermission('reservations.view' as any);
+
+  const isRoomViewer = hasPermission('rooms.view' as any);
+  const serviceFallbackRoute = isRoomViewer ? '/rooms' : '/reservations';
+
+  const resolveNotificationUrl = (n: OwnerNotification) => {
+    if (n.action_url) {
+      if (n.action_url === '/rooms' && !isStaffAlertViewer && !isRoomViewer) {
+        return '/reservations';
+      }
+      return n.action_url;
+    }
+    if (SERVICE_ALERT_TYPES.includes(n.type)) {
+      return n.title?.toLowerCase().includes('room')
+        ? serviceFallbackRoute
+        : '/tables';
+    }
+    return isStaffAlertViewer ? '/staff' : serviceFallbackRoute;
+  };
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -56,16 +85,22 @@ const OwnerNotificationBell: React.FC = () => {
 
   // Fetch recent notifications (Realtime listener invalidates on changes)
   const { data: notifications = [] } = useQuery<OwnerNotification[]>({
-    queryKey: ['owner-notifications', restaurantId],
-    enabled: !!restaurantId && isOwnerOrAdmin,
+    queryKey: ['owner-notifications', restaurantId, isStaffAlertViewer],
+    enabled: !!restaurantId && isServiceAlertViewer,
     staleTime: 60000,
     refetchInterval: isOpen ? 60000 : 300000, // 60s while open, 5-min low-frequency fallback while closed
     refetchIntervalInBackground: false,
     queryFn: async () => {
-      const { data, error } = await supabase
+      let query = supabase
         .from('owner_notifications')
         .select('id, restaurant_id, title, message, type, is_read, action_url, created_at')
-        .eq('restaurant_id', restaurantId)
+        .eq('restaurant_id', restaurantId);
+
+      if (!isStaffAlertViewer) {
+        query = query.in('type', SERVICE_ALERT_TYPES);
+      }
+
+      const { data, error } = await query
         .order('created_at', { ascending: false })
         .limit(20);
 
@@ -93,11 +128,15 @@ const OwnerNotificationBell: React.FC = () => {
   // Mark all as read
   const markAllReadMutation = useMutation({
     mutationFn: async () => {
-      const { error } = await supabase
+      let query = supabase
         .from('owner_notifications')
         .update({ is_read: true })
         .eq('restaurant_id', restaurantId)
         .eq('is_read', false);
+      if (!isStaffAlertViewer) {
+        query = query.in('type', SERVICE_ALERT_TYPES);
+      }
+      const { error } = await query;
       if (error) throw error;
     },
     onSuccess: () => {
@@ -110,7 +149,7 @@ const OwnerNotificationBell: React.FC = () => {
       markReadMutation.mutate(n.id);
     }
     setIsOpen(false);
-    navigate(n.action_url || '/staff');
+    navigate(resolveNotificationUrl(n));
   };
 
   const getIcon = (type: string) => {
@@ -121,12 +160,16 @@ const OwnerNotificationBell: React.FC = () => {
         return <Clock className="h-4 w-4 text-amber-500" />;
       case 'missed_punch':
         return <Clock className="h-4 w-4 text-red-500" />;
+      case 'table_call_waiter':
+        return <BellRing className="h-4 w-4 text-emerald-500" />;
+      case 'table_request_bill':
+        return <Receipt className="h-4 w-4 text-orange-500" />;
       default:
         return <Bell className="h-4 w-4 text-blue-500" />;
     }
   };
 
-  if (!isOwnerOrAdmin) return null;
+  if (!isServiceAlertViewer) return null;
 
   return (
     <div className="relative" ref={dropdownRef}>
@@ -134,7 +177,7 @@ const OwnerNotificationBell: React.FC = () => {
       <button
         onClick={() => setIsOpen(!isOpen)}
         className="relative p-2 rounded-xl text-white/80 hover:text-white hover:bg-white/10 transition-all duration-200"
-        title="Staff Notifications"
+        title="Alerts & Room Requests"
       >
         <Bell className="h-5 w-5" />
         {unreadCount > 0 && (
@@ -152,7 +195,7 @@ const OwnerNotificationBell: React.FC = () => {
             <div className="flex items-center gap-2">
               <Bell className="h-4 w-4 text-violet-600 dark:text-violet-400" />
               <h3 className="font-semibold text-gray-900 dark:text-white text-sm">
-                Staff Alerts
+                Alerts &amp; Requests
               </h3>
               {unreadCount > 0 && (
                 <span className="bg-red-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full">
@@ -178,7 +221,7 @@ const OwnerNotificationBell: React.FC = () => {
                 <BellOff className="h-10 w-10 mx-auto text-gray-300 dark:text-gray-600 mb-2" />
                 <p className="text-sm text-gray-500 dark:text-gray-400">No notifications yet</p>
                 <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
-                  You'll be notified about leave requests & attendance
+                  Room requests, bill alerts &amp; staff updates appear here
                 </p>
               </div>
             ) : (
@@ -223,11 +266,15 @@ const OwnerNotificationBell: React.FC = () => {
               <button
                 onClick={() => {
                   setIsOpen(false);
-                  navigate('/staff');
+                  navigate(isStaffAlertViewer ? '/staff' : serviceFallbackRoute);
                 }}
                 className="w-full text-center text-xs font-medium text-violet-600 dark:text-violet-400 hover:underline flex items-center justify-center gap-1"
               >
-                Go to Staff Management
+                {isStaffAlertViewer
+                  ? 'Go to Staff Management'
+                  : isRoomViewer
+                    ? 'Go to Rooms & Front Desk'
+                    : 'Go to Reservations'}
                 <ArrowRight className="h-3 w-3" />
               </button>
             </div>

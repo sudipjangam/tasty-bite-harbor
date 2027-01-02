@@ -27,15 +27,26 @@ const OwnerNotificationListener: React.FC = () => {
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
 
-  // Owners and Admins should get these notifications
-  const isOwnerOrAdmin = hasPermission('staff.view' as any) || isRole('admin') || isRole('owner');
+  const SERVICE_ALERT_TYPES = ['table_call_waiter', 'table_request_bill'];
+  const isStaffAlertViewer =
+    hasPermission('staff.view' as any) ||
+    isRole('admin') ||
+    isRole('owner') ||
+    isRole('manager') ||
+    isRole('regional_manager');
+  const isRoomViewer = hasPermission('rooms.view' as any);
+  const serviceFallbackRoute = isRoomViewer ? '/rooms' : '/reservations';
+  const isServiceAlertViewer =
+    isStaffAlertViewer ||
+    isRoomViewer ||
+    hasPermission('reservations.view' as any);
 
   useEffect(() => {
     audioRef.current = new Audio('https://assets.mixkit.co/active_storage/sfx/2869/2869-preview.mp3');
   }, []);
 
   useEffect(() => {
-    if (!user || !restaurantId || !isOwnerOrAdmin) return;
+    if (!user || !restaurantId || !isServiceAlertViewer) return;
 
     let cancelled = false;
     let updateRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -73,8 +84,28 @@ const OwnerNotificationListener: React.FC = () => {
             const n = payload.new as any;
 
             if (eventType === 'INSERT' && n) {
+              const isServiceAlert = SERVICE_ALERT_TYPES.includes(n.type);
+              if (!isStaffAlertViewer && !isServiceAlert) {
+                return;
+              }
+
+              const fallbackRoute = isServiceAlert
+                ? (n.title?.toLowerCase().includes('room') ? serviceFallbackRoute : '/tables')
+                : (isStaffAlertViewer ? '/staff' : serviceFallbackRoute);
+              const targetRoute =
+                n.action_url === '/rooms' && !isStaffAlertViewer && !isRoomViewer
+                  ? '/reservations'
+                  : (n.action_url || fallbackRoute);
+
               // Determine icon based on type
-              const icon = n.type === 'leave_request' ? '📋' : '⏰';
+              const icon =
+                n.type === 'table_call_waiter'
+                  ? '🔔'
+                  : n.type === 'table_request_bill'
+                    ? '🧾'
+                    : n.type === 'leave_request'
+                      ? '📋'
+                      : '⏰';
 
               toastRef.current({
                 title: `${icon} ${n.title}`,
@@ -82,7 +113,7 @@ const OwnerNotificationListener: React.FC = () => {
                 duration: 8000,
                 className: "cursor-pointer bg-emerald-50 border-emerald-200 text-emerald-900 dark:bg-emerald-950/50 dark:border-emerald-900/50 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors shadow-lg",
                 onClick: () => {
-                  navigateRef.current(n.action_url || '/staff');
+                  navigateRef.current(targetRoute);
                 }
               });
 
@@ -150,7 +181,7 @@ const OwnerNotificationListener: React.FC = () => {
         channelRef.current = null;
       }
     };
-  }, [user, restaurantId, isOwnerOrAdmin, queryClient]);
+  }, [user, restaurantId, isStaffAlertViewer, isServiceAlertViewer, isRoomViewer, serviceFallbackRoute, queryClient]);
 
   return null;
 };

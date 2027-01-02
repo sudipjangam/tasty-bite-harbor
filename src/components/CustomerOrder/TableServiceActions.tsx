@@ -25,6 +25,7 @@ import {
 import { supabase } from "@/integrations/supabase/client";
 import { VenueThemeTokens, resolveVenueTheme } from "./venueTheme";
 import { GuestLang, getGuestTranslations } from "./venueI18n";
+import { formatEntityLabel } from "./entityLabel";
 
 interface TableServiceActionsProps {
   restaurantId: string;
@@ -61,12 +62,22 @@ export const TableServiceActions: React.FC<TableServiceActionsProps> = ({
   const [submittedType, setSubmittedType] = useState<"waiter" | "bill" | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const waiterOptions = [
-    { label: "Need Drinking Water", icon: Droplet, key: "Water" },
-    { label: "Extra Cutlery / Plates", icon: UtensilsCrossed, key: "Cutlery" },
-    { label: "Clean / Clear Table", icon: Sparkles, key: "Clean Table" },
-    { label: "Call Server / Help", icon: HelpCircle, key: "Assistance" },
-  ];
+  const isRoom = entityType === "room";
+  const entityLabel = formatEntityLabel(entityType, tableName);
+
+  const waiterOptions = isRoom
+    ? [
+        { label: "Drinking Water", icon: Droplet, key: "Water" },
+        { label: "Extra Towels", icon: Sparkles, key: "Extra Towels" },
+        { label: "Clean My Room", icon: UtensilsCrossed, key: "Clean Room" },
+        { label: "Call Reception", icon: HelpCircle, key: "Reception" },
+      ]
+    : [
+        { label: "Need Drinking Water", icon: Droplet, key: "Water" },
+        { label: "Extra Cutlery / Plates", icon: UtensilsCrossed, key: "Cutlery" },
+        { label: "Clean / Clear Table", icon: Sparkles, key: "Clean Table" },
+        { label: "Call Server / Help", icon: HelpCircle, key: "Assistance" },
+      ];
 
   const paymentOptions = [
     { label: "Pay via UPI / Online", icon: QrCode, key: "UPI" },
@@ -83,11 +94,12 @@ export const TableServiceActions: React.FC<TableServiceActionsProps> = ({
 
       const { error: insertError } = await supabase.from("owner_notifications").insert({
         restaurant_id: restaurantId,
-        title: `🔔 Call Waiter • ${entityType === "table" ? "Table" : "Room"} ${tableName}`,
-        message: `${entityType === "table" ? "Table" : "Room"} ${tableName} requested: ${message}`,
+        title: `🔔 ${isRoom ? "Room Service" : "Call Waiter"} • ${entityLabel}`,
+        message: `${entityLabel} requested: ${message}`,
         type: "table_call_waiter",
-        staff_name: `Customer (${entityType} ${tableName})`,
+        staff_name: `Guest (${entityLabel})`,
         reference_id: entityId || null,
+        action_url: isRoom ? "/rooms" : "/tables",
       });
 
       if (insertError) throw insertError;
@@ -112,11 +124,12 @@ export const TableServiceActions: React.FC<TableServiceActionsProps> = ({
     try {
       const { error: insertError } = await supabase.from("owner_notifications").insert({
         restaurant_id: restaurantId,
-        title: `🧾 Bill Requested • ${entityType === "table" ? "Table" : "Room"} ${tableName}`,
-        message: `${entityType === "table" ? "Table" : "Room"} ${tableName} requested bill via ${selectedPayment}`,
+        title: `🧾 Bill Requested • ${entityLabel}`,
+        message: `${entityLabel} requested bill via ${selectedPayment}`,
         type: "table_request_bill",
-        staff_name: `Customer (${entityType} ${tableName})`,
+        staff_name: `Guest (${entityLabel})`,
         reference_id: entityId || null,
+        action_url: isRoom ? "/rooms" : "/tables",
       });
 
       if (insertError) throw insertError;
@@ -145,20 +158,22 @@ export const TableServiceActions: React.FC<TableServiceActionsProps> = ({
                 <BellRing className="w-4 h-4" />
               </div>
               <DialogTitle className={`text-lg font-bold ${theme.textPrimary}`}>
-                {t.callWaiter}
+                {isRoom ? t.roomServiceLabel : t.callWaiter}
               </DialogTitle>
             </div>
             <DialogDescription className={`text-xs ${theme.textMuted}`}>
-              Select what you need at {entityType} {tableName}. Staff will be notified immediately.
+              Select what you need for {entityLabel}. Staff will be notified immediately.
             </DialogDescription>
           </DialogHeader>
 
           {submittedType === "waiter" ? (
             <div className="py-8 text-center space-y-2">
               <CheckCircle2 className="w-12 h-12 text-emerald-500 mx-auto animate-bounce" />
-              <h4 className={`font-bold ${theme.textPrimary}`}>Waiter Called!</h4>
+              <h4 className={`font-bold ${theme.textPrimary}`}>
+                {isRoom ? "Request Sent!" : "Waiter Called!"}
+              </h4>
               <p className={`text-xs ${theme.textMuted}`}>
-                Staff has been alerted and will arrive at your table shortly.
+                Staff has been alerted and will arrive at your {isRoom ? "room" : "table"} shortly.
               </p>
             </div>
           ) : (

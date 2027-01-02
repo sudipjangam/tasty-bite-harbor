@@ -1,8 +1,7 @@
 import React, { useState } from "react";
-import { Plus, Minus, Trash2, Flame, SlidersHorizontal, Sparkles } from "lucide-react";
+import { Plus, Minus, Trash2, Flame, SlidersHorizontal, Sparkles, UtensilsCrossed } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { useCart } from "@/contexts/CartContext";
 import { VenueThemeTokens, resolveVenueTheme } from "./venueTheme";
 import {
@@ -62,6 +61,7 @@ interface MenuItemCardProps {
   item: CustomerMenuItem;
   theme?: VenueThemeTokens;
   lang?: GuestLang;
+  layout?: "grid" | "list";
   onCustomize?: (item: CustomerMenuItem) => void;
 }
 
@@ -69,6 +69,7 @@ export const MenuItemCard: React.FC<MenuItemCardProps> = ({
   item,
   theme: providedTheme,
   lang = "en",
+  layout = "grid",
   onCustomize,
 }) => {
   const theme = providedTheme || resolveVenueTheme("classic_amber");
@@ -87,15 +88,8 @@ export const MenuItemCard: React.FC<MenuItemCardProps> = ({
   const normalizedTags = new Set(
     (item.dietary_tags || []).map((tag) => normalizeDietaryTag(tag)),
   );
-  const isBestseller =
-    !!item.is_bestseller || normalizedTags.has("bestseller");
-  const isChefSpecial =
-    !!item.is_special || normalizedTags.has("chef_special");
-
-  const displayTags: { key: string; label: string }[] = [];
-  if (normalizedTags.has("spicy")) displayTags.push({ key: "spicy", label: `🌶️ ${t.spicy}` });
-  if (normalizedTags.has("jain")) displayTags.push({ key: "jain", label: t.jain });
-  if (normalizedTags.has("gluten_free")) displayTags.push({ key: "gluten_free", label: t.glutenFree });
+  const isBestseller = !!item.is_bestseller || normalizedTags.has("bestseller");
+  const isChefSpecial = !!item.is_special || normalizedTags.has("chef_special");
 
   const handleAdd = () => {
     if (onCustomize) {
@@ -129,180 +123,208 @@ export const MenuItemCard: React.FC<MenuItemCardProps> = ({
   };
 
   const hasImage = Boolean(item.image && !imageError);
+  const markerBorder = isVeg ? "border-emerald-600" : isEgg ? "border-amber-500" : "border-rose-600";
+  const markerDot = isVeg ? "bg-emerald-600" : isEgg ? "bg-amber-500" : "bg-rose-600";
 
-  return (
-    <Card
-      className={`overflow-hidden group rounded-3xl border ${theme.border} ${theme.surface} shadow-sm hover:shadow-lg transition-all duration-300 flex flex-col justify-between`}
+  const DietaryMarker = (
+    <div
+      className={`w-4 h-4 rounded-[4px] ${
+        theme.isDark ? "bg-black/75" : "bg-white"
+      } flex items-center justify-center border-[1.5px] shrink-0 ${markerBorder}`}
+      title={isVeg ? t.veg : isEgg ? t.egg : t.nonVeg}
     >
-      {/* Image & Badges Section */}
+      <div className={`w-1.5 h-1.5 rounded-full ${markerDot}`} />
+    </div>
+  );
+
+  const Thumb = (sizeClass: string) =>
+    hasImage ? (
+      <img
+        src={item.image}
+        alt={localized.name}
+        className={`${sizeClass} rounded-2xl object-cover shadow-sm shrink-0`}
+        onError={() => setImageError(true)}
+        loading="lazy"
+      />
+    ) : (
       <div
-        className={`relative aspect-[16/10] overflow-hidden ${theme.surfaceMuted} cursor-pointer`}
-        onClick={() => onCustomize && onCustomize(item)}
+        className={`${sizeClass} rounded-2xl flex items-center justify-center shrink-0 border ${theme.border} ${
+          isVeg
+            ? "bg-emerald-500/10 text-emerald-600"
+            : isEgg
+              ? "bg-amber-500/10 text-amber-600"
+              : "bg-rose-500/10 text-rose-600"
+        }`}
       >
-        {hasImage ? (
-          <img
-            src={item.image}
-            alt={localized.name}
-            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-            onError={() => setImageError(true)}
-            loading="lazy"
-          />
+        <UtensilsCrossed className="w-6 h-6 opacity-80" />
+      </div>
+    );
+
+  // QSR POS-style compact horizontal list row
+  if (layout === "list") {
+    return (
+      <Card
+        className={`p-2.5 rounded-2xl border ${theme.border} ${theme.surface} shadow-sm flex items-center gap-3`}
+      >
+        {onCustomize ? (
+          <button
+            type="button"
+            onClick={() => onCustomize(item)}
+            aria-label={`Customize ${localized.name}`}
+            className="flex-1 min-w-0 flex items-center gap-3 text-left rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]"
+          >
+            <div className="shrink-0">{Thumb("w-16 h-16")}</div>
+            <div className="flex-1 min-w-0 space-y-0.5">
+              <div className="flex items-center gap-1.5">
+                {DietaryMarker}
+                <h3 className={`font-extrabold text-xs sm:text-sm ${theme.textPrimary} truncate`}>
+                  {localized.name}
+                </h3>
+                {isBestseller && <Flame className="w-3 h-3 text-[#ea580c] shrink-0" />}
+                {!isBestseller && isChefSpecial && <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />}
+              </div>
+              {localized.description && (
+                <p className={`text-[11px] ${theme.textMuted} line-clamp-1`}>
+                  {localized.description}
+                </p>
+              )}
+              <div className="flex items-center gap-2 pt-0.5">
+                <span className={`font-black text-xs sm:text-sm ${theme.textPrimary} tabular-nums`}>
+                  ₹{item.price}
+                </span>
+                <span className={`text-[10px] font-bold ${theme.accentText} inline-flex items-center gap-0.5`}>
+                  <SlidersHorizontal className="w-2.5 h-2.5" />
+                  {t.customisable}
+                </span>
+              </div>
+            </div>
+          </button>
         ) : (
-          <div className="w-full h-full flex flex-col items-center justify-center p-3 text-center">
-            <span className="text-3xl filter drop-shadow-sm mb-1">
-              {isVeg ? "🥗" : isEgg ? "🍳" : "🍗"}
-            </span>
-            <span className={`text-[10px] ${theme.textMuted} font-bold uppercase tracking-wider line-clamp-1`}>
-              {item.category}
-            </span>
+          <div className="flex-1 min-w-0 flex items-center gap-3">
+            <div className="shrink-0">{Thumb("w-16 h-16")}</div>
+            <div className="flex-1 min-w-0 space-y-0.5">
+              <div className="flex items-center gap-1.5">
+                {DietaryMarker}
+                <h3 className={`font-extrabold text-xs sm:text-sm ${theme.textPrimary} truncate`}>
+                  {localized.name}
+                </h3>
+                {isBestseller && <Flame className="w-3 h-3 text-[#ea580c] shrink-0" />}
+                {!isBestseller && isChefSpecial && <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />}
+              </div>
+              {localized.description && (
+                <p className={`text-[11px] ${theme.textMuted} line-clamp-1`}>
+                  {localized.description}
+                </p>
+              )}
+              <div className="flex items-center gap-2 pt-0.5">
+                <span className={`font-black text-xs sm:text-sm ${theme.textPrimary} tabular-nums`}>
+                  ₹{item.price}
+                </span>
+              </div>
+            </div>
           </div>
         )}
 
-        {/* Dietary Marker Top-Left */}
-        <div className="absolute top-2.5 left-2.5 z-10">
-          <div
-            className={`w-5 h-5 rounded-md ${
-              theme.isDark ? "bg-black/80" : "bg-white/95"
-            } backdrop-blur-md flex items-center justify-center border-2 shadow-sm ${
-              isVeg
-                ? "border-emerald-600"
-                : isEgg
-                  ? "border-amber-500"
-                  : "border-rose-600"
-            }`}
-            title={isVeg ? t.veg : isEgg ? t.egg : t.nonVeg}
-          >
-            <div
-              className={`w-2 h-2 rounded-full ${
-                isVeg
-                  ? "bg-emerald-600"
-                  : isEgg
-                    ? "bg-amber-500"
-                    : "bg-rose-600"
-              }`}
-            />
-          </div>
+        <div className="shrink-0">
+          {quantity === 0 ? (
+            <Button
+              onClick={handleAdd}
+              size="sm"
+              className={`h-8 px-3.5 rounded-xl ${theme.ctaGradient} font-extrabold text-xs`}
+            >
+              <Plus className="w-3.5 h-3.5 mr-0.5" />
+              {t.add}
+            </Button>
+          ) : (
+            <div className={`flex items-center gap-1 p-0.5 ${theme.accentSoftBg} rounded-xl border ${theme.accentBorder}`}>
+              <Button onClick={handleDecrement} variant="ghost" size="icon" className={`h-7 w-7 rounded-lg ${theme.textPrimary}`}>
+                {quantity === 1 ? <Trash2 className="w-3.5 h-3.5 text-rose-500" /> : <Minus className="w-3.5 h-3.5" />}
+              </Button>
+              <span className={`font-black text-xs w-4 text-center ${theme.textPrimary}`}>{quantity}</span>
+              <Button onClick={handleIncrement} size="icon" className={`h-7 w-7 rounded-lg ${theme.accentBg} ${theme.accentHoverBg}`}>
+                <Plus className="w-3.5 h-3.5" />
+              </Button>
+            </div>
+          )}
         </div>
+      </Card>
+    );
+  }
 
-        {/* Top-Right Badge */}
-        {(isBestseller || isChefSpecial) && (
-          <Badge
-            className={`absolute top-2.5 right-2.5 ${theme.ctaGradient} font-black text-[9px] uppercase tracking-wider px-2 py-0.5 shadow-md flex items-center gap-1 border-0`}
-          >
-            {isBestseller ? (
-              <>
-                <Flame className="w-3 h-3" /> {t.bestseller}
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-3 h-3" /> {t.chefSpecial}
-              </>
-            )}
-          </Badge>
+  // Default: Compact QSR POS-style Square Image Tile (2-col mobile / 3-col tablet+)
+  return (
+    <Card
+      className={`p-2.5 rounded-2xl border ${theme.border} ${theme.surface} shadow-sm hover:shadow-md transition-all flex flex-col items-center text-center gap-1.5`}
+    >
+      <div className="w-full flex items-center justify-between gap-1 min-h-[18px]">
+        {DietaryMarker}
+        {isBestseller ? (
+          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-orange-500/15 text-[#ea580c] text-[9px] font-extrabold uppercase max-w-[82px] truncate">
+            <Flame className="w-2.5 h-2.5 shrink-0" />
+            <span className="truncate">{t.bestseller}</span>
+          </span>
+        ) : isChefSpecial ? (
+          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600 text-[9px] font-extrabold uppercase max-w-[82px] truncate">
+            <Sparkles className="w-2.5 h-2.5 shrink-0" />
+            <span className="truncate">{t.chefSpecial}</span>
+          </span>
+        ) : (
+          <span />
         )}
       </div>
 
-      {/* Item Details */}
-      <div className="p-3.5 flex flex-col flex-1 justify-between space-y-3">
-        <div
-          className="space-y-1.5 cursor-pointer"
-          onClick={() => onCustomize && onCustomize(item)}
+      {onCustomize ? (
+        <button
+          type="button"
+          onClick={() => onCustomize(item)}
+          aria-label={`Customize ${localized.name}`}
+          className="w-full flex flex-col items-center text-center gap-1.5 flex-1 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]"
         >
-          <div className="flex items-start justify-between gap-2">
-            <h3 className={`font-extrabold text-sm ${theme.textPrimary} leading-snug line-clamp-2`}>
+          <div className="mt-0.5">{Thumb("w-16 h-16 sm:w-20 sm:h-20")}</div>
+          <div className="w-full space-y-0.5 flex-1 flex flex-col justify-center">
+            <h3 className={`font-extrabold text-xs sm:text-[13px] ${theme.textPrimary} leading-snug line-clamp-2`}>
               {localized.name}
             </h3>
-            <span className={`font-black text-sm ${theme.textPrimary} shrink-0`}>
+            <span className={`font-black text-xs sm:text-sm ${theme.accentText} tabular-nums`}>
               ₹{item.price}
             </span>
           </div>
+        </button>
+      ) : (
+        <>
+          <div className="mt-0.5">{Thumb("w-16 h-16 sm:w-20 sm:h-20")}</div>
+          <div className="w-full space-y-0.5 flex-1 flex flex-col justify-center">
+            <h3 className={`font-extrabold text-xs sm:text-[13px] ${theme.textPrimary} leading-snug line-clamp-2`}>
+              {localized.name}
+            </h3>
+            <span className={`font-black text-xs sm:text-sm ${theme.accentText} tabular-nums`}>
+              ₹{item.price}
+            </span>
+          </div>
+        </>
+      )}
 
-          {localized.description && (
-            <p className={`text-[11px] ${theme.textMuted} line-clamp-2 leading-snug`}>
-              {localized.description}
-            </p>
-          )}
-
-          {displayTags.length > 0 && (
-            <div className="flex flex-wrap gap-1 pt-0.5">
-              {displayTags.map((tag) => (
-                <span
-                  key={tag.key}
-                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${theme.surfaceMuted} ${theme.textSecondary}`}
-                >
-                  {tag.label}
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Add Button or Stepper */}
-        <div>
-          {quantity === 0 ? (
-            <div className="space-y-1.5">
-              <Button
-                onClick={handleAdd}
-                size="sm"
-                className={`w-full rounded-2xl ${theme.ctaGradient} font-extrabold text-xs active:scale-95 transition-all`}
-              >
-                <Plus className="w-3.5 h-3.5 mr-1" />
-                {t.add}
-              </Button>
-              {onCustomize && (
-                <button
-                  type="button"
-                  onClick={() => onCustomize(item)}
-                  className={`w-full text-center text-[10px] ${theme.accentText} font-bold hover:underline flex items-center justify-center gap-1`}
-                >
-                  <SlidersHorizontal className="w-2.5 h-2.5" />
-                  {t.customisable}
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="space-y-1.5">
-              <div
-                className={`flex items-center justify-between p-1 ${theme.accentSoftBg} rounded-2xl border ${theme.accentBorder}`}
-              >
-                <Button
-                  onClick={handleDecrement}
-                  variant="ghost"
-                  size="icon"
-                  className={`h-7 w-7 rounded-xl ${theme.textPrimary}`}
-                >
-                  {quantity === 1 ? (
-                    <Trash2 className="w-3.5 h-3.5 text-rose-500" />
-                  ) : (
-                    <Minus className="w-3.5 h-3.5" />
-                  )}
-                </Button>
-
-                <span className={`font-black text-sm ${theme.textPrimary}`}>
-                  {quantity}
-                </span>
-
-                <Button
-                  onClick={handleIncrement}
-                  size="icon"
-                  className={`h-7 w-7 rounded-xl ${theme.accentBg} ${theme.accentHoverBg} shadow-xs`}
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </Button>
-              </div>
-
-              {onCustomize && (
-                <button
-                  type="button"
-                  onClick={() => onCustomize(item)}
-                  className={`w-full text-center text-[10px] ${theme.textMuted} font-semibold hover:underline`}
-                >
-                  {t.editOptions}
-                </button>
-              )}
-            </div>
-          )}
-        </div>
+      <div className="w-full mt-auto pt-1">
+        {quantity === 0 ? (
+          <Button
+            onClick={handleAdd}
+            size="sm"
+            className={`w-full h-8 rounded-xl ${theme.ctaGradient} font-extrabold text-[11px] active:scale-95 transition-all`}
+          >
+            <Plus className="w-3 h-3 mr-0.5" />
+            {t.add}
+          </Button>
+        ) : (
+          <div className={`flex items-center justify-between p-0.5 ${theme.accentSoftBg} rounded-xl border ${theme.accentBorder}`}>
+            <Button onClick={handleDecrement} variant="ghost" size="icon" className={`h-7 w-7 rounded-lg ${theme.textPrimary}`}>
+              {quantity === 1 ? <Trash2 className="w-3.5 h-3.5 text-rose-500" /> : <Minus className="w-3.5 h-3.5" />}
+            </Button>
+            <span className={`font-black text-xs ${theme.textPrimary}`}>{quantity}</span>
+            <Button onClick={handleIncrement} size="icon" className={`h-7 w-7 rounded-lg ${theme.accentBg} ${theme.accentHoverBg}`}>
+              <Plus className="w-3.5 h-3.5" />
+            </Button>
+          </div>
+        )}
       </div>
     </Card>
   );
