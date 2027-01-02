@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../../models/menu_item_model.dart';
 
@@ -213,28 +214,54 @@ class MenuFoodThumbnail extends StatelessWidget {
     );
   }
 
+  static const int _maxCacheEntries = 60;
+  static const int _maxCacheBytes = 4 * 1024 * 1024;
+  static final Map<String, Uint8List> _base64Cache = {};
+  static int _cachedBytesTotal = 0;
+
+  static Uint8List? _decodeDataUriCached(String url) {
+    final existing = _base64Cache[url];
+    if (existing != null) return existing;
+    final comma = url.indexOf(',');
+    if (comma <= 0) return null;
+    try {
+      final bytes = base64Decode(url.substring(comma + 1));
+      if (bytes.length <= _maxCacheBytes) {
+        while (_base64Cache.isNotEmpty &&
+            (_base64Cache.length >= _maxCacheEntries ||
+                _cachedBytesTotal + bytes.length > _maxCacheBytes)) {
+          final oldestKey = _base64Cache.keys.first;
+          _cachedBytesTotal -= _base64Cache.remove(oldestKey)!.length;
+        }
+        _base64Cache[url] = bytes;
+        _cachedBytesTotal += bytes.length;
+      }
+      return bytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Widget _buildImage() {
     final url = item.imageUrl!.trim();
     if (url.startsWith('data:image')) {
-      final comma = url.indexOf(',');
-      if (comma > 0) {
-        try {
-          final bytes = base64Decode(url.substring(comma + 1));
-          return Image.memory(
-            bytes,
-            fit: BoxFit.cover,
-            width: double.infinity,
-            height: double.infinity,
-            errorBuilder: (_, _, _) => _emojiFallback(),
-          );
-        } catch (_) {
-          return _emojiFallback();
-        }
+      final bytes = _decodeDataUriCached(url);
+      if (bytes != null) {
+        return Image.memory(
+          bytes,
+          fit: BoxFit.cover,
+          cacheWidth: 256,
+          width: double.infinity,
+          height: double.infinity,
+          errorBuilder: (_, _, _) => _emojiFallback(),
+        );
       }
+      return _emojiFallback();
     }
     return Image.network(
       url,
       fit: BoxFit.cover,
+      cacheWidth: 256,
       width: double.infinity,
       height: double.infinity,
       errorBuilder: (_, _, _) => _emojiFallback(),

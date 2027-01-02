@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
@@ -1090,18 +1091,31 @@ class _AddEditMenuItemSheetState extends State<AddEditMenuItemSheet> {
     );
   }
 
+  String? _cachedImageDataUri;
+  Uint8List? _cachedImageBytes;
+
   Widget _buildPhotoBox(BuildContext context) {
     final hasImg = (_imageUrl ?? '').trim().isNotEmpty &&
         !_imageUrl!.contains('placeholder');
     if (hasImg) {
       Widget img;
       if (_imageUrl!.startsWith('data:image')) {
-        final comma = _imageUrl!.indexOf(',');
-        img = comma > 0
+        if (_cachedImageDataUri != _imageUrl) {
+          _cachedImageDataUri = _imageUrl;
+          final comma = _imageUrl!.indexOf(',');
+          try {
+            _cachedImageBytes =
+                comma > 0 ? base64Decode(_imageUrl!.substring(comma + 1)) : null;
+          } catch (_) {
+            _cachedImageBytes = null;
+          }
+        }
+        img = _cachedImageBytes != null
             ? Image.memory(
-                base64Decode(_imageUrl!.substring(comma + 1)),
+                _cachedImageBytes!,
                 height: 130,
                 width: double.infinity,
+                cacheWidth: 512,
                 fit: BoxFit.cover,
               )
             : const SizedBox.shrink();
@@ -1110,6 +1124,7 @@ class _AddEditMenuItemSheetState extends State<AddEditMenuItemSheet> {
           _imageUrl!,
           height: 130,
           width: double.infinity,
+          cacheWidth: 512,
           fit: BoxFit.cover,
         );
       }

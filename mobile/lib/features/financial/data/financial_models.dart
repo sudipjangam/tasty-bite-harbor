@@ -1324,7 +1324,9 @@ List<PeriodTrendPoint> computeRecentTrendBuckets(
       }
       return (local.hour ~/ 6).clamp(0, buckets - 1);
     }
-    final diffDays = now.difference(local).inDays;
+    final localDay = DateTime.utc(local.year, local.month, local.day);
+    final today = DateTime.utc(now.year, now.month, now.day);
+    final diffDays = today.difference(localDay).inDays;
     if (diffDays < 0 || diffDays >= buckets * spanDays) return -1;
     return (buckets - 1 - (diffDays ~/ spanDays)).clamp(0, buckets - 1);
   }

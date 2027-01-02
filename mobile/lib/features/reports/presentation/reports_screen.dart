@@ -99,16 +99,16 @@ class _ReportsScreenState extends State<ReportsScreen> {
     if (rid.isEmpty) return;
     setState(() => _loading = true);
     try {
-      final results = await Future.wait([
+      final results = await Future.wait<dynamic>([
         _service.fetchOrders(rid, _range),
         _service.fetchTable('expenses', rid, range: _range),
-        _service.fetchTable('customers', rid, range: _range),
+        _service.fetchCount('customers', rid, range: _range),
       ]);
       if (!mounted) return;
       setState(() {
-        _orders = results[0];
-        _expenses = results[1];
-        _newCustomers = results[2].length;
+        _orders = results[0] as List<Map<String, dynamic>>;
+        _expenses = results[1] as List<Map<String, dynamic>>;
+        _newCustomers = results[2] as int;
       });
     } catch (e) {
       debugPrint('[ReportsScreen] load error: $e');

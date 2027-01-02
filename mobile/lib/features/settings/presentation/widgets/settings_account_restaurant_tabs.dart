@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
@@ -11,10 +12,12 @@ import '../../../financial/data/financial_models.dart';
 import '../../data/settings_service.dart';
 import 'settings_shared.dart';
 
+final _fullDateFmt = DateFormat('EEEE, MMMM d, yyyy');
+
 String _fmtFullDate(dynamic raw) {
   final dt = DateTime.tryParse(raw?.toString() ?? '')?.toLocal();
   if (dt == null) return 'Not Set';
-  return DateFormat('EEEE, MMMM d, yyyy').format(dt);
+  return _fullDateFmt.format(dt);
 }
 
 /// Tab 1: Account Information (matching screenshot 1, zero truncation).
@@ -332,6 +335,9 @@ class _RestaurantTabViewState extends State<RestaurantTabView> {
     }
   }
 
+  String? _cachedLogoDataUri;
+  Uint8List? _cachedLogoBytes;
+
   Widget _logoPreview(String logoUrl) {
     if (logoUrl.isEmpty) {
       return const Icon(LucideIcons.imagePlus,
@@ -340,17 +346,27 @@ class _RestaurantTabViewState extends State<RestaurantTabView> {
     if (logoUrl.startsWith('data:image')) {
       final comma = logoUrl.indexOf(',');
       if (comma > 0) {
-        try {
+        if (_cachedLogoDataUri != logoUrl) {
+          _cachedLogoDataUri = logoUrl;
+          try {
+            _cachedLogoBytes = base64Decode(logoUrl.substring(comma + 1));
+          } catch (_) {
+            _cachedLogoBytes = null;
+          }
+        }
+        if (_cachedLogoBytes != null) {
           return Image.memory(
-            base64Decode(logoUrl.substring(comma + 1)),
+            _cachedLogoBytes!,
             fit: BoxFit.contain,
+            cacheWidth: 256,
           );
-        } catch (_) {}
+        }
       }
     }
     return Image.network(
       logoUrl,
       fit: BoxFit.contain,
+      cacheWidth: 256,
       errorBuilder: (_, _, _) => const Icon(
         LucideIcons.imagePlus,
         size: 28,

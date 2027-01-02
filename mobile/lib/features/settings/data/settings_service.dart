@@ -55,7 +55,7 @@ class SettingsService {
         final r = await SupabaseConfig.runRead(
           () => SupabaseConfig.client
               .from('profiles')
-              .select()
+              .select('id, restaurant_id, first_name, last_name, email, phone, role, created_at')
               .eq('id', userId)
               .maybeSingle(),
         );
@@ -78,7 +78,7 @@ class SettingsService {
           final r = await SupabaseConfig.runRead(
             () => SupabaseConfig.client
                 .from('restaurants')
-                .select()
+                .select('*')
                 .eq('id', rid)
                 .maybeSingle(),
           );
@@ -92,7 +92,9 @@ class SettingsService {
           final r = await SupabaseConfig.runRead(
             () => SupabaseConfig.client
                 .from('restaurant_subscriptions')
-                .select('*, subscription_plans(*)')
+                .select(
+                  'id, current_period_start, current_period_end, subscription_plans(id, name, price, features)',
+                )
                 .eq('restaurant_id', rid)
                 .order('created_at', ascending: false)
                 .limit(1)
@@ -108,7 +110,7 @@ class SettingsService {
           final r = await SupabaseConfig.runRead(
             () => SupabaseConfig.client
                 .from('restaurant_settings')
-                .select()
+                .select('*')
                 .eq('restaurant_id', rid)
                 .maybeSingle(),
           );
@@ -122,7 +124,7 @@ class SettingsService {
           final r = await SupabaseConfig.runRead(
             () => SupabaseConfig.client
                 .from('payment_settings')
-                .select()
+                .select('*')
                 .eq('restaurant_id', rid)
                 .maybeSingle(),
           );
@@ -136,7 +138,9 @@ class SettingsService {
           final r = await SupabaseConfig.runRead(
             () => SupabaseConfig.client
                 .from('scheduled_report_settings')
-                .select()
+                .select(
+                  'id, is_enabled, report_time, send_email, send_whatsapp, email_addresses, whatsapp_numbers',
+                )
                 .eq('restaurant_id', rid)
                 .maybeSingle(),
           );
@@ -147,9 +151,11 @@ class SettingsService {
       }(),
       () async {
         try {
-          final res = await SupabaseConfig.client.rpc(
-            'check_manager_pin_exists',
-            params: {'p_restaurant_id': rid},
+          final res = await SupabaseConfig.runRead(
+            () => SupabaseConfig.client.rpc(
+              'check_manager_pin_exists',
+              params: {'p_restaurant_id': rid},
+            ),
           );
           pinConfigured = res == true;
         } catch (e) {
@@ -157,6 +163,29 @@ class SettingsService {
         }
       }(),
       () async {
+        try {
+          final res = await SupabaseConfig.runRead(
+            () => SupabaseConfig.client.rpc(
+              'get_qr_code_totals',
+              params: {'p_restaurant_id': rid},
+            ),
+          );
+          if (res is Map) {
+            activeQr = (res['active_qr_count'] as num?)?.toInt() ?? 0;
+            totalScans = (res['total_qr_scans'] as num?)?.toInt() ?? 0;
+            return;
+          }
+        } catch (rpcErr) {
+          final msg = rpcErr.toString().toLowerCase();
+          final missingRpc = msg.contains('pgrst202') ||
+              msg.contains('42883') ||
+              msg.contains('could not find the function') ||
+              msg.contains('does not exist');
+          if (!missingRpc) {
+            debugPrint('[SettingsService] qr_codes rpc note: $rpcErr');
+            return;
+          }
+        }
         try {
           final rows = await SupabaseConfig.runRead(
             () => SupabaseConfig.client
@@ -177,7 +206,7 @@ class SettingsService {
           final rows = await SupabaseConfig.runRead(
             () => SupabaseConfig.client
                 .from('audit_logs')
-                .select()
+                .select('*')
                 .eq('restaurant_id', rid)
                 .order('created_at', ascending: false)
                 .limit(60),
@@ -337,12 +366,14 @@ class SettingsService {
   }
 
   Future<List<Map<String, dynamic>>> fetchAuditLogs(String rid) async {
-    final rows = await SupabaseConfig.client
-        .from('audit_logs')
-        .select()
-        .eq('restaurant_id', rid)
-        .order('created_at', ascending: false)
-        .limit(60);
+    final rows = await SupabaseConfig.runRead(
+      () => SupabaseConfig.client
+          .from('audit_logs')
+          .select('*')
+          .eq('restaurant_id', rid)
+          .order('created_at', ascending: false)
+          .limit(60),
+    );
     return List<Map<String, dynamic>>.from(rows);
   }
 }

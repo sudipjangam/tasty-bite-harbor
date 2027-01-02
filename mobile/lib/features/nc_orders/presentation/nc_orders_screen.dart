@@ -44,9 +44,16 @@ class _NCOrdersScreenState extends State<NCOrdersScreen> {
     }
   }
 
+  Timer? _rtDebounce;
+
   @override
   void dispose() {
-    _channel?.unsubscribe();
+    _rtDebounce?.cancel();
+    final ch = _channel;
+    _channel = null;
+    if (ch != null) {
+      unawaited(SupabaseConfig.client.removeChannel(ch));
+    }
     super.dispose();
   }
 
@@ -65,7 +72,13 @@ class _NCOrdersScreenState extends State<NCOrdersScreen> {
               column: 'restaurant_id',
               value: rid,
             ),
-            callback: (_) => _loadOrders(),
+            callback: (_) {
+              // Non-resetting coalescing timer so continuous streams cannot starve refreshes.
+              if (_rtDebounce?.isActive ?? false) return;
+              _rtDebounce = Timer(const Duration(milliseconds: 500), () {
+                if (mounted) unawaited(_loadOrders(silent: true));
+              });
+            },
           )
           .subscribe();
     } catch (e) {
@@ -73,10 +86,10 @@ class _NCOrdersScreenState extends State<NCOrdersScreen> {
     }
   }
 
-  Future<void> _loadOrders() async {
+  Future<void> _loadOrders({bool silent = false}) async {
     final rid = AccessController().restaurantId;
     if (rid == null || rid.isEmpty) return;
-    setState(() => _loading = true);
+    if (!silent && mounted) setState(() => _loading = true);
 
     List<Map<String, dynamic>> rows = [];
     var loadedOk = false;
@@ -87,6 +100,9 @@ class _NCOrdersScreenState extends State<NCOrdersScreen> {
               .from('orders')
               .select()
               .eq('restaurant_id', rid)
+              .or(
+                'order_type.in.(non-chargeable,nc),payment_status.eq.nc,payment_method.eq.nc,nc_reason.not.is.null',
+              )
               .order('created_at', ascending: false)
               .limit(200),
         );

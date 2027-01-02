@@ -48,6 +48,9 @@ class ThermalPrinterService {
   // Paper width: 32 columns for 58mm (2-inch), 48 columns for 80mm (3-inch)
   int paperWidth = 32;
 
+  bool _prefsInitialized = false;
+  Future<void>? _initFuture;
+  bool _paperWidthOverridden = false;
   String? _connectedBtAddress;
   String? _connectedBtName;
   bool _intentionalDisconnect = false;
@@ -57,29 +60,48 @@ class ThermalPrinterService {
   String? get connectedBtAddress => _connectedBtAddress;
   String? get connectedBtName => _connectedBtName;
 
-  /// Load persisted printer settings and previous Bluetooth printer
-  Future<void> initPreferences() async {
+  /// Load persisted printer settings and previous Bluetooth printer (cached after first run)
+  Future<void> initPreferences({bool forceRefresh = false}) {
+    if (_prefsInitialized && !forceRefresh) return Future.value();
+    if (_initFuture != null && !forceRefresh) return _initFuture!;
+    final future = _doInitPreferences();
+    _initFuture = future;
+    future.whenComplete(() {
+      if (identical(_initFuture, future)) _initFuture = null;
+    });
+    return future;
+  }
+
+  Future<void> _doInitPreferences() async {
     try {
-      final savedWidth = await _storage.read(key: 'printer_paper_width');
-      if (savedWidth != null) {
+      final results = await Future.wait([
+        _storage.read(key: 'printer_paper_width'),
+        _storage.read(key: 'printer_auto_connect'),
+        _storage.read(key: 'printer_transport'),
+        _storage.read(key: 'printer_lan_ip'),
+        _storage.read(key: 'last_bt_address'),
+        _storage.read(key: 'last_bt_name'),
+      ]);
+      final savedWidth = results[0];
+      if (savedWidth != null && !_paperWidthOverridden) {
         paperWidth = int.tryParse(savedWidth) == 48 ? 48 : 32;
       }
-      final savedAuto = await _storage.read(key: 'printer_auto_connect');
+      final savedAuto = results[1];
       if (savedAuto != null) {
         autoConnectEnabled = savedAuto != 'false';
       }
-      final savedTransport = await _storage.read(key: 'printer_transport');
+      final savedTransport = results[2];
       if (savedTransport == 'bluetooth' && isBluetoothSupported) {
         activeTransport = PrinterTransport.bluetooth;
       } else if (savedTransport == 'lan') {
         activeTransport = PrinterTransport.lan;
       }
-      final savedLanIp = await _storage.read(key: 'printer_lan_ip');
+      final savedLanIp = results[3];
       if (savedLanIp != null && savedLanIp.isNotEmpty) {
         configuredLanIp = savedLanIp;
       }
-      final savedAddr = await _storage.read(key: 'last_bt_address');
-      final savedName = await _storage.read(key: 'last_bt_name');
+      final savedAddr = results[4];
+      final savedName = results[5];
       if (savedAddr != null && savedAddr.isNotEmpty) {
         _connectedBtAddress = savedAddr;
         _connectedBtName = savedName;
@@ -87,6 +109,7 @@ class ThermalPrinterService {
           activeTransport = PrinterTransport.bluetooth;
         }
       }
+      _prefsInitialized = true;
     } catch (e) {
       debugPrint('[ThermalPrinter] initPreferences error: $e');
     }
@@ -94,6 +117,7 @@ class ThermalPrinterService {
 
   /// Change and persist paper width (32 for 58mm, 48 for 80mm)
   Future<void> setPaperWidth(int width) async {
+    _paperWidthOverridden = true;
     paperWidth = (width == 48) ? 48 : 32;
     await _storage.write(
       key: 'printer_paper_width',

@@ -55,18 +55,7 @@ class _SignInScreenState extends State<SignInScreen> {
     if (_navigatingAfterAuth) return;
     _navigatingAfterAuth = true;
     try {
-      String? restaurantId = user.userMetadata?['restaurant_id']?.toString();
-      if (restaurantId == null || restaurantId.isEmpty) {
-        try {
-          final profile = await SupabaseConfig.client
-              .from('profiles')
-              .select('restaurant_id')
-              .eq('id', user.id)
-              .maybeSingle();
-          restaurantId = profile?['restaurant_id']?.toString();
-        } catch (_) {}
-      }
-
+      final String? restaurantId = user.userMetadata?['restaurant_id']?.toString();
       final isAdmin = user.appMetadata['role'] == 'admin' ||
           user.userMetadata?['role'] == 'owner';
 

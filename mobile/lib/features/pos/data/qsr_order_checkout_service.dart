@@ -1610,28 +1610,32 @@ class QsrOrderCheckoutService {
   }) async {
     try {
       final client = SupabaseConfig.client;
-      final progRow = await client
-          .from('loyalty_programs')
-          .select('is_enabled, points_per_amount, spend_threshold')
-          .eq('restaurant_id', restaurantId)
-          .maybeSingle();
+      final progRow = await SupabaseConfig.runRead(
+        () => client
+            .from('loyalty_programs')
+            .select('is_enabled, points_per_amount, spend_threshold')
+            .eq('restaurant_id', restaurantId)
+            .maybeSingle(),
+      );
       if (progRow != null && progRow['is_enabled'] == false) return 0;
 
-      Map<String, dynamic>? custRow;
-      if (customerId != null && customerId.isNotEmpty) {
-        custRow = await client
-            .from('customers')
-            .select('id, loyalty_points, loyalty_tier_id')
-            .eq('id', customerId)
-            .maybeSingle();
-      } else {
-        custRow = await client
-            .from('customers')
-            .select('id, loyalty_points, loyalty_tier_id')
-            .eq('restaurant_id', restaurantId)
-            .eq('phone', customerPhone)
-            .maybeSingle();
-      }
+      // Read mutable loyalty balance only after program check passes.
+      final custRow = (customerId != null && customerId.isNotEmpty)
+          ? await SupabaseConfig.runRead(
+              () => client
+                  .from('customers')
+                  .select('id, loyalty_points, loyalty_tier_id')
+                  .eq('id', customerId)
+                  .maybeSingle(),
+            )
+          : await SupabaseConfig.runRead(
+              () => client
+                  .from('customers')
+                  .select('id, loyalty_points, loyalty_tier_id')
+                  .eq('restaurant_id', restaurantId)
+                  .eq('phone', customerPhone)
+                  .maybeSingle(),
+            );
       if (custRow == null) return 0;
 
       final resolvedCustId = custRow['id']?.toString() ?? '';
@@ -1662,6 +1666,7 @@ class QsrOrderCheckoutService {
       if (earned <= 0) return 0;
 
       final currentPoints = (custRow['loyalty_points'] as num?)?.toInt() ?? 0;
+      // Update balance before writing earn ledger row so failed update never logs phantom points.
       await client
           .from('customers')
           .update({'loyalty_points': currentPoints + earned})
@@ -1775,15 +1780,23 @@ class QsrOrderCheckoutService {
             .neq('status', 'cancelled');
 
         final results = await Future.wait([
-          oQuery.order('created_at', ascending: false).limit(150),
-          koQuery.order('created_at', ascending: false).limit(150),
+          SupabaseConfig.runRead(
+            () => oQuery.order('created_at', ascending: false).limit(150),
+          ),
+          SupabaseConfig.runRead(
+            () => koQuery.order('created_at', ascending: false).limit(150),
+          ),
         ]);
         serverOrders = List<Map<String, dynamic>>.from(results[0]);
         serverKos = List<Map<String, dynamic>>.from(results[1]);
-        await OfflineSyncManager()
-            .saveSnapshot('qsr_active_orders', restaurantId, serverOrders);
-        await OfflineSyncManager()
-            .saveSnapshot('qsr_active_kos', restaurantId, serverKos);
+        unawaited(
+          OfflineSyncManager()
+              .saveSnapshot('qsr_active_orders', restaurantId, serverOrders),
+        );
+        unawaited(
+          OfflineSyncManager()
+              .saveSnapshot('qsr_active_kos', restaurantId, serverKos),
+        );
         ConnectivityService().reportNetworkSuccess();
       } catch (e) {
         debugPrint('[QsrCheckout] fetchActiveOrders fallback: $e');

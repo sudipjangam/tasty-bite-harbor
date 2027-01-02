@@ -282,7 +282,8 @@ class TableManagementService {
                 .select(
                     'id, order_id, source, table_number, customer_name, status, items, created_at')
                 .eq('restaurant_id', restaurantId)
-                .inFilter('status', _activeKitchenStatuses),
+                .inFilter('status', _activeKitchenStatuses)
+                .order('created_at', ascending: false),
           ),
         ]);
 

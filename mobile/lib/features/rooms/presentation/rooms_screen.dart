@@ -51,19 +51,37 @@ class _RoomsScreenState extends State<RoomsScreen> {
     }
   }
 
+  Timer? _rtDebounce;
+
   @override
   void dispose() {
+    _rtDebounce?.cancel();
     AccessController().removeListener(_handleAccessChange);
-    _channel?.unsubscribe();
+    final ch = _channel;
+    _channel = null;
+    if (ch != null) {
+      unawaited(SupabaseConfig.client.removeChannel(ch));
+    }
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  void _scheduleRealtimeReload() {
+    _rtDebounce?.cancel();
+    _rtDebounce = Timer(const Duration(milliseconds: 500), () {
+      if (mounted) unawaited(_loadBundle(silent: true));
+    });
   }
 
   void _handleAccessChange() {
     final rid = AccessController().restaurantId;
     if (rid != _loadedRid && widget.initialBundle == null) {
-      _channel?.unsubscribe();
+      _rtDebounce?.cancel();
+      final ch = _channel;
       _channel = null;
+      if (ch != null) {
+        unawaited(SupabaseConfig.client.removeChannel(ch));
+      }
       if (!mounted) return;
       setState(() {
         _bundle = null;
@@ -89,7 +107,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
               column: 'restaurant_id',
               value: rid,
             ),
-            callback: (_) => _loadBundle(),
+            callback: (_) => _scheduleRealtimeReload(),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
@@ -100,7 +118,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
               column: 'restaurant_id',
               value: rid,
             ),
-            callback: (_) => _loadBundle(),
+            callback: (_) => _scheduleRealtimeReload(),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
@@ -111,7 +129,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
               column: 'restaurant_id',
               value: rid,
             ),
-            callback: (_) => _loadBundle(),
+            callback: (_) => _scheduleRealtimeReload(),
           )
           .subscribe();
     } catch (e) {
@@ -119,7 +137,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
     }
   }
 
-  Future<void> _loadBundle() async {
+  Future<void> _loadBundle({bool silent = false}) async {
     if (!mounted) return;
     final rid = AccessController().restaurantId;
     if (rid == null || rid.isEmpty) {
@@ -127,10 +145,11 @@ class _RoomsScreenState extends State<RoomsScreen> {
       return;
     }
     final seq = ++_requestSeq;
-    setState(() {
-      _loading = true;
-      _loadedRid = rid;
-    });
+    final outletChanged = rid != _loadedRid;
+    _loadedRid = rid;
+    if (!silent || outletChanged) {
+      setState(() => _loading = true);
+    }
     final b = await _service.loadBundle(rid);
     if (!mounted || seq != _requestSeq || AccessController().restaurantId != rid) {
       return;

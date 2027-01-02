@@ -46,11 +46,13 @@ class AppUpdateService {
   static Future<AppUpdateStatus?> checkForUpdates() async {
     if (!ConnectivityService().isOnline.value) return null;
     try {
-      final row = await SupabaseConfig.client
-          .from('platform_config')
-          .select('value')
-          .eq('key', 'app_update_info')
-          .maybeSingle();
+      final row = await SupabaseConfig.runRead(
+        () => SupabaseConfig.client
+            .from('platform_config')
+            .select('value')
+            .eq('key', 'app_update_info')
+            .maybeSingle(),
+      );
       if (row == null || row['value'] is! Map) return null;
       final val = Map<String, dynamic>.from(row['value'] as Map);
       final enabled =

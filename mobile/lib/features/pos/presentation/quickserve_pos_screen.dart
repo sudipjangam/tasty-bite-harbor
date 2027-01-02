@@ -308,7 +308,8 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
                     .inFilter(
                       'status',
                       ['new', 'pending', 'preparing', 'cooking', 'ready', 'held'],
-                    ),
+                    )
+                    .order('created_at', ascending: false),
               );
               rawTickets = List<Map<String, dynamic>>.from(koRes);
               final closedOrderIds = await _fetchClosedParentOrderIds(rawTickets);
@@ -1273,7 +1274,9 @@ class _QuickServePosScreenState extends State<QuickServePosScreen> {
             final res = await SupabaseConfig.runRead(
               () => SupabaseConfig.client
                   .from('kitchen_orders')
-                  .select('*')
+                  .select(
+                    'id, order_id, source, table_number, customer_name, customer_phone, status, priority, created_at, items, item_completion_status, nc_reason',
+                  )
                   .eq('restaurant_id', rid)
                   .inFilter(
                     'status',

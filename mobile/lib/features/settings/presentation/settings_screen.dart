@@ -108,6 +108,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _refreshAuditLogs() async {
+    final rid = _rid.isNotEmpty
+        ? _rid
+        : (_bundle.profile?['restaurant_id']?.toString().trim() ?? '');
+    if (rid.isEmpty) return;
+    try {
+      final logs = await SupabaseConfig.runRead(
+        () => _service.fetchAuditLogs(rid),
+      );
+      if (!mounted) return;
+      setState(() {
+        _bundle = SettingsBundle(
+          profile: _bundle.profile,
+          restaurant: _bundle.restaurant,
+          subscription: _bundle.subscription,
+          restaurantSettings: _bundle.restaurantSettings,
+          paymentSettings: _bundle.paymentSettings,
+          scheduledReport: _bundle.scheduledReport,
+          managerPinConfigured: _bundle.managerPinConfigured,
+          activeQrCount: _bundle.activeQrCount,
+          totalQrScans: _bundle.totalQrScans,
+          auditLogs: logs,
+        );
+      });
+    } catch (_) {}
+  }
+
   Future<void> _handleSignOut() async {
     await confirmAndSignOut(context);
   }
@@ -362,7 +389,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       case SettingsTab.audit:
         return AuditTabView(
           logs: _bundle.auditLogs,
-          onRefresh: () => unawaited(_loadAll(silent: true)),
+          onRefresh: () => unawaited(_refreshAuditLogs()),
         );
       case SettingsTab.branding:
         return BrandingTabView(

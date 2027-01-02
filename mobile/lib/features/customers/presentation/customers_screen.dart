@@ -92,11 +92,32 @@ class _CustomersScreenState extends State<CustomersScreen> {
     }
   }
 
+  Timer? _rtDebounce;
+  bool _pendingReloadDetails = false;
+
   @override
   void dispose() {
-    _channel?.unsubscribe();
+    _rtDebounce?.cancel();
+    final ch = _channel;
+    _channel = null;
+    if (ch != null) {
+      unawaited(SupabaseConfig.client.removeChannel(ch));
+    }
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  void _scheduleRealtimeReload({bool reloadDetails = false}) {
+    // OR-accumulate so a trailing tier-only event never drops a pending customer detail reload.
+    _pendingReloadDetails = _pendingReloadDetails || reloadDetails;
+    _rtDebounce?.cancel();
+    _rtDebounce = Timer(const Duration(milliseconds: 600), () {
+      final shouldReloadDetails = _pendingReloadDetails;
+      _pendingReloadDetails = false;
+      if (mounted) {
+        unawaited(_loadAll(silent: true, reloadDetails: shouldReloadDetails));
+      }
+    });
   }
 
   void _subscribeRealtime() {
@@ -115,14 +136,14 @@ class _CustomersScreenState extends State<CustomersScreen> {
             schema: 'public',
             table: 'customers',
             filter: filter,
-            callback: (_) => _loadAll(silent: true),
+            callback: (_) => _scheduleRealtimeReload(reloadDetails: true),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'loyalty_tiers',
             filter: filter,
-            callback: (_) => _loadAll(silent: true),
+            callback: (_) => _scheduleRealtimeReload(reloadDetails: false),
           )
           .subscribe();
     } catch (e) {
@@ -130,7 +151,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
     }
   }
 
-  Future<void> _loadAll({bool silent = false}) async {
+  Future<void> _loadAll({bool silent = false, bool reloadDetails = true}) async {
     final rid = AccessController().restaurantId;
     if (rid == null || rid.isEmpty) return;
     final gen = ++_loadGen;
@@ -145,14 +166,39 @@ class _CustomersScreenState extends State<CustomersScreen> {
       await Future.wait<void>([
         () async {
           try {
-            final res = await SupabaseConfig.runRead(
-              () => SupabaseConfig.client
-                  .from('customers')
-                  .select()
-                  .eq('restaurant_id', rid)
-                  .order('created_at', ascending: false),
-            );
-            customerRows = List<Map<String, dynamic>>.from(res);
+            const pageSize = 1000;
+            final all = <Map<String, dynamic>>[];
+            final seenIds = <String>{};
+            String? lastCreatedAt;
+            String? lastId;
+            while (true) {
+              final res = await SupabaseConfig.runRead(() {
+                var q = SupabaseConfig.client
+                    .from('customers')
+                    .select()
+                    .eq('restaurant_id', rid);
+                if (lastCreatedAt != null && lastId != null) {
+                  q = q.or(
+                    'created_at.lt.$lastCreatedAt,and(created_at.eq.$lastCreatedAt,id.gt.$lastId)',
+                  );
+                }
+                return q
+                    .order('created_at', ascending: false)
+                    .order('id', ascending: true)
+                    .limit(pageSize);
+              });
+              final batch = List<Map<String, dynamic>>.from(res);
+              for (final row in batch) {
+                final id = row['id']?.toString() ?? '';
+                if (id.isNotEmpty && !seenIds.add(id)) continue;
+                all.add(row);
+              }
+              if (batch.length < pageSize) break;
+              lastCreatedAt = batch.last['created_at']?.toString();
+              lastId = batch.last['id']?.toString();
+              if (lastCreatedAt == null || lastId == null) break;
+            }
+            customerRows = all;
             unawaited(OfflineSyncManager().saveSnapshot('customers', rid, customerRows));
             ConnectivityService().reportNetworkSuccess();
           } catch (e) {
@@ -175,11 +221,13 @@ class _CustomersScreenState extends State<CustomersScreen> {
         }(),
         () async {
           try {
-            final res = await SupabaseConfig.client
-                .from('loyalty_programs')
-                .select()
-                .eq('restaurant_id', rid)
-                .maybeSingle();
+            final res = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('loyalty_programs')
+                  .select()
+                  .eq('restaurant_id', rid)
+                  .maybeSingle(),
+            );
             if (res != null) {
               program = LoyaltyProgramModel.fromJson(res);
             }
@@ -187,11 +235,13 @@ class _CustomersScreenState extends State<CustomersScreen> {
         }(),
         () async {
           try {
-            final res = await SupabaseConfig.client
-                .from('restaurants')
-                .select('slug')
-                .eq('id', rid)
-                .maybeSingle();
+            final res = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from('restaurants')
+                  .select('slug')
+                  .eq('id', rid)
+                  .maybeSingle(),
+            );
             if (res != null && res['slug'] != null) {
               slug = res['slug'].toString();
             }
@@ -212,7 +262,9 @@ class _CustomersScreenState extends State<CustomersScreen> {
     final parsed = customerRows.map(CustomerModel.fromJson).toList();
     final parsedTiers = tierRows.map(LoyaltyTierModel.fromJson).toList();
 
+    final prevSelectedId = _selectedCustomer?.id;
     setState(() {
+      _memoCustomersForTags = null;
       _customers = parsed;
       _tiers = parsedTiers;
       _loyaltyProgram = program ?? LoyaltyProgramModel(restaurantId: rid);
@@ -228,7 +280,8 @@ class _CustomersScreenState extends State<CustomersScreen> {
       _loading = false;
     });
 
-    if (_selectedCustomer != null) {
+    final selectionChanged = prevSelectedId != _selectedCustomer?.id;
+    if ((reloadDetails || selectionChanged) && _selectedCustomer != null) {
       unawaited(_loadCustomerDetails(_selectedCustomer!));
     }
   }
@@ -312,12 +365,19 @@ class _CustomersScreenState extends State<CustomersScreen> {
     return '$sign₹${v.round()}';
   }
 
+  List<CustomerModel>? _memoCustomersForTags;
+  List<String> _memoAllTags = const [kAllTagsFilterSentinel];
+
   List<String> get _allTags {
-    final s = <String>{};
-    for (final c in _customers) {
-      s.addAll(c.tags);
+    if (!identical(_memoCustomersForTags, _customers)) {
+      _memoCustomersForTags = _customers;
+      final s = <String>{};
+      for (final c in _customers) {
+        s.addAll(c.tags);
+      }
+      _memoAllTags = [kAllTagsFilterSentinel, ...(s.toList()..sort())];
     }
-    return [kAllTagsFilterSentinel, ...(s.toList()..sort())];
+    return _memoAllTags;
   }
 
   int get _activeFilterCount =>
@@ -460,6 +520,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
       if (mounted) {
         final model = CustomerModel.fromJson(fullRow);
         setState(() {
+          _memoCustomersForTags = null;
           final idx = _customers.indexWhere((c) => c.id == model.id);
           if (idx >= 0) {
             _customers[idx] = model;
@@ -581,6 +642,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
     if (!mounted) return;
     final updated = customer.copyWith(loyaltyPoints: newBalance);
     setState(() {
+      _memoCustomersForTags = null;
       final idx = _customers.indexWhere((c) => c.id == updated.id);
       if (idx >= 0) _customers[idx] = updated;
       _selectedCustomer = updated;
@@ -792,6 +854,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
       if (mounted) {
         final mergedModel = CustomerModel.fromJson(mergedJson);
         setState(() {
+          _memoCustomersForTags = null;
           _customers.removeWhere((c) => c.id == duplicate.id);
           final idx = _customers.indexWhere((c) => c.id == primary.id);
           if (idx >= 0) _customers[idx] = mergedModel;

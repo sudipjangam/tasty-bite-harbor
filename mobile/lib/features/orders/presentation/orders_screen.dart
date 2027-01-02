@@ -461,67 +461,85 @@ class _OrdersScreenState extends State<OrdersScreen> {
 
   // ─── Derived Metrics & Lists ──────────────────────────────────────────────
 
-  Map<String, int> get _statusCounts {
-    final counts = <String, int>{
-      'all': _orders.length,
-      'pending': 0,
-      'preparing': 0,
-      'ready': 0,
-      'completed': 0,
-      'held': 0,
-      'cancelled': 0,
-      'pay_later': 0,
-      'pending_approval': 0,
-    };
-    for (final o in _orders) {
-      final s = (o['status'] ?? '').toString().toLowerCase().trim();
-      final pm = (o['payment_method'] ?? '').toString().toLowerCase().trim();
-      if (s == 'new' || s == 'pending' || s == 'confirmed') {
-        counts['pending'] = (counts['pending'] ?? 0) + 1;
-      } else if (s == 'cooking' || s == 'preparing') {
-        counts['preparing'] = (counts['preparing'] ?? 0) + 1;
-      } else if (counts.containsKey(s)) {
-        counts[s] = (counts[s] ?? 0) + 1;
-      }
-      if (pm == 'pay_later' && s != 'cancelled') {
-        counts['pay_later'] = (counts['pay_later'] ?? 0) + 1;
-      }
+  // Memoized derived order aggregates to avoid 5 full scans + sort per build().
+  List<Map<String, dynamic>>? _memoOrdersRef;
+  String? _memoStatusFilter;
+  String? _memoSortBy;
+  String? _memoQuery;
+  Map<String, int> _memoStatusCounts = const {};
+  int _memoPendingApprovalCount = 0;
+  int _memoActiveCount = 0;
+  int _memoCompletedCount = 0;
+  double _memoRevenue = 0;
+  List<Map<String, dynamic>> _memoFilteredOrders = const [];
+
+  void _ensureOrdersMemo() {
+    final q = _searchController.text.trim().toLowerCase();
+    if (identical(_memoOrdersRef, _orders) &&
+        _memoStatusFilter == _selectedStatus &&
+        _memoSortBy == _sortBy &&
+        _memoQuery == q) {
+      return;
     }
-    return counts;
-  }
+    final ordersChanged = !identical(_memoOrdersRef, _orders);
+    _memoOrdersRef = _orders;
+    _memoStatusFilter = _selectedStatus;
+    _memoSortBy = _sortBy;
+    _memoQuery = q;
 
-  int get _pendingApprovalCount => _orders
-      .where((o) =>
-          (o['status'] ?? '').toString().toLowerCase() == 'pending_approval')
-      .length;
-
-  int get _activeCount => _orders.where((o) {
+    if (ordersChanged) {
+      final counts = <String, int>{
+        'all': _orders.length,
+        'pending': 0,
+        'preparing': 0,
+        'ready': 0,
+        'completed': 0,
+        'held': 0,
+        'cancelled': 0,
+        'pay_later': 0,
+        'pending_approval': 0,
+      };
+      var pendingApproval = 0;
+      var active = 0;
+      var completed = 0;
+      var revenue = 0.0;
+      for (final o in _orders) {
         final s = (o['status'] ?? '').toString().toLowerCase().trim();
-        return s == 'pending' ||
-            s == 'new' ||
-            s == 'confirmed' ||
-            s == 'preparing' ||
-            s == 'cooking' ||
-            s == 'ready' ||
-            s == 'held' ||
-            s == 'pending_approval';
-      }).length;
-
-  int get _completedCount => _orders
-      .where((o) => (o['status'] ?? '').toString().toLowerCase() == 'completed')
-      .length;
-
-  double get _revenue => _orders.where((o) {
-        final s = (o['status'] ?? '').toString().toLowerCase();
+        final pm = (o['payment_method'] ?? '').toString().toLowerCase().trim();
         final type = (o['order_type'] ?? '').toString().toLowerCase();
-        return s == 'completed' && type != 'nc' && type != 'non-chargeable';
-      }).fold(0.0, (sum, o) {
-        final v = o['total'] ?? o['total_amount'];
-        return sum + (v is num ? v.toDouble() : double.tryParse('$v') ?? 0.0);
-      });
+        if (s == 'new' || s == 'pending' || s == 'confirmed') {
+          counts['pending'] = (counts['pending'] ?? 0) + 1;
+          active++;
+        } else if (s == 'cooking' || s == 'preparing') {
+          counts['preparing'] = (counts['preparing'] ?? 0) + 1;
+          active++;
+        } else {
+          if (counts.containsKey(s)) {
+            counts[s] = (counts[s] ?? 0) + 1;
+          }
+          if (s == 'ready' || s == 'held' || s == 'pending_approval') {
+            active++;
+          }
+        }
+        if (s == 'pending_approval') pendingApproval++;
+        if (s == 'completed') {
+          completed++;
+          if (type != 'nc' && type != 'non-chargeable') {
+            final v = o['total'] ?? o['total_amount'];
+            revenue += v is num ? v.toDouble() : double.tryParse('$v') ?? 0.0;
+          }
+        }
+        if (pm == 'pay_later' && s != 'cancelled') {
+          counts['pay_later'] = (counts['pay_later'] ?? 0) + 1;
+        }
+      }
+      _memoStatusCounts = counts;
+      _memoPendingApprovalCount = pendingApproval;
+      _memoActiveCount = active;
+      _memoCompletedCount = completed;
+      _memoRevenue = revenue;
+    }
 
-  List<Map<String, dynamic>> get _filteredOrders {
-    final query = _searchController.text.trim().toLowerCase();
     final list = _orders.where((o) {
       final status = (o['status'] ?? '').toString().toLowerCase().trim();
       final pm = (o['payment_method'] ?? '').toString().toLowerCase().trim();
@@ -536,7 +554,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
       } else if (_selectedStatus != 'all' && status != _selectedStatus) {
         return false;
       }
-      if (query.isNotEmpty) {
+      if (q.isNotEmpty) {
         final hay = [
           o['id'],
           o['order_number'],
@@ -547,7 +565,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
           o['Customer_MobileNumber'],
           o['source'],
         ].map((v) => (v ?? '').toString().toLowerCase()).join(' ');
-        if (!hay.contains(query)) return false;
+        if (!hay.contains(q)) return false;
       }
       return true;
     }).toList();
@@ -567,7 +585,37 @@ class _OrdersScreenState extends State<OrdersScreen> {
           .toString()
           .compareTo((a['created_at'] ?? '').toString());
     });
-    return list;
+    _memoFilteredOrders = list;
+  }
+
+  Map<String, int> get _statusCounts {
+    _ensureOrdersMemo();
+    return _memoStatusCounts;
+  }
+
+  int get _pendingApprovalCount {
+    _ensureOrdersMemo();
+    return _memoPendingApprovalCount;
+  }
+
+  int get _activeCount {
+    _ensureOrdersMemo();
+    return _memoActiveCount;
+  }
+
+  int get _completedCount {
+    _ensureOrdersMemo();
+    return _memoCompletedCount;
+  }
+
+  double get _revenue {
+    _ensureOrdersMemo();
+    return _memoRevenue;
+  }
+
+  List<Map<String, dynamic>> get _filteredOrders {
+    _ensureOrdersMemo();
+    return _memoFilteredOrders;
   }
 
   void _clearFilters() {

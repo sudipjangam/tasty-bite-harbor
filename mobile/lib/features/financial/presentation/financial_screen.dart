@@ -78,10 +78,24 @@ class _FinancialScreenState extends State<FinancialScreen> {
     }
   }
 
+  Timer? _rtDebounce;
+
   @override
   void dispose() {
-    _channel?.unsubscribe();
+    _rtDebounce?.cancel();
+    final ch = _channel;
+    _channel = null;
+    if (ch != null) {
+      unawaited(SupabaseConfig.client.removeChannel(ch));
+    }
     super.dispose();
+  }
+
+  void _scheduleRealtimeReload() {
+    _rtDebounce?.cancel();
+    _rtDebounce = Timer(const Duration(milliseconds: 800), () {
+      if (mounted) unawaited(_loadFinancials(silent: true));
+    });
   }
 
   void _subscribeRealtime() {
@@ -100,35 +114,35 @@ class _FinancialScreenState extends State<FinancialScreen> {
             schema: 'public',
             table: 'orders',
             filter: filter,
-            callback: (_) => _loadFinancials(silent: true),
+            callback: (_) => _scheduleRealtimeReload(),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'expenses',
             filter: filter,
-            callback: (_) => _loadFinancials(silent: true),
+            callback: (_) => _scheduleRealtimeReload(),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'invoices',
             filter: filter,
-            callback: (_) => _loadFinancials(silent: true),
+            callback: (_) => _scheduleRealtimeReload(),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'payments',
             filter: filter,
-            callback: (_) => _loadFinancials(silent: true),
+            callback: (_) => _scheduleRealtimeReload(),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'budgets',
             filter: filter,
-            callback: (_) => _loadFinancials(silent: true),
+            callback: (_) => _scheduleRealtimeReload(),
           )
           .subscribe();
     } catch (e) {
@@ -142,8 +156,8 @@ class _FinancialScreenState extends State<FinancialScreen> {
     final gen = ++_loadGen;
     if (!silent && mounted) setState(() => _loading = true);
 
-    final start = DateTime.now()
-        .subtract(Duration(days: _daysWindow - 1))
+    final now = DateTime.now();
+    final start = DateTime(now.year, now.month, now.day - (_daysWindow - 1))
         .toUtc()
         .toIso8601String();
 
@@ -904,35 +918,82 @@ class _FinancialScreenState extends State<FinancialScreen> {
         FinancialView.reports => 'Reports & Drawer',
       };
 
-  @override
-  Widget build(BuildContext context) {
-    final cutoff = DateTime.now().subtract(Duration(days: _daysWindow));
+  // Memoize expensive P&L / GST / CashFlow / Trend recomputes across tab switches.
+  List<Map<String, dynamic>>? _memoOrdersRef;
+  List<Map<String, dynamic>>? _memoExpensesRef;
+  List<Map<String, dynamic>>? _memoInvoicesRef;
+  List<Map<String, dynamic>>? _memoPaymentsRef;
+  List<Map<String, dynamic>>? _memoBudgetsRef;
+  int? _memoDaysWindow;
+  DateTime? _memoDayBucket;
+  DailySummaryStats? _memoSummary;
+  ProfitLossSummary? _memoPl;
+  CashFlowSummary? _memoCf;
+  GstOverview? _memoGst;
+  List<GstFilingDueDate>? _memoFilingDates;
+  BudgetTotals? _memoBudgetTotals;
+  List<PeriodTrendPoint>? _memoTrend;
+
+  void _ensureFinancialMemo() {
+    final now = DateTime.now();
+    final dayBucket = DateTime(now.year, now.month, now.day);
+    if (identical(_memoOrdersRef, _orders) &&
+        identical(_memoExpensesRef, _expenses) &&
+        identical(_memoInvoicesRef, _invoices) &&
+        identical(_memoPaymentsRef, _payments) &&
+        identical(_memoBudgetsRef, _budgets) &&
+        _memoDaysWindow == _daysWindow &&
+        _memoDayBucket == dayBucket) {
+      return;
+    }
+    _memoOrdersRef = _orders;
+    _memoExpensesRef = _expenses;
+    _memoInvoicesRef = _invoices;
+    _memoPaymentsRef = _payments;
+    _memoBudgetsRef = _budgets;
+    _memoDaysWindow = _daysWindow;
+    _memoDayBucket = dayBucket;
+
+    // Use midnight N-1 calendar days ago (inclusive) so online query and cache match exactly.
+    final cutoff = DateTime(dayBucket.year, dayBucket.month, dayBucket.day - (_daysWindow - 1));
     final scopedOrders = _orders.where((o) {
       final dt = DateTime.tryParse(o['created_at']?.toString() ?? '');
-      return dt == null || dt.isAfter(cutoff);
+      return dt == null || !dt.toLocal().isBefore(cutoff);
     }).toList();
     final scopedExpenses = _expenses.where((e) {
       final dt = DateTime.tryParse(
           (e['expense_date'] ?? e['created_at'] ?? '').toString());
-      return dt == null || dt.isAfter(cutoff);
+      return dt == null || !dt.toLocal().isBefore(cutoff);
     }).toList();
     final scopedInvoices = _invoices.where((inv) {
       final dt = DateTime.tryParse(
           (inv['invoice_date'] ?? inv['created_at'] ?? '').toString());
-      return dt == null || dt.isAfter(cutoff);
+      return dt == null || !dt.toLocal().isBefore(cutoff);
     }).toList();
 
-    final summary = computeDailySummaryStats(scopedOrders);
-    final pl = computeProfitLoss(scopedOrders, scopedExpenses);
-    final cf = computeCashFlowSummary(_invoices, _payments);
-    final gst = computeGstOverview(scopedOrders, scopedInvoices);
-    final filingDates = computeGstFilingDates();
-    final budgetTotals = computeBudgetTotals(_budgets);
-    final trend = computeRecentTrendBuckets(
+    _memoSummary = computeDailySummaryStats(scopedOrders);
+    _memoPl = computeProfitLoss(scopedOrders, scopedExpenses);
+    _memoCf = computeCashFlowSummary(_invoices, _payments);
+    _memoGst = computeGstOverview(scopedOrders, scopedInvoices);
+    _memoFilingDates = computeGstFilingDates();
+    _memoBudgetTotals = computeBudgetTotals(_budgets);
+    _memoTrend = computeRecentTrendBuckets(
       scopedOrders,
       scopedExpenses,
       daysWindow: _daysWindow,
     );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _ensureFinancialMemo();
+    final summary = _memoSummary!;
+    final pl = _memoPl!;
+    final cf = _memoCf!;
+    final gst = _memoGst!;
+    final filingDates = _memoFilingDates!;
+    final budgetTotals = _memoBudgetTotals!;
+    final trend = _memoTrend!;
 
     final isWide = MediaQuery.sizeOf(context).width >= 900;
 

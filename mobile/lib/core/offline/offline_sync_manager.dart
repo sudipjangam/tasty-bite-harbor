@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../network/supabase_config.dart';
 import '../services/table_shift_service.dart';
@@ -13,6 +15,7 @@ class OfflineSyncManager {
   OfflineSyncManager._internal();
 
   static const int maxRetries = 10;
+  static const Duration itemReplayTimeout = Duration(seconds: 12);
   static const _uuid = Uuid();
   static const _queueKey = 'offline_write_queue_v1';
   static const _deadLetterKey = 'offline_dead_letter_v1';
@@ -25,6 +28,16 @@ class OfflineSyncManager {
 
   bool _isFlushing = false;
   bool _initialized = false;
+  Timer? _retryTimer;
+  // Fence timed-out replay operations until their source future settles on the server.
+  final Set<String> _inFlightTimedOutKeys = {};
+
+  // In-memory mirrors prevent repeated full-list JSON encode/decode on UI isolate.
+  final Map<String, List<Map<String, dynamic>>> _snapshotCache = {};
+  final Map<String, List<Map<String, dynamic>>> _mirrorCache = {};
+  List<Map<String, dynamic>>? _queueCache;
+  List<Map<String, dynamic>>? _deadLetterCache;
+  int? _seqCache;
 
   Future<SharedPreferences> get _prefs => SharedPreferences.getInstance();
 
@@ -37,13 +50,58 @@ class OfflineSyncManager {
   Future<void> _refreshCounts() async {
     try {
       final prefs = await _prefs;
-      final q = _decodeList(prefs.getString(_queueKey));
-      final dl = _decodeList(prefs.getString(_deadLetterKey));
+      final q = _getQueue(prefs);
+      final dl = _getDeadLetters(prefs);
       pendingCount.value = q.length;
       deadLetterCount.value = dl.length;
     } catch (e) {
       debugPrint('[OfflineSync] count refresh note: $e');
     }
+  }
+
+  static List<Map<String, dynamic>> _cloneList(List<Map<String, dynamic>> src) =>
+      src.map((m) => Map<String, dynamic>.from(m)).toList();
+
+  List<Map<String, dynamic>> _getQueue(SharedPreferences prefs) {
+    return _queueCache ??= _decodeList(prefs.getString(_queueKey));
+  }
+
+  List<Map<String, dynamic>> _getDeadLetters(SharedPreferences prefs) {
+    return _deadLetterCache ??= _decodeList(prefs.getString(_deadLetterKey));
+  }
+
+  Future<int> _nextSeq(SharedPreferences prefs) async {
+    final next = (_seqCache ?? prefs.getInt(_seqKey) ?? 0) + 1;
+    _seqCache = next;
+    return next;
+  }
+
+  static bool _isPermanentReplayError(Object err) {
+    if (err is PostgrestException) {
+      final code = (err.code ?? '').toUpperCase();
+      if (code.startsWith('22')) return true;
+      if (const {
+        '23502',
+        '23505',
+        '23514',
+        'PGRST100',
+        'PGRST102',
+      }.contains(code)) {
+        return true;
+      }
+      return false;
+    }
+    if (err is FunctionException) {
+      final st = err.status;
+      return st == 400 || st == 404 || st == 422;
+    }
+    return false;
+  }
+
+  static int _computeBackoffMs(int retries) {
+    final exp = retries < 1 ? 1 : (retries > 8 ? 8 : retries);
+    final ms = (1 << exp) * 1000;
+    return ms > 300000 ? 300000 : ms;
   }
 
   static List<Map<String, dynamic>> _decodeList(String? raw) {
@@ -68,11 +126,11 @@ class OfflineSyncManager {
     List<Map<String, dynamic>> rows,
   ) async {
     try {
+      final key = 'cache_${namespace}_$restaurantId';
+      final copy = _cloneList(rows);
+      _snapshotCache[key] = copy;
       final prefs = await _prefs;
-      await prefs.setString(
-        'cache_${namespace}_$restaurantId',
-        jsonEncode(rows),
-      );
+      await prefs.setString(key, jsonEncode(copy));
     } catch (e) {
       debugPrint('[OfflineSync] saveSnapshot($namespace) error: $e');
     }
@@ -83,8 +141,16 @@ class OfflineSyncManager {
     String restaurantId,
   ) async {
     try {
+      final key = 'cache_${namespace}_$restaurantId';
+      final cached = _snapshotCache[key];
+      if (cached != null) return _cloneList(cached);
       final prefs = await _prefs;
-      return _decodeList(prefs.getString('cache_${namespace}_$restaurantId'));
+      // Recheck after awaiting preferences so a concurrent saveSnapshot is never overwritten.
+      final postAwaitCached = _snapshotCache[key];
+      if (postAwaitCached != null) return _cloneList(postAwaitCached);
+      final list = _decodeList(prefs.getString(key));
+      _snapshotCache[key] = list;
+      return _cloneList(list);
     } catch (e) {
       debugPrint('[OfflineSync] loadSnapshot($namespace) error: $e');
       return [];
@@ -99,14 +165,15 @@ class OfflineSyncManager {
     try {
       final prefs = await _prefs;
       final key = 'cache_${namespace}_$restaurantId';
-      final list = _decodeList(prefs.getString(key));
+      final list =
+          _snapshotCache[key] ??= _decodeList(prefs.getString(key));
       final id = row['id']?.toString();
       final idx =
           id != null ? list.indexWhere((r) => r['id']?.toString() == id) : -1;
       if (idx >= 0) {
         list[idx] = {...list[idx], ...row};
       } else {
-        list.insert(0, row);
+        list.insert(0, Map<String, dynamic>.from(row));
       }
       await prefs.setString(key, jsonEncode(list));
     } catch (e) {
@@ -122,9 +189,12 @@ class OfflineSyncManager {
     try {
       final prefs = await _prefs;
       final key = 'cache_${namespace}_$restaurantId';
-      final list = _decodeList(prefs.getString(key));
+      final list =
+          _snapshotCache[key] ??= _decodeList(prefs.getString(key));
       final remaining =
           list.where((r) => r['id']?.toString() != recordId).toList();
+      if (remaining.length == list.length) return;
+      _snapshotCache[key] = remaining;
       await prefs.setString(key, jsonEncode(remaining));
     } catch (e) {
       debugPrint('[OfflineSync] removeSnapshotRow($namespace) error: $e');
@@ -141,8 +211,7 @@ class OfflineSyncManager {
     try {
       final prefs = await _prefs;
       if (_isFlushing) return true;
-      for (final key in [_queueKey, _deadLetterKey]) {
-        final items = _decodeList(prefs.getString(key));
+      for (final items in [_getQueue(prefs), _getDeadLetters(prefs)]) {
         for (final item in items) {
           final type = item['type']?.toString() ?? '';
           if (!types.contains(type)) continue;
@@ -173,13 +242,13 @@ class OfflineSyncManager {
     try {
       final prefs = await _prefs;
       final key = 'mirror_${namespace}_$restaurantId';
-      final list = _decodeList(prefs.getString(key));
+      final list = _mirrorCache[key] ??= _decodeList(prefs.getString(key));
       final id = row['id']?.toString();
       final idx = id != null ? list.indexWhere((r) => r['id']?.toString() == id) : -1;
       if (idx >= 0) {
         list[idx] = {...list[idx], ...row};
       } else {
-        list.insert(0, row);
+        list.insert(0, Map<String, dynamic>.from(row));
       }
       await prefs.setString(key, jsonEncode(list));
     } catch (e) {
@@ -192,8 +261,13 @@ class OfflineSyncManager {
     String restaurantId,
   ) async {
     try {
+      final key = 'mirror_${namespace}_$restaurantId';
+      final cached = _mirrorCache[key];
+      if (cached != null) return _cloneList(cached);
       final prefs = await _prefs;
-      return _decodeList(prefs.getString('mirror_${namespace}_$restaurantId'));
+      final list = _decodeList(prefs.getString(key));
+      _mirrorCache[key] = list;
+      return _cloneList(list);
     } catch (_) {
       return [];
     }
@@ -207,9 +281,11 @@ class OfflineSyncManager {
     try {
       final prefs = await _prefs;
       final key = 'mirror_${namespace}_$restaurantId';
-      final list = _decodeList(prefs.getString(key));
+      final list = _mirrorCache[key] ??= _decodeList(prefs.getString(key));
       final remaining =
           list.where((r) => r['id']?.toString() != recordId).toList();
+      if (remaining.length == list.length) return;
+      _mirrorCache[key] = remaining;
       await prefs.setString(key, jsonEncode(remaining));
     } catch (e) {
       debugPrint('[OfflineSync] removeLocalMirror error: $e');
@@ -220,12 +296,18 @@ class OfflineSyncManager {
     if (syncedIds.isEmpty) return;
     try {
       final prefs = await _prefs;
+      final writes = <Future<bool>>[];
       for (final key in prefs.getKeys()) {
         if (!key.startsWith('mirror_')) continue;
-        final items = _decodeList(prefs.getString(key));
+        final items = _mirrorCache[key] ??= _decodeList(prefs.getString(key));
         final remaining =
             items.where((m) => !syncedIds.contains(m['id']?.toString())).toList();
-        await prefs.setString(key, jsonEncode(remaining));
+        if (remaining.length == items.length) continue;
+        _mirrorCache[key] = remaining;
+        writes.add(prefs.setString(key, jsonEncode(remaining)));
+      }
+      if (writes.isNotEmpty) {
+        await Future.wait(writes);
       }
     } catch (_) {}
   }
@@ -270,11 +352,9 @@ class OfflineSyncManager {
     required Map<String, dynamic> payload,
   }) async {
     final prefs = await _prefs;
-    final seq = (prefs.getInt(_seqKey) ?? 0) + 1;
-    await prefs.setInt(_seqKey, seq);
-
+    final seq = await _nextSeq(prefs);
     final id = _uuid.v4();
-    final queue = _decodeList(prefs.getString(_queueKey));
+    final queue = _getQueue(prefs);
     queue.add({
       'id': id,
       'type': type,
@@ -284,7 +364,10 @@ class OfflineSyncManager {
       'seq': seq,
       'retries': 0,
     });
-    await prefs.setString(_queueKey, jsonEncode(queue));
+    await Future.wait([
+      prefs.setInt(_seqKey, seq),
+      prefs.setString(_queueKey, jsonEncode(queue)),
+    ]);
     pendingCount.value = queue.length;
     return id;
   }
@@ -312,7 +395,7 @@ class OfflineSyncManager {
 
     try {
       final prefs = await _prefs;
-      final queue = _decodeList(prefs.getString(_queueKey));
+      final queue = _cloneList(_getQueue(prefs));
       if (queue.isEmpty) {
         pendingCount.value = 0;
         return;
@@ -327,15 +410,97 @@ class OfflineSyncManager {
       });
 
       final remaining = <Map<String, dynamic>>[];
-      final deadLetters = _decodeList(prefs.getString(_deadLetterKey));
+      final deadLetters = _cloneList(_getDeadLetters(prefs));
+      final seenDeductIds = <String>{};
+      final knownBatchIds = <String>{};
+      for (final q in queue) {
+        if (q['id'] != null) knownBatchIds.add(q['id'].toString());
+        if (q['type'] == 'deduct_inventory' && q['id'] != null) {
+          seenDeductIds.add(q['id'].toString());
+        }
+      }
+      bool seqDirty = false;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final blockedRecordKeys = <String>{};
+
+      Set<String> extractRecordKeys(Map<String, dynamic> entry) {
+        final keys = <String>{};
+        final p = entry['payload'];
+        if (p is Map) {
+          for (final k in const ['id', 'order_id', 'customer_id', 'from_table_id', 'to_table_id']) {
+            final v = p[k]?.toString();
+            if (v != null && v.isNotEmpty) keys.add(v);
+          }
+          final updateByOrder = p['_updateByOrderId']?.toString();
+          if (updateByOrder != null && updateByOrder.isNotEmpty) {
+            keys.add(updateByOrder);
+          }
+          final completeByTable = p['_completeByTable']?.toString();
+          if (completeByTable != null && completeByTable.isNotEmpty) {
+            keys.add('table:$completeByTable');
+          }
+        }
+        return keys;
+      }
+
+      Future<void> checkpoint(int nextIndex) async {
+        // Preserve items enqueued concurrently while awaiting network replay.
+        final concurrentAdditions = (_queueCache ?? const <Map<String, dynamic>>[])
+            .where((item) {
+              final id = item['id']?.toString();
+              return id != null && id.isNotEmpty && !knownBatchIds.contains(id);
+            })
+            .toList();
+        final persistedQueue = <Map<String, dynamic>>[
+          ...remaining,
+          if (nextIndex < queue.length) ...queue.sublist(nextIndex),
+          ...concurrentAdditions,
+        ];
+        _queueCache = persistedQueue;
+        _deadLetterCache = deadLetters;
+        final writes = <Future<bool>>[
+          prefs.setString(_queueKey, jsonEncode(persistedQueue)),
+          prefs.setString(_deadLetterKey, jsonEncode(deadLetters)),
+        ];
+        if (seqDirty && _seqCache != null) {
+          writes.add(prefs.setInt(_seqKey, _seqCache!));
+          seqDirty = false;
+        }
+        await Future.wait(writes);
+        pendingCount.value = persistedQueue.length;
+        deadLetterCount.value = deadLetters.length;
+      }
 
       for (var i = 0; i < queue.length; i++) {
         final item = Map<String, dynamic>.from(queue[i]);
+        final recordKeys = extractRecordKeys(item);
+        final isBlocked = recordKeys.any(blockedRecordKeys.contains) ||
+            recordKeys.any(_inFlightTimedOutKeys.contains);
+        final nextRetryAt = (item['next_retry_at'] as num?)?.toInt() ?? 0;
+        if (isBlocked || (!force && nextRetryAt > nowMs)) {
+          blockedRecordKeys.addAll(recordKeys);
+          remaining.add(item);
+          continue;
+        }
+        Future<void>? activeReplay;
         try {
-          await _replayItem(item);
+          // Never time out non-idempotent inserts or table_shift fallback to prevent duplicate rows/swaps.
+          final pMap = item['payload'];
+          final isIdLessCancelLog = item['type'] == 'bill_cancellation_log' &&
+              (pMap is! Map || pMap['id'] == null);
+          final skipTimeout = item['type'] == 'table_shift' ||
+              item['type'] == 'inventory_transaction' ||
+              item['type'] == 'audit_log' ||
+              isIdLessCancelLog;
+          if (skipTimeout) {
+            await _replayItem(item);
+          } else {
+            activeReplay = _replayItem(item);
+            await activeReplay.timeout(itemReplayTimeout);
+          }
           ConnectivityService().reportNetworkSuccess();
 
-          final payload = Map<String, dynamic>.from(item['payload'] as Map);
+          final payload = Map<String, dynamic>.from(item['payload'] as Map? ?? {});
           final targetId = payload['id']?.toString();
           if (targetId != null && targetId.isNotEmpty) {
             // Remove deleted expense from cached snapshot before pruning its tombstone mirror.
@@ -346,6 +511,14 @@ class OfflineSyncManager {
               }
             }
             syncedIds.add(targetId);
+            // Prune mirror before checkpoint removes recovery record, unless a later write shares this ID.
+            final hasLaterWriteForTarget = queue
+                    .skip(i + 1)
+                    .any((q) => extractRecordKeys(q).contains(targetId)) ||
+                remaining.any((q) => extractRecordKeys(q).contains(targetId));
+            if (!hasLaterWriteForTarget) {
+              await _pruneMirrorsSyncedToServer({targetId});
+            }
           }
 
           // Enqueue inventory deduction automatically when kitchen order enters prep/done
@@ -353,40 +526,100 @@ class OfflineSyncManager {
               payload['_deductInventory'] == true &&
               targetId != null;
           if (needsDeduct) {
-            queue.add({
-              'id': 'deduct_$targetId',
-              'type': 'deduct_inventory',
-              'operation': 'invoke',
-              'payload': {'order_id': targetId},
-              'timestamp': DateTime.now().millisecondsSinceEpoch,
-              'seq': (prefs.getInt(_seqKey) ?? 0) + 1,
-              'retries': 0,
-            });
+            final deductId = 'deduct_$targetId';
+            if (seenDeductIds.add(deductId)) {
+              knownBatchIds.add(deductId);
+              final nextSeq = await _nextSeq(prefs);
+              seqDirty = true;
+              queue.add({
+                'id': deductId,
+                'type': 'deduct_inventory',
+                'operation': 'invoke',
+                'payload': {'order_id': targetId},
+                'timestamp': DateTime.now().millisecondsSinceEpoch,
+                'seq': nextSeq,
+                'retries': 0,
+              });
+            }
+          }
+          // Only checkpoint immediately after non-idempotent inserts (keeps bulk recovery linear).
+          final isNonIdempotentInsert =
+              item['type'] == 'inventory_transaction' ||
+                  item['type'] == 'audit_log' ||
+                  item['type'] == 'table_shift';
+          if (isNonIdempotentInsert || i == queue.length - 1) {
+            await checkpoint(i + 1);
           }
         } catch (err) {
           final retries = ((item['retries'] as num?)?.toInt() ?? 0) + 1;
+          final timedOut = err is TimeoutException;
+          if (timedOut && activeReplay != null) {
+            _inFlightTimedOutKeys.addAll(recordKeys);
+            // Consume late errors explicitly so they never leak as uncaught async exceptions.
+            activeReplay.then<void>(
+              (_) => _inFlightTimedOutKeys.removeAll(recordKeys),
+              onError: (Object _) =>
+                  _inFlightTimedOutKeys.removeAll(recordKeys),
+            );
+          }
+          final permanent = !timedOut && _isPermanentReplayError(err);
           lastSyncError.value = err.toString();
-          if (retries >= maxRetries) {
+          if (permanent || (!timedOut && retries >= maxRetries)) {
             deadLetters.add({
               ...item,
               'retries': retries,
               'dead_letter_reason': err.toString(),
+              'permanent': permanent,
               'failed_at': DateTime.now().toIso8601String(),
             });
+            await checkpoint(i + 1);
           } else {
             item['retries'] = retries;
+            if (timedOut) item['indeterminate'] = true;
+            // Longer cooldown after timeout so in-flight server work settles before retry.
+            final delayMs =
+                timedOut ? 30000 : _computeBackoffMs(retries);
+            item['next_retry_at'] =
+                DateTime.now().millisecondsSinceEpoch + delayMs;
+            blockedRecordKeys.addAll(recordKeys);
             remaining.add(item);
           }
         }
       }
 
-      await prefs.setString(_queueKey, jsonEncode(remaining));
-      await prefs.setString(_deadLetterKey, jsonEncode(deadLetters));
-      pendingCount.value = remaining.length;
-      deadLetterCount.value = deadLetters.length;
+      await checkpoint(queue.length);
 
+      // Schedule automatic retry when the earliest backoff window expires.
+      _retryTimer?.cancel();
+      _retryTimer = null;
+      final pendingAfter = _queueCache ?? remaining;
+      int? earliestDue;
+      final checkNow = DateTime.now().millisecondsSinceEpoch;
+      for (final q in pendingAfter) {
+        final due = (q['next_retry_at'] as num?)?.toInt();
+        if (due != null && (earliestDue == null || due < earliestDue)) {
+          earliestDue = due;
+        }
+      }
+      if (earliestDue != null) {
+        final waitMs = (earliestDue - checkNow).clamp(1000, 300000);
+        _retryTimer = Timer(Duration(milliseconds: waitMs), () {
+          if (ConnectivityService().isOnline.value) {
+            unawaited(flushQueue(force: false));
+          }
+        });
+      }
+
+      // Final mirror cleanup for any syncedIds without pending writes left in remaining queue.
       if (syncedIds.isNotEmpty) {
-        await _pruneMirrorsSyncedToServer(syncedIds);
+        final stillPendingIds = <String>{
+          for (final q in (_queueCache ?? remaining)) ...extractRecordKeys(q),
+        };
+        final safeToPrune =
+            syncedIds.where((id) => !stillPendingIds.contains(id)).toSet();
+        if (safeToPrune.isNotEmpty) {
+          await _pruneMirrorsSyncedToServer(safeToPrune);
+        }
       }
     } catch (e) {
       lastSyncError.value = e.toString();
@@ -399,6 +632,7 @@ class OfflineSyncManager {
 
   Future<void> clearDeadLetters() async {
     final prefs = await _prefs;
+    _deadLetterCache = [];
     await prefs.remove(_deadLetterKey);
     deadLetterCount.value = 0;
   }
@@ -406,17 +640,23 @@ class OfflineSyncManager {
   /// Retries dead-letter items by moving them back into the active queue.
   Future<void> retryDeadLetters() async {
     final prefs = await _prefs;
-    final dead = _decodeList(prefs.getString(_deadLetterKey));
+    final dead = _cloneList(_getDeadLetters(prefs));
     if (dead.isEmpty) return;
-    final queue = _decodeList(prefs.getString(_queueKey));
+    final queue = _cloneList(_getQueue(prefs));
     for (final d in dead) {
       d['retries'] = 0;
+      d.remove('next_retry_at');
+      d.remove('permanent');
       d.remove('dead_letter_reason');
       d.remove('failed_at');
       queue.add(d);
     }
-    await prefs.setString(_queueKey, jsonEncode(queue));
-    await prefs.remove(_deadLetterKey);
+    _queueCache = queue;
+    _deadLetterCache = [];
+    await Future.wait([
+      prefs.setString(_queueKey, jsonEncode(queue)),
+      prefs.remove(_deadLetterKey),
+    ]);
     pendingCount.value = queue.length;
     deadLetterCount.value = 0;
     await flushQueue(force: true);

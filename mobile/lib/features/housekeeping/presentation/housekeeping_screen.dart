@@ -136,11 +136,25 @@ class _HousekeepingScreenState extends State<HousekeepingScreen>
     }
   }
 
+  Timer? _rtDebounce;
+
   @override
   void dispose() {
-    _channel?.unsubscribe();
+    _rtDebounce?.cancel();
+    final ch = _channel;
+    _channel = null;
+    if (ch != null) {
+      unawaited(SupabaseConfig.client.removeChannel(ch));
+    }
     _tabController.dispose();
     super.dispose();
+  }
+
+  void _scheduleRealtimeReload() {
+    _rtDebounce?.cancel();
+    _rtDebounce = Timer(const Duration(milliseconds: 500), () {
+      if (mounted) unawaited(_loadAll(silent: true));
+    });
   }
 
   void _subscribeRealtime() {
@@ -158,7 +172,7 @@ class _HousekeepingScreenState extends State<HousekeepingScreen>
               column: 'restaurant_id',
               value: rid,
             ),
-            callback: (_) => _loadAll(),
+            callback: (_) => _scheduleRealtimeReload(),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
@@ -169,7 +183,7 @@ class _HousekeepingScreenState extends State<HousekeepingScreen>
               column: 'restaurant_id',
               value: rid,
             ),
-            callback: (_) => _loadAll(),
+            callback: (_) => _scheduleRealtimeReload(),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
@@ -180,7 +194,7 @@ class _HousekeepingScreenState extends State<HousekeepingScreen>
               column: 'restaurant_id',
               value: rid,
             ),
-            callback: (_) => _loadAll(),
+            callback: (_) => _scheduleRealtimeReload(),
           )
           .subscribe();
     } catch (e) {
@@ -188,10 +202,10 @@ class _HousekeepingScreenState extends State<HousekeepingScreen>
     }
   }
 
-  Future<void> _loadAll() async {
+  Future<void> _loadAll({bool silent = false}) async {
     final rid = AccessController().restaurantId;
     if (rid == null || rid.isEmpty) return;
-    if (mounted) setState(() => _loading = true);
+    if (!silent && mounted) setState(() => _loading = true);
 
     List<Map<String, dynamic>> schRows = [];
     List<Map<String, dynamic>> mntRows = [];

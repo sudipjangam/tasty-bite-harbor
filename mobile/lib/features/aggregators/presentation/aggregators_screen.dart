@@ -52,10 +52,25 @@ class _AggregatorsScreenState extends State<AggregatorsScreen> {
     }
   }
 
+  Timer? _rtDebounce;
+
   @override
   void dispose() {
-    _channel?.unsubscribe();
+    _rtDebounce?.cancel();
+    final ch = _channel;
+    _channel = null;
+    if (ch != null) {
+      unawaited(SupabaseConfig.client.removeChannel(ch));
+    }
     super.dispose();
+  }
+
+  void _scheduleRealtimeReload() {
+    // Non-resetting coalescing timer so continuous event streams still refresh regularly.
+    if (_rtDebounce?.isActive ?? false) return;
+    _rtDebounce = Timer(const Duration(milliseconds: 500), () {
+      if (mounted) unawaited(_loadAll(silent: true));
+    });
   }
 
   void _subscribeRealtime() {
@@ -73,7 +88,7 @@ class _AggregatorsScreenState extends State<AggregatorsScreen> {
               column: 'restaurant_id',
               value: rid,
             ),
-            callback: (_) => _loadAll(),
+            callback: (_) => _scheduleRealtimeReload(),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
@@ -84,7 +99,7 @@ class _AggregatorsScreenState extends State<AggregatorsScreen> {
               column: 'restaurant_id',
               value: rid,
             ),
-            callback: (_) => _loadAll(),
+            callback: (_) => _scheduleRealtimeReload(),
           )
           .subscribe();
     } catch (e) {
@@ -92,10 +107,10 @@ class _AggregatorsScreenState extends State<AggregatorsScreen> {
     }
   }
 
-  Future<void> _loadAll() async {
+  Future<void> _loadAll({bool silent = false}) async {
     final rid = AccessController().restaurantId;
     if (rid == null || rid.isEmpty) return;
-    setState(() => _loading = true);
+    if (!silent && mounted) setState(() => _loading = true);
 
     List<Map<String, dynamic>> storeRows = [];
     List<Map<String, dynamic>> orderRows = [];

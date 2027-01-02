@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -50,14 +51,12 @@ import 'features/users/presentation/users_roles_screen.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Initialize theme preference (defaults to Light Mode)
-  await ThemeController().init();
-
-  // Initialize offline queue & connectivity listener
-  await OfflineSyncManager().init();
-  await ConnectivityService().init(
-    onReconnectCallback: () => OfflineSyncManager().flushQueue(),
-  );
+  // Initialize independent local services in parallel for faster cold start
+  await Future.wait([
+    ThemeController().init(),
+    OfflineSyncManager().init(),
+    ConnectivityService().init(),
+  ]);
 
   // Initialize Supabase PKCE Client
   try {
@@ -66,7 +65,7 @@ void main() async {
     debugPrint('[Main] Supabase init warning: $e');
   }
 
-  // Ensure auth session stays fresh on idle wake / resume and flush offline queue.
+  // Single unified wake handler: ensures session freshness before flushing offline queue.
   ConnectivityService().onWake = () async {
     final online = ConnectivityService().isOnline.value ||
         await ConnectivityService().refresh();
@@ -77,13 +76,7 @@ void main() async {
     }
   };
 
-  // Trigger initial background flush if online & session active
-  if (SupabaseConfig.currentUserOrNull != null &&
-      ConnectivityService().isOnline.value) {
-    OfflineSyncManager().flushQueue();
-  }
-
-  // Derive access state from authenticated Supabase session
+  // Derive access state from authenticated Supabase session (hydrate cached snapshot instantly, refresh in background)
   final session = SupabaseConfig.client.auth.currentSession;
   final access = AccessController();
 
@@ -93,11 +86,30 @@ void main() async {
         user.userMetadata?['role'] == 'owner';
     final restaurantId = user.userMetadata?['restaurant_id']?.toString();
 
-    await access.loadUserAccess(
-      user.id,
-      restaurantId,
-      hasFullAccess: isAdmin,
-    );
+    final hasCache = await access.hydrateFromCache(user.id, restaurantId);
+    if (hasCache) {
+      // Paint first frame immediately; refresh access & flush queue in background
+      Future.microtask(() async {
+        await access.loadUserAccess(user.id, restaurantId, hasFullAccess: isAdmin);
+        if (ConnectivityService().isOnline.value) {
+          final hasSession = await SupabaseConfig.ensureFreshSession();
+          if (hasSession) await OfflineSyncManager().flushQueue();
+        }
+      });
+    } else {
+      await access.loadUserAccess(
+        user.id,
+        restaurantId,
+        hasFullAccess: isAdmin,
+      );
+      if (ConnectivityService().isOnline.value) {
+        unawaited(
+          SupabaseConfig.ensureFreshSession().then((ok) {
+            if (ok) OfflineSyncManager().flushQueue();
+          }),
+        );
+      }
+    }
   } else {
     access.clear();
   }
@@ -172,6 +184,8 @@ class _MainNavigationShellState extends State<MainNavigationShell>
     with WidgetsBindingObserver {
   static const _storage = FlutterSecureStorage();
   ShellTab _currentTab = ShellTab.dashboard;
+  // Eagerly mount Dashboard (0) and Orders (2) so live QR chime & cancel alerts stay active from cold start.
+  final Set<int> _mountedTabs = {0, 2};
   bool _biometricLocked = false;
   bool _biometricEnabled = false;
   DateTime? _backgroundedAt;
@@ -223,13 +237,15 @@ class _MainNavigationShellState extends State<MainNavigationShell>
       final bg = _backgroundedAt;
       final bgElapsed =
           bg != null ? DateTime.now().difference(bg) : Duration.zero;
-      ThermalPrinterService().autoReconnect();
+      if (bgElapsed >= ConnectivityService.minBackgroundWakeDuration) {
+        ThermalPrinterService().autoReconnect();
+      }
       ConnectivityService().refresh().then((online) {
-        if (online) {
+        if (!online) return;
+        if (bgElapsed >= ConnectivityService.minBackgroundWakeDuration) {
+          ConnectivityService().triggerWakeRecovery(reason: 'resume');
+        } else {
           OfflineSyncManager().flushQueue();
-          if (bgElapsed >= ConnectivityService.minBackgroundWakeDuration) {
-            ConnectivityService().triggerWakeRecovery(reason: 'resume');
-          }
         }
       });
       _checkResumeBiometricLock();
@@ -338,20 +354,33 @@ class _MainNavigationShellState extends State<MainNavigationShell>
 
   Widget _buildTabContent() {
     final tabIdx = _currentTab == ShellTab.more ? 0 : _currentTab.index;
+    _mountedTabs.add(tabIdx);
     return IndexedStack(
       index: tabIdx,
       children: [
-        DashboardScreen(
-          onNavigateToPos: () => setState(() => _currentTab = ShellTab.pos),
-          onNavigateToOrders: () =>
-              setState(() => _currentTab = ShellTab.orders),
-          onNavigateToKitchen: () =>
-              setState(() => _currentTab = ShellTab.kitchen),
-          onNavigateToCheckTables: () => Navigator.pushNamed(context, '/tables'),
-        ),
-        const QuickServePosScreen(),
-        const OrdersScreen(),
-        const KDSScreen(),
+        _mountedTabs.contains(0)
+            ? DashboardScreen(
+                onNavigateToPos: () => setState(() => _currentTab = ShellTab.pos),
+                onNavigateToOrders: () =>
+                    setState(() => _currentTab = ShellTab.orders),
+                onNavigateToKitchen: () =>
+                    setState(() => _currentTab = ShellTab.kitchen),
+                onNavigateToCheckTables: () =>
+                    Navigator.pushNamed(context, '/tables'),
+              )
+            : const SizedBox.shrink(),
+        _mountedTabs.contains(1)
+            ? const QuickServePosScreen()
+            : const SizedBox.shrink(),
+        _mountedTabs.contains(2)
+            ? const OrdersScreen()
+            : const SizedBox.shrink(),
+        _mountedTabs.contains(3)
+            ? TickerMode(
+                enabled: tabIdx == 3,
+                child: const KDSScreen(),
+              )
+            : const SizedBox.shrink(),
       ],
     );
   }

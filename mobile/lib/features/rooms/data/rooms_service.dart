@@ -93,7 +93,8 @@ class RoomsService {
                   .select('id, reservation_id, total, status, payment_status, created_at')
                   .eq('restaurant_id', restaurantId)
                   .eq('payment_status', 'Pending - Room Charge')
-                  .neq('status', 'cancelled'),
+                  .neq('status', 'cancelled')
+                  .order('created_at', ascending: false),
             ).then((r) => List<Map<String, dynamic>>.from(r)),
             <Map<String, dynamic>>[],
           ),

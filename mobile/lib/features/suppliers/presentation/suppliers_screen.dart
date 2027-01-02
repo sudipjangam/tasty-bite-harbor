@@ -63,12 +63,27 @@ class _SuppliersScreenState extends State<SuppliersScreen>
     }
   }
 
+  Timer? _rtDebounce;
+
   @override
   void dispose() {
-    _channel?.unsubscribe();
+    _rtDebounce?.cancel();
+    final ch = _channel;
+    _channel = null;
+    if (ch != null) {
+      unawaited(SupabaseConfig.client.removeChannel(ch));
+    }
     _tabController.dispose();
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _scheduleRealtimeReload() {
+    // Non-resetting coalescing timer so continuous supplier events never starve refreshes.
+    if (_rtDebounce?.isActive ?? false) return;
+    _rtDebounce = Timer(const Duration(milliseconds: 500), () {
+      if (mounted) unawaited(_loadAll(silent: true));
+    });
   }
 
   void _subscribeRealtime() {
@@ -86,7 +101,7 @@ class _SuppliersScreenState extends State<SuppliersScreen>
               column: 'restaurant_id',
               value: rid,
             ),
-            callback: (_) => _loadAll(),
+            callback: (_) => _scheduleRealtimeReload(),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
@@ -97,7 +112,7 @@ class _SuppliersScreenState extends State<SuppliersScreen>
               column: 'restaurant_id',
               value: rid,
             ),
-            callback: (_) => _loadAll(),
+            callback: (_) => _scheduleRealtimeReload(),
           )
           .subscribe();
     } catch (e) {
@@ -105,10 +120,10 @@ class _SuppliersScreenState extends State<SuppliersScreen>
     }
   }
 
-  Future<void> _loadAll() async {
+  Future<void> _loadAll({bool silent = false}) async {
     final rid = AccessController().restaurantId;
     if (rid == null || rid.isEmpty) return;
-    setState(() => _loading = true);
+    if (!silent && mounted) setState(() => _loading = true);
 
     List<Map<String, dynamic>> supRows = [];
     List<Map<String, dynamic>> poRows = [];

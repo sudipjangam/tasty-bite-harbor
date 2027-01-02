@@ -585,13 +585,22 @@ class _EditMenuItemDialogState extends State<EditMenuItemDialog> {
           fit: StackFit.expand,
           children: [
             if (hasBytes)
-              Image.memory(_pickedImageBytes!, fit: BoxFit.cover)
+              Image.memory(
+                _pickedImageBytes!,
+                fit: BoxFit.cover,
+                cacheWidth: 512,
+              )
             else if (hasLocalPath)
-              Image.file(File(_pickedImage!.path), fit: BoxFit.cover)
+              Image.file(
+                File(_pickedImage!.path),
+                fit: BoxFit.cover,
+                cacheWidth: 512,
+              )
             else if (hasRemote)
               Image.network(
                 _currentImageUrl!,
                 fit: BoxFit.cover,
+                cacheWidth: 512,
                 errorBuilder: (context, error, stackTrace) => _buildFallbackPlaceholder(isDark),
               ),
             Positioned(

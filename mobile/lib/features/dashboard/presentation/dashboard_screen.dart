@@ -44,6 +44,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   DashboardPeriod _period = DashboardPeriod.today;
   DashboardSnapshot _data = const DashboardSnapshot();
   List<DashboardOutletOption> _outlets = const [];
+  String? _outletsUserId;
   bool _loading = false;
   bool _clockBusy = false;
   final Set<String> _pendingLeaveIds = {};
@@ -117,11 +118,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   void _onWake() {
     if (mounted) {
+      _outletsUserId = null;
       unawaited(_loadAll(silent: true));
     }
   }
 
-  Future<void> _loadAll({bool silent = false}) async {
+  Future<void> _loadAll({
+    bool silent = false,
+    bool includeStatic = true,
+  }) async {
     final access = AccessController();
     final rid = access.restaurantId;
     if (rid == null || rid.isEmpty) {
@@ -131,6 +136,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           _data = const DashboardSnapshot();
           _dataRid = null;
           _outlets = const [];
+          _outletsUserId = null;
           _loadedRid = null;
           _loading = false;
         });
@@ -141,6 +147,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final period = _period;
     final gen = ++_loadGeneration;
     final outletChanged = rid != _loadedRid;
+    final uid = access.userId ?? '';
+    final shouldFetchOutlets =
+        role == DashboardRole.owner && (uid != _outletsUserId || _outlets.isEmpty);
     _loadedRid = rid;
     _loadedRole = role;
     _loadedInitialized = access.isInitialized;
@@ -160,8 +169,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
           restaurantId: rid,
           period: period,
           role: role,
+          includeStatic: includeStatic || outletChanged,
         ),
-        if (role == DashboardRole.owner) _service.fetchAccessibleOutlets(),
+        if (shouldFetchOutlets) _service.fetchAccessibleOutletsWithStatus(),
       ]);
       if (!mounted ||
           gen != _loadGeneration ||
@@ -172,8 +182,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
       setState(() {
         _data = results[0] as DashboardSnapshot;
         _dataRid = rid;
-        if (results.length > 1) {
-          _outlets = results[1] as List<DashboardOutletOption>;
+        if (shouldFetchOutlets && results.length > 1) {
+          final outletRes =
+              results[1] as ({List<DashboardOutletOption> outlets, bool ok});
+          _outlets = outletRes.outlets;
+          // Cache userId only when lookup explicitly succeeded (never cache a fallback).
+          if (outletRes.ok) {
+            _outletsUserId = uid;
+          }
         }
         _loading = false;
       });
@@ -196,7 +212,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (_period == p) return;
     setState(() => _period = p);
     if (widget.overrideSnapshotForTest == null) {
-      await _loadAll();
+      await _loadAll(includeStatic: false);
     }
   }
 
@@ -211,8 +227,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _loading = true;
     });
     try {
+      // switchRestaurant() notifies listeners, so _onAccessChanged() triggers the single reload.
       await access.switchRestaurant(outlet.id, restaurantName: outlet.name);
-      await _loadAll();
     } catch (e) {
       debugPrint('[DashboardScreen] switchOutlet error: $e');
       if (mounted) {
@@ -246,6 +262,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
       }
       await _loadAll(silent: true);
     } catch (e) {
+      // Reconcile state after timeout or already-closed race so UI stays accurate.
+      if (e is TimeoutException || e is StateError) {
+        unawaited(_loadAll(silent: true));
+      }
       _toast('Attendance update failed: $e', isError: true);
     } finally {
       if (mounted) setState(() => _clockBusy = false);
@@ -269,6 +289,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _toast(approve ? 'Leave approved ✓' : 'Leave declined');
       await _loadAll(silent: true);
     } catch (e) {
+      if (e is TimeoutException || e is StateError) {
+        unawaited(_loadAll(silent: true));
+      }
       _toast('Could not update leave: $e', isError: true);
     } finally {
       if (mounted) {
@@ -434,6 +457,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             child: RefreshIndicator(
               onRefresh: () async {
                 if (widget.overrideSnapshotForTest != null) return;
+                _outletsUserId = null;
                 await _loadAll();
               },
               child: SingleChildScrollView(

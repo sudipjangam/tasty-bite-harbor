@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
@@ -30,6 +31,7 @@ class _FranchiseScreenState extends State<FranchiseScreen> {
   Map<String, double> _todayRevenueByOutlet = {};
   bool _loading = false;
   RealtimeChannel? _channel;
+  Timer? _rtDebounce;
 
   @override
   void initState() {
@@ -44,7 +46,12 @@ class _FranchiseScreenState extends State<FranchiseScreen> {
 
   @override
   void dispose() {
-    _channel?.unsubscribe();
+    _rtDebounce?.cancel();
+    final ch = _channel;
+    _channel = null;
+    if (ch != null) {
+      unawaited(SupabaseConfig.client.removeChannel(ch));
+    }
     super.dispose();
   }
 
@@ -58,7 +65,12 @@ class _FranchiseScreenState extends State<FranchiseScreen> {
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'restaurants',
-            callback: (_) => _loadOutlets(),
+            callback: (_) {
+              _rtDebounce?.cancel();
+              _rtDebounce = Timer(const Duration(milliseconds: 1200), () {
+                if (mounted) unawaited(_loadOutlets(silent: true));
+              });
+            },
           )
           .subscribe();
     } catch (e) {
@@ -66,58 +78,112 @@ class _FranchiseScreenState extends State<FranchiseScreen> {
     }
   }
 
-  Future<void> _loadOutlets() async {
+  Future<void> _loadOutlets({bool silent = false}) async {
     final access = AccessController();
     final uid = access.userId;
     final rid = access.restaurantId ?? 'default';
-    setState(() => _loading = true);
+    if (!silent && mounted) setState(() => _loading = true);
 
     List<Map<String, dynamic>> rows = [];
     final revMap = <String, double>{};
 
     if (ConnectivityService().isOnline.value && uid != null && uid.isNotEmpty) {
       try {
-        final idsRes = await SupabaseConfig.client.rpc(
-          'get_user_accessible_restaurants',
-          params: {'p_user_id': uid},
+        final idsRes = await SupabaseConfig.runRead(
+          () => SupabaseConfig.client.rpc(
+            'get_user_accessible_restaurants',
+            params: {'p_user_id': uid},
+          ),
         );
         final ids = idsRes is List
             ? idsRes.map((e) => e.toString()).where((s) => s.isNotEmpty).toList()
             : <String>[];
 
         if (ids.isNotEmpty) {
-          final restRes = await SupabaseConfig.client
-              .from('restaurants')
-              .select('id, name, address, city, phone, gstin')
-              .inFilter('id', ids)
-              .order('name');
-          rows = List<Map<String, dynamic>>.from(restRes);
-
           final now = DateTime.now();
           final dayStart = DateTime(now.year, now.month, now.day)
               .toUtc()
               .toIso8601String();
-          final oRes = await SupabaseConfig.client
-              .from('orders')
-              .select('restaurant_id, total, status')
-              .inFilter('restaurant_id', ids)
-              .gte('created_at', dayStart);
-          for (final o in List<Map<String, dynamic>>.from(oRes)) {
-            final st = (o['status'] ?? '').toString().toLowerCase();
-            if (st == 'cancelled' || st == 'deleted') continue;
-            final oid = o['restaurant_id']?.toString() ?? '';
-            revMap[oid] = (revMap[oid] ?? 0.0) +
-                ((o['total'] as num?)?.toDouble() ?? 0.0);
+          final restFuture = SupabaseConfig.runRead(
+            () => SupabaseConfig.client
+                .from('restaurants')
+                .select('id, name, address, city, phone, gstin')
+                .inFilter('id', ids)
+                .order('name'),
+          );
+          Future<void> loadRevenues() async {
+            try {
+              final rpcRes = await SupabaseConfig.runRead(
+                () => SupabaseConfig.client.rpc(
+                  'get_franchise_today_revenue',
+                  params: {
+                    'p_restaurant_ids': ids,
+                    'p_start_utc': dayStart,
+                  },
+                ),
+              );
+              if (rpcRes is List) {
+                for (final r in rpcRes) {
+                  if (r is Map) {
+                    final oid = r['restaurant_id']?.toString() ?? '';
+                    if (oid.isNotEmpty) {
+                      revMap[oid] = (r['today_revenue'] as num?)?.toDouble() ??
+                          double.tryParse('${r['today_revenue']}') ??
+                          0.0;
+                    }
+                  }
+                }
+                return;
+              }
+            } catch (rpcErr) {
+              final msg = rpcErr.toString().toLowerCase();
+              final missingRpc = msg.contains('pgrst202') ||
+                  msg.contains('42883') ||
+                  msg.contains('could not find the function') ||
+                  msg.contains('does not exist');
+              if (!missingRpc) {
+                debugPrint('[FranchiseScreen] revenue rpc note: $rpcErr');
+                return;
+              }
+            }
+            try {
+              final revRows = await SupabaseConfig.runRead(
+                () => SupabaseConfig.client
+                    .from('orders')
+                    .select('restaurant_id, total, status')
+                    .inFilter('restaurant_id', ids)
+                    .gte('created_at', dayStart),
+              );
+              for (final o in List<Map<String, dynamic>>.from(revRows)) {
+                final st = (o['status'] ?? '').toString().toLowerCase();
+                if (st == 'cancelled' || st == 'deleted') continue;
+                final oid = o['restaurant_id']?.toString() ?? '';
+                revMap[oid] = (revMap[oid] ?? 0.0) +
+                    ((o['total'] as num?)?.toDouble() ?? 0.0);
+              }
+            } catch (e) {
+              debugPrint('[FranchiseScreen] revenue query note: $e');
+            }
           }
+
+          final results = await Future.wait<dynamic>([
+            restFuture,
+            loadRevenues(),
+          ]);
+          rows = List<Map<String, dynamic>>.from(results[0] as List);
         } else if (rid != 'default') {
-          final single = await SupabaseConfig.client
-              .from('restaurants')
-              .select('id, name, address, city, phone, gstin')
-              .eq('id', rid);
+          final single = await SupabaseConfig.runRead(
+            () => SupabaseConfig.client
+                .from('restaurants')
+                .select('id, name, address, city, phone, gstin')
+                .eq('id', rid),
+          );
           rows = List<Map<String, dynamic>>.from(single);
         }
 
-        await OfflineSyncManager().saveSnapshot('franchise_outlets', rid, rows);
+        unawaited(
+          OfflineSyncManager().saveSnapshot('franchise_outlets', rid, rows),
+        );
         ConnectivityService().reportNetworkSuccess();
       } catch (e) {
         debugPrint('[FranchiseScreen] fetch note: $e');

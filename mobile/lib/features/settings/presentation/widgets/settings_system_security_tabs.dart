@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -35,6 +36,7 @@ class _SystemTabViewState extends State<SystemTabView> {
   final _ipCtrl = TextEditingController();
   final _timezoneCtrl = TextEditingController();
   final _deliveryChargeCtrl = TextEditingController();
+  Timer? _ipSaveDebounce;
 
   PrinterTransport _transport = PrinterTransport.lan;
   bool _autoConnect = true;
@@ -157,8 +159,16 @@ class _SystemTabViewState extends State<SystemTabView> {
     _toast('Bluetooth printer disconnected');
   }
 
+  void _flushPendingLanIp() {
+    if (_ipSaveDebounce?.isActive ?? false) {
+      _ipSaveDebounce?.cancel();
+      ThermalPrinterService().setConfiguredLanIp(_ipCtrl.text.trim());
+    }
+  }
+
   @override
   void dispose() {
+    _flushPendingLanIp();
     _ipCtrl.dispose();
     _timezoneCtrl.dispose();
     _deliveryChargeCtrl.dispose();
@@ -199,6 +209,7 @@ class _SystemTabViewState extends State<SystemTabView> {
   }
 
   Future<void> _testPrint() async {
+    _flushPendingLanIp();
     setState(() => _testingPrint = true);
     try {
       final ps = ThermalPrinterService();
@@ -488,7 +499,18 @@ class _SystemTabViewState extends State<SystemTabView> {
                     hint: 'Printer IP (e.g. 192.168.1.100)',
                     prefixIcon: const Icon(LucideIcons.wifi, size: 16),
                   ),
-                  onChanged: (v) => ps.setConfiguredLanIp(v.trim()),
+                  onChanged: (v) {
+                    _ipSaveDebounce?.cancel();
+                    final trimmed = v.trim();
+                    _ipSaveDebounce = Timer(
+                      const Duration(milliseconds: 450),
+                      () => ps.setConfiguredLanIp(trimmed),
+                    );
+                  },
+                  onSubmitted: (v) {
+                    _ipSaveDebounce?.cancel();
+                    ps.setConfiguredLanIp(v.trim());
+                  },
                 ),
               const SizedBox(height: 12),
               OutlinedButton.icon(
@@ -641,21 +663,47 @@ class AuditTabView extends StatefulWidget {
 }
 
 class _AuditTabViewState extends State<AuditTabView> {
+  static final _auditDateFmt = DateFormat('dd MMM, hh:mm a');
   final _searchCtrl = TextEditingController();
+  Timer? _searchDebounce;
+  String _query = '';
+  List<Map<String, dynamic>> _filteredLogs = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _recomputeFiltered();
+  }
+
+  @override
+  void didUpdateWidget(covariant AuditTabView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.logs != widget.logs) {
+      _recomputeFiltered();
+    }
+  }
+
+  void _recomputeFiltered() {
+    final q = _query;
+    if (q.isEmpty) {
+      _filteredLogs = widget.logs;
+      return;
+    }
+    _filteredLogs = widget.logs
+        .where((l) => l.values.any((v) => v.toString().toLowerCase().contains(q)))
+        .toList();
+  }
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final q = _searchCtrl.text.trim().toLowerCase();
-    final filtered = widget.logs.where((l) {
-      if (q.isEmpty) return true;
-      return l.values.any((v) => v.toString().toLowerCase().contains(q));
-    }).toList();
+    final filtered = _filteredLogs;
 
     return SettingsSectionCard(
       icon: LucideIcons.clock,
@@ -672,7 +720,17 @@ class _AuditTabViewState extends State<AuditTabView> {
         children: [
           TextField(
             controller: _searchCtrl,
-            onChanged: (_) => setState(() {}),
+            onChanged: (v) {
+              _searchDebounce?.cancel();
+              final next = v.trim().toLowerCase();
+              _searchDebounce = Timer(const Duration(milliseconds: 220), () {
+                if (!mounted || next == _query) return;
+                setState(() {
+                  _query = next;
+                  _recomputeFiltered();
+                });
+              });
+            },
             decoration: settingsInputDecoration(
               context,
               hint: 'Search action, table, or user...',
@@ -747,7 +805,7 @@ class _AuditTabViewState extends State<AuditTabView> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '$user${dt != null ? ' • ${DateFormat('dd MMM, hh:mm a').format(dt)}' : ''}',
+                      '$user${dt != null ? ' • ${_auditDateFmt.format(dt)}' : ''}',
                       style: GoogleFonts.inter(
                         fontSize: 11,
                         color: context.mutedTextColor,

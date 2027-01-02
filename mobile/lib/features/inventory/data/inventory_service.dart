@@ -312,29 +312,34 @@ class InventoryService {
 
     if (ConnectivityService().isOnline.value) {
       try {
-        final res = await SupabaseConfig.runRead(
-          () => SupabaseConfig.client
-              .from('inventory_items')
-              .select('*')
-              .eq('restaurant_id', restaurantId)
-              .order('name'),
-        );
-        rows = List<Map<String, dynamic>>.from(res);
-        fromServer = true;
-
-        // Fetch active lot expiry summaries separately so an embed/RLS error on
-        // `inventory_lots` never hides all inventory items behind TOTAL 0.
-        try {
-          final lotRes = await SupabaseConfig.runRead(
+        // Run inventory_items and inventory_lots in parallel while isolating lot errors
+        // so an embed/RLS error on `inventory_lots` never hides items behind TOTAL 0.
+        final results = await Future.wait<dynamic>([
+          SupabaseConfig.runRead(
+            () => SupabaseConfig.client
+                .from('inventory_items')
+                .select('*')
+                .eq('restaurant_id', restaurantId)
+                .order('name'),
+          ),
+          SupabaseConfig.runRead(
             () => SupabaseConfig.client
                 .from('inventory_lots')
                 .select('inventory_item_id, expiry_date, quantity_remaining')
                 .eq('restaurant_id', restaurantId)
                 .gt('quantity_remaining', 0),
-          );
+          )
+              .then<List<dynamic>>((r) => r)
+              .catchError((Object _) => <dynamic>[]),
+        ]);
+        rows = List<Map<String, dynamic>>.from(results[0] as List);
+        fromServer = true;
+
+        final lotRes = results[1] as List;
+        if (lotRes.isNotEmpty) {
           final lotMap = <String, List<Map<String, dynamic>>>{};
           for (final raw in lotRes) {
-            final lot = Map<String, dynamic>.from(raw);
+            final lot = Map<String, dynamic>.from(raw as Map);
             final itemId = lot['inventory_item_id']?.toString();
             if (itemId == null || itemId.isEmpty) continue;
             lotMap.putIfAbsent(itemId, () => []).add({
@@ -348,8 +353,6 @@ class InventoryService {
             if (attached == null) return r;
             return {...r, 'inventory_lots': attached};
           }).toList();
-        } catch (lotErr) {
-          debugPrint('[InventoryService] inventory_lots fetch note: $lotErr');
         }
 
         unawaited(

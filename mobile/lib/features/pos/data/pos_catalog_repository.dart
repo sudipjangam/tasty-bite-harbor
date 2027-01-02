@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import '../../../core/network/supabase_config.dart';
@@ -20,34 +21,47 @@ class PosCatalogRepository {
     List<Map<String, dynamic>> variantRows = [];
 
     if (ConnectivityService().isOnline.value) {
-      try {
-        final itemsRes = await SupabaseConfig.client
-            .from(_itemsNamespace)
-            .select()
-            .eq('restaurant_id', restaurantId)
-            .order('name');
-        itemRows = List<Map<String, dynamic>>.from(itemsRes);
-        await OfflineSyncManager()
-            .saveSnapshot(_itemsNamespace, restaurantId, itemRows);
-        ConnectivityService().reportNetworkSuccess();
-      } catch (e) {
-        debugPrint('[PosCatalogRepository] menu_items query note: $e');
-        ConnectivityService().reportNetworkFailure();
-      }
-
-      try {
-        final variantsRes = await SupabaseConfig.client
-            .from(_variantsNamespace)
-            .select('id, menu_item_id, name, price, sort_order, is_available')
-            .eq('restaurant_id', restaurantId)
-            .eq('is_available', true)
-            .order('sort_order');
-        variantRows = List<Map<String, dynamic>>.from(variantsRes);
-        await OfflineSyncManager()
-            .saveSnapshot(_variantsNamespace, restaurantId, variantRows);
-      } catch (e) {
-        debugPrint('[PosCatalogRepository] menu_item_variants query note: $e');
-      }
+      await Future.wait<void>([
+        () async {
+          try {
+            final itemsRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from(_itemsNamespace)
+                  .select()
+                  .eq('restaurant_id', restaurantId)
+                  .order('name'),
+            );
+            itemRows = List<Map<String, dynamic>>.from(itemsRes);
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot(_itemsNamespace, restaurantId, itemRows),
+            );
+            ConnectivityService().reportNetworkSuccess();
+          } catch (e) {
+            debugPrint('[PosCatalogRepository] menu_items query note: $e');
+            ConnectivityService().reportNetworkFailure();
+          }
+        }(),
+        () async {
+          try {
+            final variantsRes = await SupabaseConfig.runRead(
+              () => SupabaseConfig.client
+                  .from(_variantsNamespace)
+                  .select('id, menu_item_id, name, price, sort_order, is_available')
+                  .eq('restaurant_id', restaurantId)
+                  .eq('is_available', true)
+                  .order('sort_order'),
+            );
+            variantRows = List<Map<String, dynamic>>.from(variantsRes);
+            unawaited(
+              OfflineSyncManager()
+                  .saveSnapshot(_variantsNamespace, restaurantId, variantRows),
+            );
+          } catch (e) {
+            debugPrint('[PosCatalogRepository] menu_item_variants query note: $e');
+          }
+        }(),
+      ]);
     }
 
     if (itemRows.isEmpty) {

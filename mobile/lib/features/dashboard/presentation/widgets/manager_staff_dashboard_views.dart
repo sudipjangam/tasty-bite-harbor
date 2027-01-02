@@ -424,6 +424,9 @@ class StaffDashboardView extends StatefulWidget {
 }
 
 class _StaffDashboardViewState extends State<StaffDashboardView> {
+  static final _dayFmt = DateFormat('yyyy-MM-dd');
+  static final _heroDateFmt = DateFormat('EEE, dd MMM');
+
   static const _defaultTasks = [
     'Clean & sanitize assigned section',
     'Refill water & napkins on tables',
@@ -437,7 +440,7 @@ class _StaffDashboardViewState extends State<StaffDashboardView> {
     final access = AccessController();
     final uid = (access.userId ?? 'anon').trim();
     final rid = (access.restaurantId ?? 'none').trim();
-    final date = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    final date = _dayFmt.format(DateTime.now());
     return 'staff_checklist_${uid}_${rid}_$date';
   }
 
@@ -523,7 +526,7 @@ class _StaffDashboardViewState extends State<StaffDashboardView> {
           bottomContent: Text(
             widget.data.myShiftLabel?.isNotEmpty == true
                 ? widget.data.myShiftLabel!
-                : 'Today • ${DateFormat('EEE, dd MMM').format(DateTime.now())}',
+                : 'Today • ${_heroDateFmt.format(DateTime.now())}',
             style: GoogleFonts.inter(
               fontSize: 12.5,
               color: Colors.white.withValues(alpha: 0.9),

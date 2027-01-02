@@ -532,6 +532,7 @@ class _MenuItemCard extends StatelessWidget {
                                   ? Image.network(
                                       item.imageUrl!.trim(),
                                       fit: BoxFit.cover,
+                                      cacheWidth: 120,
                                       errorBuilder: (_, _, _) =>
                                           _FssaiFallbackBox(isVeg: item.isVeg),
                                     )

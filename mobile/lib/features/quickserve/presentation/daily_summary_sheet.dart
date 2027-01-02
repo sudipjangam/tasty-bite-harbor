@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
@@ -281,25 +282,49 @@ class _DailySummarySheetState extends State<DailySummarySheet> {
 
     if (ConnectivityService().isOnline.value) {
       try {
-        final orderRes = await SupabaseConfig.client
-            .from('orders')
-            .select()
-            .eq('restaurant_id', rid)
-            .gte('created_at', startIso)
-            .lt('created_at', endIso)
-            .order('created_at', ascending: false);
-        orders = List<Map<String, dynamic>>.from(orderRes);
+        Object? ordersErr;
+        final results = await Future.wait<dynamic>([
+          SupabaseConfig.runRead(
+            () => SupabaseConfig.client
+                .from('orders')
+                .select()
+                .eq('restaurant_id', rid)
+                .gte('created_at', startIso)
+                .lt('created_at', endIso)
+                .order('created_at', ascending: false),
+          )
+              .then<List<dynamic>>((r) => r)
+              .catchError((Object e) {
+            ordersErr = e;
+            return <dynamic>[];
+          }),
+          SupabaseConfig.runRead(
+            () => SupabaseConfig.client
+                .from('pos_transactions')
+                .select()
+                .eq('restaurant_id', rid)
+                .gte('created_at', startIso)
+                .lt('created_at', endIso),
+          )
+              .then<List<dynamic>>((r) => r)
+              .catchError((Object e) {
+            debugPrint('[DailySummary] pos_transactions note: $e');
+            usedOffline = true;
+            return <dynamic>[];
+          }),
+        ]);
+        orders = List<Map<String, dynamic>>.from(results[0] as List);
+        txns = List<Map<String, dynamic>>.from(results[1] as List);
+        if (ordersErr != null) {
+          throw ordersErr!;
+        }
 
-        final txRes = await SupabaseConfig.client
-            .from('pos_transactions')
-            .select()
-            .eq('restaurant_id', rid)
-            .gte('created_at', startIso)
-            .lt('created_at', endIso);
-        txns = List<Map<String, dynamic>>.from(txRes);
-
-        await OfflineSyncManager().saveSnapshot('orders', rid, orders);
-        await OfflineSyncManager().saveSnapshot('pos_transactions', rid, txns);
+        unawaited(OfflineSyncManager().saveSnapshot('orders', rid, orders));
+        if (txns.isNotEmpty || !usedOffline) {
+          unawaited(
+            OfflineSyncManager().saveSnapshot('pos_transactions', rid, txns),
+          );
+        }
         ConnectivityService().reportNetworkSuccess();
       } catch (e) {
         debugPrint('[DailySummary] Fetch error: $e');

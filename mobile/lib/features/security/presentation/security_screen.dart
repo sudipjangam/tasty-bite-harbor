@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -45,9 +46,16 @@ class _SecurityScreenState extends State<SecurityScreen> {
     }
   }
 
+  Timer? _rtDebounce;
+
   @override
   void dispose() {
-    _channel?.unsubscribe();
+    _rtDebounce?.cancel();
+    final ch = _channel;
+    _channel = null;
+    if (ch != null) {
+      unawaited(SupabaseConfig.client.removeChannel(ch));
+    }
     _searchController.dispose();
     super.dispose();
   }
@@ -86,7 +94,13 @@ class _SecurityScreenState extends State<SecurityScreen> {
               column: 'restaurant_id',
               value: rid,
             ),
-            callback: (_) => _loadLogs(),
+            callback: (_) {
+              // Non-resetting coalescing timer so continuous audit events never starve refreshes.
+              if (_rtDebounce?.isActive ?? false) return;
+              _rtDebounce = Timer(const Duration(milliseconds: 800), () {
+                if (mounted) unawaited(_loadLogs(silent: true));
+              });
+            },
           )
           .subscribe();
     } catch (e) {
@@ -94,22 +108,24 @@ class _SecurityScreenState extends State<SecurityScreen> {
     }
   }
 
-  Future<void> _loadLogs() async {
+  Future<void> _loadLogs({bool silent = false}) async {
     final rid = AccessController().restaurantId;
     if (rid == null || rid.isEmpty) return;
-    setState(() => _loading = true);
+    if (!silent && mounted) setState(() => _loading = true);
 
     List<Map<String, dynamic>> rows = [];
     if (ConnectivityService().isOnline.value) {
       try {
-        final res = await SupabaseConfig.client
-            .from('audit_logs')
-            .select()
-            .eq('restaurant_id', rid)
-            .order('created_at', ascending: false)
-            .limit(100);
+        final res = await SupabaseConfig.runRead(
+          () => SupabaseConfig.client
+              .from('audit_logs')
+              .select('*')
+              .eq('restaurant_id', rid)
+              .order('created_at', ascending: false)
+              .limit(100),
+        );
         rows = List<Map<String, dynamic>>.from(res);
-        await OfflineSyncManager().saveSnapshot('audit_logs', rid, rows);
+        unawaited(OfflineSyncManager().saveSnapshot('audit_logs', rid, rows));
         ConnectivityService().reportNetworkSuccess();
       } catch (_) {
         ConnectivityService().reportNetworkFailure();

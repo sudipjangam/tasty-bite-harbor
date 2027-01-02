@@ -363,8 +363,9 @@ class MarketingService {
       }
     }
 
-    for (int i = 0; i < valid.length; i++) {
-      final c = valid[i];
+    // Keep sends sequential until server reserves wallet funds atomically before dispatch.
+    var doneCount = 0;
+    for (final c in valid) {
       final name = (c['name'] ?? 'Guest').toString();
       final phone = (c['phone'] ?? '').toString();
       try {
@@ -394,7 +395,8 @@ class MarketingService {
               ],
             'customerId': c['id'],
             'customerName': name,
-            if (campaignId != null && campaignId.isNotEmpty) 'campaignId': campaignId,
+            if (campaignId != null && campaignId.isNotEmpty)
+              'campaignId': campaignId,
           },
         );
         final data = resp.data;
@@ -408,8 +410,10 @@ class MarketingService {
       } catch (e) {
         failed++;
         errors.add('$name: $e');
+      } finally {
+        doneCount++;
+        onProgress?.call(doneCount, valid.length);
       }
-      onProgress?.call(i + 1, valid.length);
     }
     return (success: success, failed: failed, errors: errors);
   }

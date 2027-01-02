@@ -168,11 +168,13 @@ class TableShiftService {
     // Fallback when shift_table RPC migration has not been applied on remote yet
     final nowIso = DateTime.now().toUtc().toIso8601String();
     final tableRows = List<Map<String, dynamic>>.from(
-      await client
-          .from('restaurant_tables')
-          .select('id, name, status')
-          .eq('restaurant_id', restaurantId)
-          .inFilter('id', [fromTableId, toTableId]),
+      await SupabaseConfig.runRead(
+        () => client
+            .from('restaurant_tables')
+            .select('id, name, status')
+            .eq('restaurant_id', restaurantId)
+            .inFilter('id', [fromTableId, toTableId]),
+      ),
     );
 
     final fromRow = tableRows.firstWhere(
@@ -185,13 +187,16 @@ class TableShiftService {
     );
 
     final rawOrders = List<Map<String, dynamic>>.from(
-      await client
-          .from('orders')
-          .select(
-            'id, table_id, entity_name, customer_name, delivery_notes, items, kitchen_items, total, status, payment_status, reservation_id, created_at',
-          )
-          .eq('restaurant_id', restaurantId)
-          .inFilter('status', _activeOrderStatuses),
+      await SupabaseConfig.runRead(
+        () => client
+            .from('orders')
+            .select(
+              'id, table_id, entity_name, customer_name, delivery_notes, items, kitchen_items, total, status, payment_status, reservation_id, created_at',
+            )
+            .eq('restaurant_id', restaurantId)
+            .inFilter('status', _activeOrderStatuses)
+            .order('created_at', ascending: false),
+      ),
     );
     final allOrders = rawOrders.where((o) {
       final st = (o['status'] ?? '').toString().toLowerCase();
@@ -200,13 +205,16 @@ class TableShiftService {
     }).toList();
 
     final rawKitchen = List<Map<String, dynamic>>.from(
-      await client
-          .from('kitchen_orders')
-          .select(
-            'id, order_id, table_number, source, customer_name, items, item_completion_status, status, created_at',
-          )
-          .eq('restaurant_id', restaurantId)
-          .inFilter('status', _activeKitchenStatuses),
+      await SupabaseConfig.runRead(
+        () => client
+            .from('kitchen_orders')
+            .select(
+              'id, order_id, table_number, source, customer_name, items, item_completion_status, status, created_at',
+            )
+            .eq('restaurant_id', restaurantId)
+            .inFilter('status', _activeKitchenStatuses)
+            .order('created_at', ascending: false),
+      ),
     );
     final activeOrderIds = allOrders.map((o) => o['id']?.toString() ?? '').toSet();
     final missingOrderIds = rawKitchen

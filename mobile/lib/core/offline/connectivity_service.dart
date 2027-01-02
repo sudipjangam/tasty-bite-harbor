@@ -11,7 +11,7 @@ class ConnectivityService {
 
   static const Duration minBackgroundWakeDuration = Duration(seconds: 30);
   static const Duration minIdleWakeDuration = Duration(minutes: 2);
-  static const Duration wakeDebounceDuration = Duration(seconds: 2);
+  static const Duration wakeDebounceDuration = Duration(seconds: 15);
 
   final ValueNotifier<bool> isOnline = ValueNotifier<bool>(true);
 

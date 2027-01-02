@@ -29,7 +29,37 @@ class KDSScreen extends StatefulWidget {
   State<KDSScreen> createState() => _KDSScreenState();
 }
 
-class _KDSScreenState extends State<KDSScreen> {
+class _KDSScreenState extends State<KDSScreen> with WidgetsBindingObserver {
+  static final _clockTimeFmt = DateFormat('hh:mm a');
+  bool _appResumed = true;
+  // Memoized derived ticket slices so 1s clock ticks never re-filter/re-aggregate.
+  List<Map<String, dynamic>>? _memoSourceTickets;
+  String? _memoStation;
+  List<Map<String, dynamic>> _memoStationTickets = const [];
+  List<Map<String, dynamic>> _memoNewTickets = const [];
+  List<Map<String, dynamic>> _memoCookingTickets = const [];
+  List<Map<String, dynamic>> _memoReadyTickets = const [];
+  List<MapEntry<String, int>> _memoAllDay = const [];
+  int _memoAllDayTotal = 0;
+
+  void _ensureTicketDerived() {
+    if (identical(_memoSourceTickets, _tickets) &&
+        _memoStation == _selectedStation) {
+      return;
+    }
+    _memoSourceTickets = _tickets;
+    _memoStation = _selectedStation;
+    final filtered =
+        _tickets.where((t) => kdsStationMatches(t, _selectedStation)).toList();
+    _memoStationTickets = filtered;
+    _memoNewTickets = filtered.where((t) => t['status'] == 'pending').toList();
+    _memoCookingTickets =
+        filtered.where((t) => t['status'] == 'cooking').toList();
+    _memoReadyTickets = filtered.where((t) => t['status'] == 'ready').toList();
+    _memoAllDay = computeAllDayPrep(filtered);
+    _memoAllDayTotal = _memoAllDay.fold<int>(0, (s, e) => s + e.value);
+  }
+
   String _selectedStation = 'All';
   String _dateRange = 'today'; // today, yesterday, last7days, thisMonth, all
   String _statusTab = 'new'; // new, cooking, ready, all, allday
@@ -73,6 +103,7 @@ class _KDSScreenState extends State<KDSScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _tvMode = widget.initialTvMode;
     if (_tvMode) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
@@ -86,7 +117,8 @@ class _KDSScreenState extends State<KDSScreen> {
       _loadTickets();
       _setupRealtimeSubscription();
       _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (mounted) setState(() => _now = DateTime.now());
+        if (!mounted || !_appResumed || !TickerMode.of(context)) return;
+        setState(() => _now = DateTime.now());
       });
       _overdueTimer = Timer.periodic(const Duration(minutes: 3), (_) {
         if (!mounted || !_soundEnabled || !_overdueAlertEnabled) return;
@@ -104,7 +136,19 @@ class _KDSScreenState extends State<KDSScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final nextResumed = state == AppLifecycleState.resumed;
+    if (nextResumed != _appResumed) {
+      _appResumed = nextResumed;
+      if (nextResumed && mounted && TickerMode.of(context)) {
+        setState(() => _now = DateTime.now());
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _clockTimer?.cancel();
     _overdueTimer?.cancel();
     _resubscribeTimer?.cancel();
@@ -547,23 +591,42 @@ class _KDSScreenState extends State<KDSScreen> {
           final closedOrderIds = <String>{};
           if (orderIds.isNotEmpty) {
             try {
-              final parentRes = await SupabaseConfig.runRead(
-                () => SupabaseConfig.client
-                    .from('orders')
-                    .select('id, status, payment_status, payment_method')
-                    .inFilter('id', orderIds),
+              const chunkSize = 100;
+              final chunks = <List<String>>[
+                for (var i = 0; i < orderIds.length; i += chunkSize)
+                  orderIds.sublist(
+                    i,
+                    i + chunkSize > orderIds.length
+                        ? orderIds.length
+                        : i + chunkSize,
+                  ),
+              ];
+              final parentBatches = await Future.wait(
+                chunks.map(
+                  (chunk) => SupabaseConfig.runRead(
+                    () => SupabaseConfig.client
+                        .from('orders')
+                        .select('id, status, payment_status, payment_method')
+                        .inFilter('id', chunk),
+                  ),
+                ),
               );
-              for (final po in List<Map<String, dynamic>>.from(parentRes)) {
-                final st = (po['status'] ?? '').toString().toLowerCase();
-                final ps = (po['payment_status'] ?? '').toString().toLowerCase();
-                final hasPm = (po['payment_method'] ?? '').toString().trim().isNotEmpty;
-                if (st == 'completed' ||
-                    st == 'cancelled' ||
-                    st == 'nc' ||
-                    (st == 'pending' &&
-                        (ps == 'paid' || ps == 'completed' || ps == 'refunded') &&
-                        hasPm)) {
-                  closedOrderIds.add(po['id'].toString());
+              for (final batch in parentBatches) {
+                for (final po in List<Map<String, dynamic>>.from(batch)) {
+                  final st = (po['status'] ?? '').toString().toLowerCase();
+                  final ps = (po['payment_status'] ?? '').toString().toLowerCase();
+                  final hasPm =
+                      (po['payment_method'] ?? '').toString().trim().isNotEmpty;
+                  if (st == 'completed' ||
+                      st == 'cancelled' ||
+                      st == 'nc' ||
+                      (st == 'pending' &&
+                          (ps == 'paid' ||
+                              ps == 'completed' ||
+                              ps == 'refunded') &&
+                          hasPm)) {
+                    closedOrderIds.add(po['id'].toString());
+                  }
                 }
               }
             } catch (e) {
@@ -720,14 +783,9 @@ class _KDSScreenState extends State<KDSScreen> {
     return ok;
   }
 
-  List<Map<String, dynamic>> get _stationFilteredTickets =>
-      _tickets.where((t) => kdsStationMatches(t, _selectedStation)).toList();
-
-  List<Map<String, dynamic>> _ticketsByStatus(String st) {
-    if (st == 'new') {
-      return _stationFilteredTickets.where((t) => t['status'] == 'pending').toList();
-    }
-    return _stationFilteredTickets.where((t) => t['status'] == st).toList();
+  List<Map<String, dynamic>> get _stationFilteredTickets {
+    _ensureTicketDerived();
+    return _memoStationTickets;
   }
 
   int get _lateCount => _stationFilteredTickets
@@ -771,6 +829,7 @@ class _KDSScreenState extends State<KDSScreen> {
 
     if (mounted) {
       setState(() {
+        _memoSourceTickets = null;
         if (isReady) {
           _lastBumpedTicket = prevTicketCopy;
           _lastBumpedRawRow = prevRawRowCopy;
@@ -912,6 +971,7 @@ class _KDSScreenState extends State<KDSScreen> {
           if (mounted) {
             // Targeted rollback: restore only this ticket so intervening realtime edits stay intact
             setState(() {
+              _memoSourceTickets = null;
               if (prevRawRowCopy != null) {
                 _rawKotRows.removeWhere((r) => r['id']?.toString() == ticketId);
                 _rawKotRows.add(prevRawRowCopy);
@@ -955,6 +1015,7 @@ class _KDSScreenState extends State<KDSScreen> {
     final restaurantId = AccessController().restaurantId;
 
     setState(() {
+      _memoSourceTickets = null;
       _tickets.removeWhere((t) => t['id']?.toString() == ticketId);
       _tickets.insert(0, {...prev, 'status': 'ready'});
       _sortTickets(_tickets);
@@ -1035,6 +1096,7 @@ class _KDSScreenState extends State<KDSScreen> {
         } catch (queueErr) {
           if (mounted) {
             setState(() {
+              _memoSourceTickets = null;
               _tickets.removeWhere((t) => t['id']?.toString() == ticketId);
               _rawKotRows.removeWhere((r) => r['id']?.toString() == ticketId);
               _lastBumpedTicket = prev;
@@ -1075,6 +1137,7 @@ class _KDSScreenState extends State<KDSScreen> {
     );
     comp[itemIndex] = !comp[itemIndex];
     setState(() {
+      _memoSourceTickets = null;
       _tickets[tIdx] = {..._tickets[tIdx], 'completionStatus': comp};
       final rawIdx = _rawKotRows.indexWhere((r) => r['id']?.toString() == ticketId);
       if (rawIdx != -1) {
@@ -1093,6 +1156,7 @@ class _KDSScreenState extends State<KDSScreen> {
     final items = (_tickets[tIdx]['items'] as List?) ?? const [];
     final comp = List<bool>.filled(items.length, true);
     setState(() {
+      _memoSourceTickets = null;
       _tickets[tIdx] = {..._tickets[tIdx], 'completionStatus': comp};
       final rawIdx = _rawKotRows.indexWhere((r) => r['id']?.toString() == ticketId);
       if (rawIdx != -1) {
@@ -1138,6 +1202,7 @@ class _KDSScreenState extends State<KDSScreen> {
     }
 
     setState(() {
+      _memoSourceTickets = null;
       _tickets[tIdx] = {
         ..._tickets[tIdx],
         'items': displayItems,
@@ -1244,6 +1309,7 @@ class _KDSScreenState extends State<KDSScreen> {
     final restaurantId = AccessController().restaurantId;
 
     setState(() {
+      _memoSourceTickets = null;
       final idx = _tickets.indexWhere((t) => t['id'] == ticketId);
       if (idx != -1) _tickets[idx] = {..._tickets[idx], 'priority': next};
       _sortTickets(_tickets);
@@ -1298,6 +1364,7 @@ class _KDSScreenState extends State<KDSScreen> {
             if (_pendingPrioritySeq[ticketId] == seq && mounted) {
               _pendingPriorities.remove(ticketId);
               setState(() {
+                _memoSourceTickets = null;
                 final idx = _tickets.indexWhere((t) => t['id'] == ticketId);
                 if (idx != -1) _tickets[idx] = {..._tickets[idx], 'priority': cur};
                 _sortTickets(_tickets);
@@ -1334,12 +1401,13 @@ class _KDSScreenState extends State<KDSScreen> {
 
   @override
   Widget build(BuildContext context) {
+    _ensureTicketDerived();
     final isWide = MediaQuery.sizeOf(context).width >= 960;
-    final news = _ticketsByStatus('new');
-    final cooking = _ticketsByStatus('cooking');
-    final ready = _ticketsByStatus('ready');
-    final allDay = computeAllDayPrep(_stationFilteredTickets);
-    final allDayTotal = allDay.fold<int>(0, (s, e) => s + e.value);
+    final news = _memoNewTickets;
+    final cooking = _memoCookingTickets;
+    final ready = _memoReadyTickets;
+    final allDay = _memoAllDay;
+    final allDayTotal = _memoAllDayTotal;
 
     final screen = Scaffold(
       backgroundColor: _tvMode ? const Color(0xFF070F1D) : context.bgColor,
@@ -1380,7 +1448,7 @@ class _KDSScreenState extends State<KDSScreen> {
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
-                        '${_stationFilteredTickets.length} LIVE • ${DateFormat('hh:mm a').format(_now)}',
+                        '${_stationFilteredTickets.length} LIVE • ${_clockTimeFmt.format(_now)}',
                         style: GoogleFonts.inter(
                           fontSize: 10,
                           fontWeight: FontWeight.w700,

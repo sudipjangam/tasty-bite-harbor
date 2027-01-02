@@ -403,30 +403,40 @@ class MenuManagementService {
     final selected = drafts.where((d) => d.selected && d.name.trim().isNotEmpty).toList();
     if (selected.isEmpty) return (imported: 0, skipped: 0);
 
-    // Ensure categories exist
-    final cats = selected.map((d) => d.category.trim()).where((c) => c.isNotEmpty).toSet();
-    for (final cat in cats) {
+    // Ensure categories exist (1 lookup + 1 batch insert, case-insensitive dedup).
+    final catByLower = <String, String>{};
+    for (final d in selected) {
+      final c = d.category.trim();
+      if (c.isNotEmpty) catByLower.putIfAbsent(c.toLowerCase(), () => c);
+    }
+    if (catByLower.isNotEmpty) {
       try {
-        final existingCat = await SupabaseConfig.client
-            .from('categories')
-            .select('id')
-            .eq('restaurant_id', restaurantId)
-            .ilike('name', cat)
-            .limit(1);
-        if (existingCat.isEmpty) {
-          await SupabaseConfig.client.from('categories').insert({
-            'name': cat,
-            'restaurant_id': restaurantId,
-          });
+        final existingCats = await SupabaseConfig.runRead(
+          () => SupabaseConfig.client
+              .from('categories')
+              .select('name')
+              .eq('restaurant_id', restaurantId),
+        );
+        final existingLower = List<Map<String, dynamic>>.from(existingCats)
+            .map((r) => (r['name'] ?? '').toString().trim().toLowerCase())
+            .toSet();
+        final missingRows = catByLower.entries
+            .where((e) => !existingLower.contains(e.key))
+            .map((e) => {'name': e.value, 'restaurant_id': restaurantId})
+            .toList();
+        if (missingRows.isNotEmpty) {
+          await SupabaseConfig.client.from('categories').insert(missingRows);
         }
       } catch (e) {
-        debugPrint('[MenuManagementService] category insert note: $e');
+        debugPrint('[MenuManagementService] category batch insert note: $e');
       }
     }
 
     int imported = 0;
     int skipped = 0;
     final seenInBatch = <String>{...existingNamesLower};
+    final toInsert = <({ParsedMenuItemDraft draft, Map<String, dynamic> row})>[];
+    final nowIso = DateTime.now().toIso8601String();
 
     for (final d in selected) {
       final key = d.name.trim().toLowerCase();
@@ -435,45 +445,95 @@ class MenuManagementService {
         continue;
       }
       seenInBatch.add(key);
+      toInsert.add((
+        draft: d,
+        row: {
+          'restaurant_id': restaurantId,
+          'name': d.name.trim(),
+          'description': d.description.trim(),
+          'price': d.price,
+          'category':
+              d.category.trim().isEmpty ? 'Main Course' : d.category.trim(),
+          'is_veg': d.isVeg,
+          'is_special': d.isSpecial,
+          'is_available': true,
+          'pricing_type': 'fixed',
+          'updated_at': nowIso,
+        },
+      ));
+    }
 
-      final inserted = await SupabaseConfig.client
-          .from('menu_items')
-          .insert({
-            'restaurant_id': restaurantId,
-            'name': d.name.trim(),
-            'description': d.description.trim(),
-            'price': d.price,
-            'category': d.category.trim().isEmpty ? 'Main Course' : d.category.trim(),
-            'is_veg': d.isVeg,
-            'is_special': d.isSpecial,
-            'is_available': true,
-            'pricing_type': 'fixed',
-            'updated_at': DateTime.now().toIso8601String(),
-          })
-          .select()
-          .single();
-
-      final newId = inserted['id']?.toString() ?? '';
-      if (newId.isNotEmpty && d.variants.isNotEmpty) {
-        final rows = <Map<String, dynamic>>[];
+    // Batch insert menu items & their variants (bounded chunks of 50).
+    const chunkSize = 50;
+    for (var start = 0; start < toInsert.length; start += chunkSize) {
+      final end = start + chunkSize > toInsert.length
+          ? toInsert.length
+          : start + chunkSize;
+      final slice = toInsert.sublist(start, end);
+      final insertedRows = List<Map<String, dynamic>>.from(
+        await SupabaseConfig.client
+            .from('menu_items')
+            .insert(slice.map((e) => e.row).toList())
+            .select('id, name'),
+      );
+      final idByName = <String, String>{};
+      for (final row in insertedRows) {
+        final n = (row['name'] ?? '').toString().trim().toLowerCase();
+        final id = row['id']?.toString() ?? '';
+        if (n.isNotEmpty && id.isNotEmpty) idByName[n] = id;
+      }
+      final variantRows = <Map<String, dynamic>>[];
+      for (final entry in slice) {
+        final d = entry.draft;
+        if (d.variants.isEmpty) continue;
+        final newId = idByName[d.name.trim().toLowerCase()] ?? '';
+        if (newId.isEmpty) continue;
         for (int i = 0; i < d.variants.length; i++) {
-          rows.add({
+          variantRows.add({
             'menu_item_id': newId,
             'restaurant_id': restaurantId,
             'name': d.variants[i].name,
             'price': d.variants[i].price,
             'sort_order': i,
             'is_available': true,
-            'updated_at': DateTime.now().toIso8601String(),
+            'updated_at': nowIso,
           });
         }
+      }
+      if (variantRows.isNotEmpty) {
         try {
-          await SupabaseConfig.client.from('menu_item_variants').insert(rows);
+          await SupabaseConfig.client
+              .from('menu_item_variants')
+              .insert(variantRows);
         } catch (e) {
-          debugPrint('[MenuManagementService] variant import note: $e');
+          // Only retry per-item when Postgres explicitly rejected the batch (22xxx/23xxx/PGRST102),
+          // never on ambiguous HTTP 5xx/gateway or network errors where the batch may have committed.
+          final code = e is PostgrestException ? (e.code ?? '').toUpperCase() : '';
+          final isRejectedByDb = code.startsWith('22') ||
+              code.startsWith('23') ||
+              code == 'PGRST102';
+          if (isRejectedByDb) {
+            debugPrint('[MenuManagementService] variant batch constraint error, falling back per item: $e');
+            final byItem = <String, List<Map<String, dynamic>>>{};
+            for (final vr in variantRows) {
+              final mid = vr['menu_item_id']?.toString() ?? '';
+              if (mid.isNotEmpty) byItem.putIfAbsent(mid, () => []).add(vr);
+            }
+            for (final itemVariants in byItem.values) {
+              try {
+                await SupabaseConfig.client
+                    .from('menu_item_variants')
+                    .insert(itemVariants);
+              } catch (itemErr) {
+                debugPrint('[MenuManagementService] variant item import note: $itemErr');
+              }
+            }
+          } else {
+            debugPrint('[MenuManagementService] variant batch ambiguous/network error (skipping retry to avoid dupes): $e');
+          }
         }
       }
-      imported++;
+      imported += insertedRows.length;
     }
 
     return (imported: imported, skipped: skipped);

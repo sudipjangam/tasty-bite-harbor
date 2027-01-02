@@ -6,6 +6,8 @@ import 'package:lucide_icons/lucide_icons.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../models/dashboard_models.dart';
 
+final DateFormat _dashboardShiftTimeFmt = DateFormat('h:mm a');
+
 final NumberFormat dashboardInrFmt = NumberFormat.currency(
   locale: 'en_IN',
   symbol: '₹',
@@ -558,7 +560,7 @@ class DashboardAttendanceBar extends StatelessWidget {
           Expanded(
             child: Text(
               inShift && data.myClockInAt != null
-                  ? 'My Shift: In since ${DateFormat('h:mm a').format(data.myClockInAt!)}'
+                  ? 'My Shift: In since ${_dashboardShiftTimeFmt.format(data.myClockInAt!)}'
                   : (inShift ? 'My Shift: Clocked in' : 'My Shift: Clocked out'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,

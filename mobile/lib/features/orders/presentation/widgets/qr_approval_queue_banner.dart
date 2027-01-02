@@ -57,7 +57,8 @@ class QrApprovalQueueBanner extends StatefulWidget {
 }
 
 class _QrApprovalQueueBannerState extends State<QrApprovalQueueBanner>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  bool _appResumed = true;
   bool _chimeEnabled = true;
   bool _expanded = true;
   bool _prefsLoaded = false;
@@ -96,6 +97,7 @@ class _QrApprovalQueueBannerState extends State<QrApprovalQueueBanner>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _expanded = widget.initiallyExpanded;
     _pulseController = AnimationController(
       vsync: this,
@@ -115,6 +117,7 @@ class _QrApprovalQueueBannerState extends State<QrApprovalQueueBanner>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _tickTimer?.cancel();
     _pulseController.dispose();
     _audioPlayer?.dispose();
@@ -159,7 +162,7 @@ class _QrApprovalQueueBannerState extends State<QrApprovalQueueBanner>
     final nonEmpty = _queueOrders.isNotEmpty;
     if (nonEmpty && _tickTimer == null) {
       _tickTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (!mounted) return;
+        if (!mounted || !_appResumed || !TickerMode.of(context)) return;
         setState(() => _now = DateTime.now());
       });
     } else if (!nonEmpty && _tickTimer != null) {
@@ -182,6 +185,11 @@ class _QrApprovalQueueBannerState extends State<QrApprovalQueueBanner>
         setState(() => _prefsLoaded = true);
       }
     }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appResumed = state == AppLifecycleState.resumed;
   }
 
   Future<void> _toggleChime() async {

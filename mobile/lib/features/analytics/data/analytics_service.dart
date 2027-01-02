@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 import '../../../core/network/supabase_config.dart';
@@ -313,21 +314,22 @@ class AnalyticsService {
               : null,
         );
 
-        // Cache persistence is best-effort and only stores complete (warning-free) snapshots.
-        if (warnings.isEmpty) {
-          await OfflineSyncManager().saveSnapshot(
-            snapshotKey,
-            restaurantId,
-            [
-              {
-                'range': range.name,
-                'cachedAtIso': cachedAtIso,
-                'reportingDateIso': reportingDateIso,
-                'orders': bundle.orders,
-                'roomOrders': bundle.roomOrders,
-                'prevOrders': bundle.prevOrders,
-                'prevRoomOrders': bundle.prevRoomOrders,
-                'roomBillings': bundle.roomBillings,
+        // Cache persistence is best-effort, capped, and only stores complete snapshots.
+        if (warnings.isEmpty && bundle.orders.length <= 1500) {
+          unawaited(
+            OfflineSyncManager().saveSnapshot(
+              snapshotKey,
+              restaurantId,
+              [
+                {
+                  'range': range.name,
+                  'cachedAtIso': cachedAtIso,
+                  'reportingDateIso': reportingDateIso,
+                  'orders': bundle.orders,
+                  'roomOrders': bundle.roomOrders,
+                  'prevOrders': bundle.prevOrders,
+                  'prevRoomOrders': bundle.prevRoomOrders,
+                  'roomBillings': bundle.roomBillings,
                 'prevRoomBillings': bundle.prevRoomBillings,
                 'menuItems': bundle.menuItems,
                 'qrStands': bundle.qrStands,
@@ -335,6 +337,7 @@ class AnalyticsService {
                 'totalCustomersInDb': bundle.totalCustomersInDb,
               },
             ],
+            ),
           );
         }
         return bundle;

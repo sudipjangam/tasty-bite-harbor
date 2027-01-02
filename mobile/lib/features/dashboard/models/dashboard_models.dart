@@ -317,6 +317,7 @@ class DashboardAggregators {
     String? myShiftLabel,
     bool offlineCacheUsed = false,
     bool clockStateKnown = true,
+    double? prevSalesOverride,
   }) {
     final scopedOrders = (rangeStartLocal != null || rangeEndLocal != null)
         ? periodOrders
@@ -427,11 +428,13 @@ class DashboardAggregators {
       }
     }
 
-    double prevSales = 0;
-    for (final o in prevPeriodOrders) {
-      if (isCancelled(o) || isNcOrder(o) || isPayLater(o)) continue;
-      if (isSettledOrder(o)) {
-        prevSales += toDouble(o['total'] ?? o['total_amount']);
+    double prevSales = prevSalesOverride ?? 0;
+    if (prevSalesOverride == null) {
+      for (final o in prevPeriodOrders) {
+        if (isCancelled(o) || isNcOrder(o) || isPayLater(o)) continue;
+        if (isSettledOrder(o)) {
+          prevSales += toDouble(o['total'] ?? o['total_amount']);
+        }
       }
     }
     final double? deltaPct =

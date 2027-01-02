@@ -308,6 +308,12 @@ class _MarketingScreenState extends State<MarketingScreen> {
     _toast('Copied ${seg.customers.length} guests as CSV');
   }
 
+  MarketingBundle? _memoBundleRef;
+  MarketingRange? _memoRoiRange;
+  DateTime? _memoDayBucket;
+  List<MarketingSegmentSummary>? _memoSegments;
+  MarketingRoiSnapshot? _memoRoi;
+
   @override
   Widget build(BuildContext context) {
     final bundle = _bundle ??
@@ -320,16 +326,32 @@ class _MarketingScreenState extends State<MarketingScreen> {
           walletBalance: 0,
           walletTxns: [],
         );
-    final segments = computeMarketingSegments(bundle.customers, now: widget.clockNow);
-    final roi = computeMarketingRoi(
-      campaigns: bundle.campaigns,
-      waSends: bundle.waSends,
-      templates: bundle.templates,
-      customers: bundle.customers,
-      orders: bundle.orders,
-      range: _roiRange,
-      now: widget.clockNow,
-    );
+    final effNow = widget.clockNow ?? DateTime.now();
+    final dayBucket = DateTime(effNow.year, effNow.month, effNow.day);
+    if (!identical(_memoBundleRef, bundle) ||
+        _memoRoiRange != _roiRange ||
+        _memoDayBucket != dayBucket) {
+      final bundleChanged = !identical(_memoBundleRef, bundle);
+      final dayChanged = _memoDayBucket != dayBucket;
+      _memoBundleRef = bundle;
+      _memoRoiRange = _roiRange;
+      _memoDayBucket = dayBucket;
+      if (bundleChanged || dayChanged || _memoSegments == null) {
+        _memoSegments =
+            computeMarketingSegments(bundle.customers, now: effNow);
+      }
+      _memoRoi = computeMarketingRoi(
+        campaigns: bundle.campaigns,
+        waSends: bundle.waSends,
+        templates: bundle.templates,
+        customers: bundle.customers,
+        orders: bundle.orders,
+        range: _roiRange,
+        now: effNow,
+      );
+    }
+    final segments = _memoSegments!;
+    final roi = _memoRoi!;
     final restName = AccessController().restaurantName ?? 'Outlet';
 
     return Scaffold(

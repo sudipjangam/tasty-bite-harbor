@@ -347,6 +347,26 @@ class ReportsService {
     return List<Map<String, dynamic>>.from(res);
   }
 
+  Future<int> fetchCount(
+    String tableName,
+    String rid, {
+    DateTimeRange? range,
+  }) async {
+    final resp = await SupabaseConfig.runRead(() {
+      var q = SupabaseConfig.client
+          .from(tableName)
+          .select('id')
+          .eq('restaurant_id', rid);
+      if (range != null) {
+        q = q
+            .gte('created_at', range.start.toUtc().toIso8601String())
+            .lte('created_at', range.end.toUtc().toIso8601String());
+      }
+      return q.count();
+    });
+    return resp.count;
+  }
+
   Future<List<Map<String, dynamic>>> fetchTable(
     String tableName,
     String rid, {

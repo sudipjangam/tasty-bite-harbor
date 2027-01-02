@@ -151,6 +151,7 @@ class StaffService {
         () async {
           try {
             // Fetch open attendance rows independently so older shifts remain closeable.
+            // Keep open-before-recent sequential so a clock-out mid-fetch cannot drop the row.
             final openRes = await _fetchPaged(
               (from, to) => SupabaseConfig.client
                   .from('staff_time_clock')
@@ -191,7 +192,7 @@ class StaffService {
         }(),
         () async {
           try {
-            // Load all pending requests independently of bounded history.
+            // Keep pending-before-history sequential so status transitions mid-fetch remain visible.
             final pendingRes = await _fetchPaged(
               (from, to) => SupabaseConfig.client
                   .from('staff_leave_requests')
@@ -226,7 +227,7 @@ class StaffService {
         if (canSeeDevices)
           () async {
             try {
-              // Query active sessions separately and paginate so revoked rows cannot hide them.
+              // Keep active-before-revoked sequential so revocations mid-fetch never drop rows.
               final activeRes = await _fetchPaged(
                 (from, to) => SupabaseConfig.client
                     .from('staff_device_sessions')
