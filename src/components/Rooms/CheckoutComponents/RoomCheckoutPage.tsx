@@ -93,6 +93,7 @@ const RoomCheckoutPage: React.FC<RoomCheckoutPageProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showSuccessDialog, setShowSuccessDialog] = useState(false);
   const [billingId, setBillingId] = useState<string | null>(null);
+  const pendingBillingIdRef = React.useRef<string | null>(null);
   const [foodOrders, setFoodOrders] = useState<FoodOrder[]>([]);
   const [posOrders, setPosOrders] = useState<{ id: string; total: number }[]>(
     []
@@ -102,6 +103,7 @@ const RoomCheckoutPage: React.FC<RoomCheckoutPageProps> = ({
   const [restaurantAddress, setRestaurantAddress] = useState<string>("");
   const [upiQrCodeUrl, setUpiQrCodeUrl] = useState<string>("");
   const [loading, setLoading] = useState(true);
+  const [customDaysStayed, setCustomDaysStayed] = useState<number | null>(null);
   const [showQRPayment, setShowQRPayment] = useState(false);
   const { getBillUrl } = useBillSharing();
   const [whatsappSentState, setWhatsappSentState] = useState(false);
@@ -115,6 +117,16 @@ const RoomCheckoutPage: React.FC<RoomCheckoutPageProps> = ({
   const navigate = useNavigate();
 
   useEffect(() => {
+    // Reset per-stay overrides whenever caller switches room/reservation without unmounting
+    setCustomDaysStayed(null);
+    setAdditionalCharges([]);
+    setDiscountPercent(0);
+    setDiscountAmount(0);
+    setAppliedPromotion(null);
+    setPromotionCode("");
+    setPromotionDiscountAmount(0);
+    pendingBillingIdRef.current = null;
+
     const fetchCheckoutData = async () => {
       try {
         setLoading(true);
@@ -142,25 +154,32 @@ const RoomCheckoutPage: React.FC<RoomCheckoutPageProps> = ({
           .from("room_food_orders")
           .select("*")
           .eq("room_id", roomId)
-          .eq("status", "delivered");
+          .neq("status", "cancelled")
+          .neq("status", "completed");
 
         if (ordersError) throw ordersError;
         setFoodOrders(ordersData || []);
 
-        // Fetch POS orders charged to this reservation (Pending - Room Charge)
+        // Fetch POS orders charged to this reservation (exclude any already tracked in room_food_orders)
+        const linkedOrderIds = new Set(
+          (ordersData || []).map((o: any) => o.order_id).filter(Boolean),
+        );
         const { data: posData, error: posError } = await supabase
           .from("orders")
           .select("id, total, payment_status, reservation_id")
           .eq("reservation_id", reservationId)
-          .eq("payment_status", "Pending - Room Charge");
+          .eq("payment_status", "Pending - Room Charge")
+          .neq("status", "cancelled");
         if (posError) {
           console.error("Error fetching POS orders:", posError);
         } else {
           setPosOrders(
-            (posData || []).map((o: any) => ({
-              id: o.id,
-              total: Number(o.total) || 0,
-            }))
+            (posData || [])
+              .filter((o: any) => !linkedOrderIds.has(o.id))
+              .map((o: any) => ({
+                id: o.id,
+                total: Number(o.total) || 0,
+              }))
           );
         }
 
@@ -252,7 +271,12 @@ const RoomCheckoutPage: React.FC<RoomCheckoutPageProps> = ({
 
   const startDate = new Date(reservation.start_time);
   const endDate = new Date(reservation.end_time);
-  const daysStayed = Math.max(differenceInDays(endDate, startDate), 1);
+  const toUtcDay = (d: Date) =>
+    new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  // Calendar-day math prevents 12:00 check-in -> 11:00 check-out (47h) from undercounting nights
+  const bookedNights = Math.max(differenceInDays(toUtcDay(endDate), toUtcDay(startDate)), 1);
+  const actualNights = Math.max(differenceInDays(toUtcDay(new Date()), toUtcDay(startDate)), 1);
+  const daysStayed = customDaysStayed ?? bookedNights;
 
   const roomTotal = room.price * daysStayed;
 
@@ -305,8 +329,9 @@ const RoomCheckoutPage: React.FC<RoomCheckoutPageProps> = ({
 
   const grandTotal = subtotalBeforeDiscount - totalDiscount + serviceCharge;
 
-  const handleApplyPromotion = async () => {
-    if (!promotionCode.trim()) {
+  const handleApplyPromotion = async (codeOverride?: string) => {
+    const codeToApply = (codeOverride ?? promotionCode).trim();
+    if (!codeToApply) {
       toast({
         title: "Enter Promotion Code",
         description: "Please enter a promotion code to apply.",
@@ -321,7 +346,7 @@ const RoomCheckoutPage: React.FC<RoomCheckoutPageProps> = ({
         "validate-promo-code",
         {
           body: {
-            code: promotionCode.trim(),
+            code: codeToApply,
             orderSubtotal: subtotalBeforeDiscount,
             restaurantId: room.restaurant_id,
           },
@@ -381,31 +406,39 @@ const RoomCheckoutPage: React.FC<RoomCheckoutPageProps> = ({
 
       const foodOrderIds = foodOrders.map((order) => order.id);
 
-      const { data: billingData, error: billingError } = await supabase
-        .from("room_billings")
-        .insert([
-          {
-            room_id: room.id,
-            reservation_id: reservationId,
-            customer_name: reservation.customer_name,
-            room_charges: roomTotal,
-            service_charge: serviceCharge,
-            additional_charges: formattedAdditionalCharges,
-            discount_amount: totalDiscount,
-            total_amount: grandTotal,
-            payment_method: paymentMethod,
-            payment_status: "completed",
-            restaurant_id: room.restaurant_id,
-            days_stayed: daysStayed,
-            food_orders_total: foodOrdersTotal,
-            food_orders_ids: foodOrderIds,
-            whatsapp_sent: false,
-          },
-        ])
-        .select()
-        .single();
+      // Reuse saved billing ID on retry after partial settlement failure (never insert duplicate bill)
+      let billingData: { id: string } | null = pendingBillingIdRef.current
+        ? { id: pendingBillingIdRef.current }
+        : null;
+      if (!billingData) {
+        const { data: insertedBilling, error: billingError } = await supabase
+          .from("room_billings")
+          .insert([
+            {
+              room_id: room.id,
+              reservation_id: reservationId,
+              customer_name: reservation.customer_name,
+              room_charges: roomTotal,
+              service_charge: serviceCharge,
+              additional_charges: formattedAdditionalCharges,
+              discount_amount: totalDiscount,
+              total_amount: grandTotal,
+              payment_method: paymentMethod,
+              payment_status: "completed",
+              restaurant_id: room.restaurant_id,
+              days_stayed: daysStayed,
+              food_orders_total: foodOrdersTotal,
+              food_orders_ids: foodOrderIds,
+              whatsapp_sent: false,
+            },
+          ])
+          .select("id")
+          .single();
 
-      if (billingError) throw billingError;
+        if (billingError) throw billingError;
+        billingData = insertedBilling;
+        pendingBillingIdRef.current = insertedBilling?.id || null;
+      }
 
       // Log promotion usage if promotion was applied
       if (appliedPromotion && billingData) {
@@ -425,6 +458,37 @@ const RoomCheckoutPage: React.FC<RoomCheckoutPageProps> = ({
           console.error("Error logging promotion usage:", promoError);
           // Don't fail the checkout if logging fails
         }
+      }
+
+      // Close reservation and settle ONLY the exact orders included in this saved bill.
+      // Throw on settlement errors so checkout does not silently succeed with dangling charges.
+      const { error: resCloseError } = await supabase
+        .from("reservations")
+        .update({ status: "checked_out" })
+        .eq("id", reservationId);
+      if (resCloseError) throw resCloseError;
+
+      const linkedPosIds = foodOrders
+        .map((o: any) => o.order_id)
+        .filter((id): id is string => typeof id === "string" && id.length > 0);
+      const billedPosIds = Array.from(
+        new Set([...linkedPosIds, ...posOrders.map((o) => o.id)]),
+      );
+      if (billedPosIds.length > 0) {
+        const { error: posCloseError } = await supabase
+          .from("orders")
+          .update({ payment_status: "paid", status: "completed" })
+          .in("id", billedPosIds)
+          .eq("payment_status", "Pending - Room Charge");
+        if (posCloseError) throw posCloseError;
+      }
+
+      if (foodOrderIds.length > 0) {
+        const { error: rfoCloseError } = await supabase
+          .from("room_food_orders")
+          .update({ status: "completed" })
+          .in("id", foodOrderIds);
+        if (rfoCloseError) throw rfoCloseError;
       }
 
       // Set room status to 'cleaning' instead of 'available'
@@ -875,25 +939,47 @@ const RoomCheckoutPage: React.FC<RoomCheckoutPageProps> = ({
             </CardContent>
           </Card>
 
-          {/* Bill Summary - Vibrant Premium */}
-          <Card className="bg-gradient-to-br from-indigo-600 to-violet-700 text-white border-none shadow-2xl shadow-indigo-200 dark:shadow-indigo-900/30 rounded-3xl overflow-hidden relative group">
+          {/* Bill Summary - High-Contrast Swadeshi Navy Card */}
+          <Card
+            className="border-none shadow-2xl rounded-3xl overflow-hidden relative group text-white"
+            style={{
+              background: "linear-gradient(135deg, #0f2547 0%, #1e3a8a 60%, #1d4ed8 100%)",
+              color: "#ffffff",
+            }}
+          >
             {/* Background Pattern */}
-            <div className="absolute top-0 right-0 p-10 opacity-10 transform rotate-12 scale-150 pointer-events-none">
+            <div className="absolute top-0 right-0 p-10 opacity-10 transform rotate-12 scale-150 pointer-events-none text-white">
               <Receipt size={200} />
             </div>
 
-            <CardHeader className="relative pb-6 border-b border-indigo-500/30">
-              <CardTitle className="flex items-center gap-4 text-2xl font-bold">
-                <div className="p-3 bg-white/20 backdrop-blur-md rounded-2xl shadow-inner">
+            <CardHeader className="relative pb-6 border-b border-white/15">
+              <CardTitle className="flex items-center gap-4 text-2xl font-bold text-white" style={{ color: "#ffffff" }}>
+                <div className="p-3 bg-white/15 backdrop-blur-md rounded-2xl">
                   <Receipt className="h-6 w-6 text-white" />
                 </div>
                 Bill Summary
               </CardTitle>
+              {actualNights > bookedNights && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-500/20 border border-amber-300/40 px-3 py-2 text-xs text-amber-100">
+                  <span>
+                    Booked {bookedNights}N • Stay elapsed {actualNights}N
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCustomDaysStayed(customDaysStayed === actualNights ? bookedNights : actualNights)
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-[#ea580c] text-white font-bold"
+                  >
+                    {customDaysStayed === actualNights ? `Use ${bookedNights}N` : `Use ${actualNights}N`}
+                  </button>
+                </div>
+              )}
             </CardHeader>
-            <CardContent className="space-y-5 pt-6 relative">
+            <CardContent className="space-y-5 pt-6 relative text-white">
               <div className="space-y-4">
-                <div className="flex justify-between items-center text-indigo-100">
-                  <span className="text-lg">Room Charges</span>
+                <div className="flex justify-between items-center text-white/90">
+                  <span className="text-lg">Room Charges ({daysStayed}N)</span>
                   <span className="font-semibold text-xl text-white">
                     {currencySymbol}
                     {roomTotal.toFixed(2)}

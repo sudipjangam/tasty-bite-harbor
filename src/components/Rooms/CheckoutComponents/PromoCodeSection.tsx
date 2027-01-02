@@ -11,7 +11,7 @@ interface PromoCodeSectionProps {
   promotionCode: string;
   onPromotionCodeChange: (code: string) => void;
   appliedPromotion: any;
-  onApplyPromotion: () => void;
+  onApplyPromotion: (codeOverride?: string) => void;
   onRemovePromotion: () => void;
   promotionDiscountAmount: number;
   activePromotions?: any[];
@@ -26,14 +26,7 @@ const PromoCodeSection: React.FC<PromoCodeSectionProps> = ({
   promotionDiscountAmount,
   activePromotions = []
 }) => {
-  
-  const handleSelectPromotion = (promo: any) => {
-    onPromotionCodeChange(promo.promotion_code || '');
-    // Trigger apply with a small delay to ensure state is updated
-    setTimeout(() => {
-      onApplyPromotion();
-    }, 50);
-  };
+  const [manualMode, setManualMode] = React.useState(false);
 
   return (
     <div className="space-y-4">
@@ -49,12 +42,17 @@ const PromoCodeSection: React.FC<PromoCodeSectionProps> = ({
           <Label htmlFor="promo-select">Select or Enter Promotion Code</Label>
           <div className="flex gap-2">
             <Select
-              value={promotionCode}
+              value={manualMode ? "manual" : promotionCode}
               onValueChange={(value) => {
-                onPromotionCodeChange(value);
-                if (value && value !== "manual") {
-                  // Auto-apply when selecting from dropdown
-                  setTimeout(() => onApplyPromotion(), 100);
+                if (value === "manual") {
+                  setManualMode(true);
+                  onPromotionCodeChange("");
+                } else {
+                  setManualMode(false);
+                  onPromotionCodeChange(value);
+                  if (value) {
+                    onApplyPromotion(value);
+                  }
                 }
               }}
             >
@@ -88,21 +86,23 @@ const PromoCodeSection: React.FC<PromoCodeSectionProps> = ({
           </div>
           
           {/* Manual entry field - show when "manual" is selected or no promotions */}
-          {(promotionCode === "manual" || activePromotions.length === 0) && (
+          {(manualMode || activePromotions.length === 0) && (
             <div className="flex gap-2">
               <Input
-                value={promotionCode === "manual" ? "" : promotionCode}
-                onChange={(e) => onPromotionCodeChange(e.target.value)}
+                value={promotionCode}
+                onChange={(e) => onPromotionCodeChange(e.target.value.toUpperCase())}
                 placeholder="Enter promotion code"
                 className="flex-1 bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600"
-                onKeyPress={(e) => {
+                onKeyDown={(e) => {
                   if (e.key === 'Enter') {
-                    onApplyPromotion();
+                    e.preventDefault();
+                    onApplyPromotion(promotionCode);
                   }
                 }}
               />
               <Button 
-                onClick={onApplyPromotion}
+                type="button"
+                onClick={() => onApplyPromotion(promotionCode)}
                 variant="default"
                 className="bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700"
               >

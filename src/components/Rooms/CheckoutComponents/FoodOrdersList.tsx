@@ -37,7 +37,7 @@ const FoodOrdersList: React.FC<FoodOrdersListProps> = ({ foodOrders }) => {
                     <ul className="list-disc list-inside">
                       {order.items.map((item: any, index: number) => (
                         <li key={index}>
-                          {item.name} x {item.quantity} ({currencySymbol}{item.price.toFixed(2)})
+                          {item.name} x {item.quantity || 1} ({currencySymbol}{Number(item.price || 0).toFixed(2)})
                         </li>
                       ))}
                     </ul>
@@ -47,7 +47,7 @@ const FoodOrdersList: React.FC<FoodOrdersListProps> = ({ foodOrders }) => {
                 </div>
               </TableCell>
               <TableCell className="text-right font-medium">
-                {currencySymbol}{order.total.toFixed(2)}
+                {currencySymbol}{Number(order.total || 0).toFixed(2)}
               </TableCell>
             </TableRow>
           ))}
@@ -56,7 +56,7 @@ const FoodOrdersList: React.FC<FoodOrdersListProps> = ({ foodOrders }) => {
               Total:
             </TableCell>
             <TableCell className="text-right font-bold">
-              {currencySymbol}{foodOrders.reduce((sum, order) => sum + order.total, 0).toFixed(2)}
+              {currencySymbol}{foodOrders.reduce((sum, order) => sum + Number(order.total || 0), 0).toFixed(2)}
             </TableCell>
           </TableRow>
         </TableBody>

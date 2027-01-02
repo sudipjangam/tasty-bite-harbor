@@ -1,24 +1,18 @@
 import React, { useState, useEffect } from "react";
-import {
-  Card,
-  CardHeader,
-  CardTitle,
-  CardDescription,
-  CardFooter,
-} from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import {
   CalendarCheck,
   ShoppingBag,
   Users,
-  Tag,
   Edit3,
   LogOut,
   LogIn,
-  UserCheck,
   Clock,
-  Timer,
   Sparkles,
+  Wrench,
+  CheckCircle2,
+  Phone,
+  BedDouble,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useCurrencyContext } from "@/contexts/CurrencyContext";
@@ -35,388 +29,461 @@ interface RoomCardProps {
     price: number;
   };
   foodOrdersTotal?: number;
+  activeReservation?: {
+    id: string;
+    customer_name: string;
+    customer_phone?: string | null;
+    start_time: string;
+    end_time: string;
+    status?: string | null;
+  } | null;
+  isSelected?: boolean;
+  onSelect?: (room: any) => void;
   onEdit: (room: any) => void;
   onReserve: (room: any) => void;
   onFoodOrder: (room: any) => void;
   onCheckout: (roomId: string) => void;
   onCheckIn?: (room: any) => void;
+  onMarkReady?: (room: any) => void;
   getStatusClass: (status: string) => string;
 }
 
-// Helper to format elapsed time
+const calcStayNights = (startIso: string, endIso: string) => {
+  const s = new Date(startIso);
+  const e = new Date(endIso);
+  const startDay = Date.UTC(s.getFullYear(), s.getMonth(), s.getDate());
+  const endDay = Date.UTC(e.getFullYear(), e.getMonth(), e.getDate());
+  return Math.max(1, Math.round((endDay - startDay) / 86400000));
+};
+
+const getInitials = (name: string) => {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "G";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+};
+
 const formatElapsed = (startTime: string) => {
-  const start = new Date(startTime).getTime();
-  const now = Date.now();
-  const diffMs = Math.max(0, now - start);
+  const diffMs = Math.max(0, Date.now() - new Date(startTime).getTime());
   const totalMinutes = Math.floor(diffMs / 60000);
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
-  if (hours > 0) return `${hours}h ${minutes}m`;
-  return `${minutes}m`;
+  return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
 };
 
-const formatTime = (isoString: string) => {
-  return new Date(isoString).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+const formatShortDate = (iso: string) =>
+  new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+
+const statusMeta = (status: string) => {
+  switch ((status || "available").toLowerCase()) {
+    case "occupied":
+      return {
+        label: "Occupied",
+        topBar: "bg-[#1e3a8a]",
+        headerBg: "bg-[#eff6ff] dark:bg-blue-950/35",
+        badge: "bg-[#1e3a8a] text-white",
+        selectedRing: "ring-2 ring-[#1e3a8a] border-[#1e3a8a]",
+        Icon: BedDouble,
+      };
+    case "cleaning":
+      return {
+        label: "Cleaning",
+        topBar: "bg-amber-500",
+        headerBg: "bg-amber-50 dark:bg-amber-950/30",
+        badge: "bg-amber-500 text-white",
+        selectedRing: "ring-2 ring-amber-500 border-amber-500",
+        Icon: Sparkles,
+      };
+    case "maintenance":
+      return {
+        label: "Maintenance",
+        topBar: "bg-rose-600",
+        headerBg: "bg-rose-50 dark:bg-rose-950/30",
+        badge: "bg-rose-600 text-white",
+        selectedRing: "ring-2 ring-rose-500 border-rose-500",
+        Icon: Wrench,
+      };
+    default:
+      return {
+        label: "Ready",
+        topBar: "bg-emerald-600",
+        headerBg: "bg-emerald-50/80 dark:bg-emerald-950/30",
+        badge: "bg-emerald-600 text-white",
+        selectedRing: "ring-2 ring-emerald-600 border-emerald-600",
+        Icon: CheckCircle2,
+      };
+  }
 };
 
 const RoomCard: React.FC<RoomCardProps> = ({
   room,
-  foodOrdersTotal,
+  foodOrdersTotal = 0,
+  activeReservation,
+  isSelected = false,
+  onSelect,
   onEdit,
   onReserve,
   onFoodOrder,
   onCheckout,
   onCheckIn,
-  getStatusClass,
+  onMarkReady,
 }) => {
   const { symbol: currencySymbol } = useCurrencyContext();
+  const status = (room.status || "available").toLowerCase();
+  const meta = statusMeta(status);
+  const StatusIcon = meta.Icon;
 
-  // Live timer tick for cleaning elapsed time
   const [, setTick] = useState(0);
   useEffect(() => {
-    if (room.status !== "cleaning") return;
-    const interval = setInterval(() => setTick((t) => t + 1), 30000); // update every 30s
+    if (status !== "cleaning") return;
+    const interval = setInterval(() => setTick((t) => t + 1), 30000);
     return () => clearInterval(interval);
-  }, [room.status]);
+  }, [status]);
 
-  // Fetch active cleaning schedule for this room
   const { data: cleaningInfo } = useQuery({
     queryKey: ["room-cleaning-info", room.id],
     queryFn: async () => {
       const { data, error } = await supabase
         .from("room_cleaning_schedules")
         .select(
-          `
-          id,
-          status,
-          cleaning_type,
-          actual_start_time,
-          actual_end_time,
-          scheduled_time,
-          scheduled_date,
-          created_at,
-          updated_at,
-          staff:assigned_staff_id(first_name, last_name)
-        `
+          `id, status, cleaning_type, actual_start_time, updated_at, staff:assigned_staff_id(first_name, last_name)`,
         )
         .eq("room_id", room.id)
         .in("status", ["pending", "in_progress"])
         .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle();
-
-      if (error) {
-        console.error("Error fetching cleaning info:", error);
-        return null;
-      }
+      if (error) return null;
       return data;
     },
-    enabled: room.status === "cleaning",
-    refetchInterval: room.status === "cleaning" ? 120000 : false,
+    enabled: status === "cleaning",
+    refetchInterval: status === "cleaning" ? 120000 : false,
   });
 
-  const getStatusBadge = (status: string) => {
-    switch (status.toLowerCase()) {
-      case "available":
-        return {
-          bg: "bg-gradient-to-r from-emerald-500 to-teal-600",
-          text: "text-white",
-          icon: "✓",
-        };
-      case "occupied":
-        return {
-          bg: "bg-gradient-to-r from-blue-500 to-indigo-600",
-          text: "text-white",
-          icon: "👤",
-        };
-      case "cleaning":
-        return {
-          bg: "bg-gradient-to-r from-amber-500 to-orange-600",
-          text: "text-white",
-          icon: "🧹",
-        };
-      case "maintenance":
-        return {
-          bg: "bg-gradient-to-r from-rose-500 to-pink-600",
-          text: "text-white",
-          icon: "🔧",
-        };
-      default:
-        return {
-          bg: "bg-gray-200",
-          text: "text-gray-700",
-          icon: "",
-        };
-    }
-  };
-
-  const badge = getStatusBadge(room.status);
-
-  // Get status vibrant gradient for card background
-  const getStatusBackground = (status: string) => {
-    switch (status.toLowerCase()) {
-      case "available":
-        return "bg-gradient-to-br from-emerald-100 via-teal-50 to-white dark:from-emerald-900/40 dark:via-teal-900/30 dark:to-gray-900 border-l-emerald-500 shadow-emerald-100/50";
-      case "occupied":
-        return "bg-gradient-to-br from-blue-200 via-indigo-100 to-white dark:from-blue-900/50 dark:via-indigo-900/40 dark:to-gray-900 border-l-blue-600 shadow-blue-200/50";
-      case "cleaning":
-        return "bg-gradient-to-br from-amber-200 via-orange-100 to-white dark:from-amber-900/50 dark:via-orange-900/40 dark:to-gray-900 border-l-amber-500 shadow-amber-200/50";
-      case "maintenance":
-        return "bg-gradient-to-br from-rose-200 via-pink-100 to-white dark:from-rose-900/50 dark:via-pink-900/40 dark:to-gray-900 border-l-rose-500 shadow-rose-200/50";
-      default:
-        return "bg-white dark:bg-gray-800 border-l-gray-300";
-    }
-  };
-
-  // Get status accent color for glows
-  const getStatusGlow = (status: string) => {
-    switch (status.toLowerCase()) {
-      case "available":
-        return "group-hover:shadow-emerald-200/50 dark:group-hover:shadow-emerald-900/30";
-      case "occupied":
-        return "group-hover:shadow-blue-300/50 dark:group-hover:shadow-blue-900/30";
-      case "cleaning":
-        return "group-hover:shadow-amber-200/50 dark:group-hover:shadow-amber-900/30";
-      case "maintenance":
-        return "group-hover:shadow-rose-200/50 dark:group-hover:shadow-rose-900/30";
-      default:
-        return "";
-    }
-  };
+  const isOccupied = status === "occupied";
+  const nights =
+    activeReservation && isOccupied
+      ? calcStayNights(activeReservation.start_time, activeReservation.end_time)
+      : 1;
+  const roomSubtotal = (Number(room.price) || 0) * nights;
+  const foodSubtotal = Number(foodOrdersTotal) || 0;
+  const totalDue = roomSubtotal + foodSubtotal;
+  const roomPct = totalDue > 0 ? Math.max(8, Math.round((roomSubtotal / totalDue) * 100)) : 100;
+  const upcomingRes =
+    !isOccupied && activeReservation?.status === "confirmed" ? activeReservation : null;
 
   return (
-    <Card
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => onSelect?.(room)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect?.(room);
+        }
+      }}
       className={cn(
-        "group relative overflow-hidden transition-all duration-500 ease-out",
-        "hover:-translate-y-1.5 hover:shadow-2xl",
-        "backdrop-blur-md border border-gray-100 dark:border-gray-800",
-        "border-l-[6px]", // Thicker prominent border
-        getStatusBackground(room.status),
-        getStatusGlow(room.status),
-        "rounded-2xl"
+        "group flex flex-col h-full rounded-2xl bg-white dark:bg-slate-900 border overflow-hidden transition-all duration-200 cursor-pointer text-left outline-none",
+        isSelected
+          ? `${meta.selectedRing} shadow-lg -translate-y-0.5`
+          : "border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 hover:shadow-md hover:-translate-y-0.5",
       )}
     >
-      {/* Decorative background patterns */}
-      <div className="absolute top-0 right-0 p-8 opacity-[0.03] transform rotate-12 scale-150 pointer-events-none">
-        {getStatusBadge(room.status).icon === "✓" && (
-          <CalendarCheck size={120} />
-        )}
-        {getStatusBadge(room.status).icon === "👤" && <Users size={120} />}
-        {getStatusBadge(room.status).icon === "🧹" && (
-          <ShoppingBag size={120} />
-        )}{" "}
-        {/* Using closest shapes */}
+      {/* Top Status Color Bar */}
+      <div className={cn("h-1 w-full shrink-0", meta.topBar)} />
+
+      {/* Header Band */}
+      <div className={cn("px-3.5 py-2.5 flex items-start justify-between gap-2 border-b border-slate-100 dark:border-slate-800/80", meta.headerBg)}>
+        <div className="min-w-0">
+          <h3 className="text-[15px] font-extrabold text-[#0f2547] dark:text-white tracking-tight truncate">
+            {room.name}
+          </h3>
+          <div className="flex items-center gap-2 mt-0.5 text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1">
+              <Users className="h-3 w-3" />
+              {room.capacity} {room.capacity === 1 ? "guest" : "guests"}
+            </span>
+            <span className="text-slate-300 dark:text-slate-600">•</span>
+            <span className="tabular-nums font-bold text-[#0f2547] dark:text-slate-200">
+              {currencySymbol}
+              {Number(room.price || 0).toLocaleString("en-IN")}/N
+            </span>
+          </div>
+        </div>
+        <span
+          className={cn(
+            "shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wide shadow-sm",
+            meta.badge,
+          )}
+        >
+          <StatusIcon className="h-2.5 w-2.5" />
+          {meta.label}
+        </span>
       </div>
 
-      <CardHeader className="relative pb-2 pt-5">
-        <CardTitle className="flex justify-between items-start">
-          <span className="text-xl font-bold text-gray-800 dark:text-gray-100">
-            {room.name}
-          </span>
-          <span
-            className={cn(
-              "flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-full font-semibold shadow-lg",
-              badge.bg,
-              badge.text
-            )}
-          >
-            <span>{badge.icon}</span>
-            {room.status}
-          </span>
-        </CardTitle>
-
-        <CardDescription className="space-y-3 mt-4">
-          <div className="flex items-center gap-3 p-3 bg-white/70 dark:bg-gray-800/70 rounded-xl border border-gray-200/50 dark:border-gray-700/50">
-            <div className="p-2 bg-gradient-to-br from-purple-500 to-indigo-600 rounded-lg shadow-md">
-              <Users className="h-4 w-4 text-white" />
-            </div>
-            <div>
-              <p className="text-xs text-gray-500 dark:text-gray-400">
-                Capacity
-              </p>
-              <p className="font-semibold text-gray-800 dark:text-gray-100">
-                {room.capacity} {room.capacity === 1 ? "person" : "people"}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3 p-3 bg-white/70 dark:bg-gray-800/70 rounded-xl border border-gray-200/50 dark:border-gray-700/50">
-            <div className="p-2 bg-gradient-to-br from-emerald-500 to-teal-600 rounded-lg shadow-md">
-              <Tag className="h-4 w-4 text-white" />
-            </div>
-            <div>
-              <p className="text-xs text-gray-500 dark:text-gray-400">Price</p>
-              <p className="font-semibold text-gray-800 dark:text-gray-100">
-                {currencySymbol}
-                {room.price} / night
-              </p>
-            </div>
-          </div>
-
-          {room.status === "occupied" &&
-            foodOrdersTotal &&
-            foodOrdersTotal > 0 && (
-              <div className="flex items-center gap-3 p-3 bg-gradient-to-r from-purple-50 to-pink-50 dark:from-purple-900/20 dark:to-pink-900/20 rounded-xl border border-purple-200/50 dark:border-purple-700/50">
-                <div className="p-2 bg-gradient-to-br from-purple-500 to-pink-600 rounded-lg shadow-md">
-                  <ShoppingBag className="h-4 w-4 text-white" />
+      {/* Interactive Content Body */}
+      <div className="p-3.5 flex-1 flex flex-col justify-center gap-2.5">
+        {isOccupied ? (
+          <>
+            {/* Guest Identity Row */}
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#0f2547] to-[#1d4ed8] text-white text-[11px] font-extrabold flex items-center justify-center shrink-0 shadow-sm">
+                {getInitials(activeReservation?.customer_name || room.name)}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                    {activeReservation?.customer_name || "In-house guest"}
+                  </span>
+                  <span className="shrink-0 px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-900/50 text-[#1e3a8a] dark:text-blue-200 text-[10px] font-extrabold tabular-nums">
+                    {nights}N
+                  </span>
                 </div>
-                <div>
-                  <p className="text-xs text-purple-600 dark:text-purple-400">
-                    Food Orders
-                  </p>
-                  <p className="font-bold text-purple-700 dark:text-purple-300">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span className="truncate inline-flex items-center gap-1">
+                    {activeReservation?.customer_phone ? (
+                      <>
+                        <Phone className="h-2.5 w-2.5 shrink-0" />
+                        {activeReservation.customer_phone}
+                      </>
+                    ) : (
+                      "Walk-in folio"
+                    )}
+                  </span>
+                  {activeReservation && (
+                    <span className="shrink-0 tabular-nums">
+                      {formatShortDate(activeReservation.start_time)} →{" "}
+                      {formatShortDate(activeReservation.end_time)}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Live Folio Strip */}
+            <div className="space-y-1.5">
+              <div className="grid grid-cols-3 gap-1.5 text-center">
+                <div className="rounded-lg bg-slate-50 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/70 py-1.5 px-1">
+                  <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">Room</p>
+                  <p className="text-xs font-extrabold tabular-nums text-[#0f2547] dark:text-slate-100">
                     {currencySymbol}
-                    {foodOrdersTotal.toFixed(2)}
+                    {roomSubtotal.toLocaleString("en-IN")}
+                  </p>
+                </div>
+                <div
+                  className={cn(
+                    "rounded-lg border py-1.5 px-1",
+                    foodSubtotal > 0
+                      ? "bg-orange-50 dark:bg-orange-950/35 border-orange-200 dark:border-orange-800/60"
+                      : "bg-slate-50 dark:bg-slate-800/80 border-slate-200/70 dark:border-slate-700/70",
+                  )}
+                >
+                  <p
+                    className={cn(
+                      "text-[9px] font-bold uppercase tracking-wider",
+                      foodSubtotal > 0 ? "text-[#ea580c]" : "text-slate-400",
+                    )}
+                  >
+                    Food
+                  </p>
+                  <p
+                    className={cn(
+                      "text-xs font-extrabold tabular-nums",
+                      foodSubtotal > 0 ? "text-[#c2410c] dark:text-orange-300" : "text-slate-500",
+                    )}
+                  >
+                    {currencySymbol}
+                    {foodSubtotal.toLocaleString("en-IN")}
+                  </p>
+                </div>
+                <div className="rounded-lg bg-[#0f2547] py-1.5 px-1">
+                  <p className="text-[9px] font-bold uppercase tracking-wider text-blue-200/90">Due</p>
+                  <p className="text-xs font-extrabold tabular-nums text-white">
+                    {currencySymbol}
+                    {totalDue.toLocaleString("en-IN")}
                   </p>
                 </div>
               </div>
-            )}
-
-          {/* Cleaning Details Section */}
-          {room.status === "cleaning" && cleaningInfo && (
-            <div className="space-y-2 p-3 bg-gradient-to-r from-amber-50 to-orange-50 dark:from-amber-900/20 dark:to-orange-900/20 rounded-xl border border-amber-200/60 dark:border-amber-700/40">
-              {/* Assigned Staff */}
-              {cleaningInfo.staff && (
-                <div className="flex items-center gap-2.5">
-                  <div className="p-1.5 bg-gradient-to-br from-amber-500 to-orange-600 rounded-lg shadow-sm">
-                    <UserCheck className="h-3.5 w-3.5 text-white" />
-                  </div>
-                  <div>
-                    <p className="text-[10px] uppercase tracking-wider text-amber-600/70 dark:text-amber-400/70 font-medium">Assigned Staff</p>
-                    <p className="text-sm font-semibold text-amber-800 dark:text-amber-200">
-                      {(cleaningInfo.staff as any)?.first_name} {(cleaningInfo.staff as any)?.last_name}
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {/* Started At */}
-              {(cleaningInfo.actual_start_time || cleaningInfo.status === "in_progress") && (
-                <div className="flex items-center gap-2.5">
-                  <div className="p-1.5 bg-gradient-to-br from-blue-500 to-cyan-600 rounded-lg shadow-sm">
-                    <Clock className="h-3.5 w-3.5 text-white" />
-                  </div>
-                  <div>
-                    <p className="text-[10px] uppercase tracking-wider text-amber-600/70 dark:text-amber-400/70 font-medium">Started At</p>
-                    <p className="text-sm font-semibold text-amber-800 dark:text-amber-200">
-                      {cleaningInfo.actual_start_time
-                        ? formatTime(cleaningInfo.actual_start_time)
-                        : formatTime(cleaningInfo.updated_at)}
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {/* Elapsed Time */}
-              {(cleaningInfo.actual_start_time || cleaningInfo.status === "in_progress") && (
-                <div className="flex items-center gap-2.5">
-                  <div className="p-1.5 bg-gradient-to-br from-rose-500 to-pink-600 rounded-lg shadow-sm">
-                    <Timer className="h-3.5 w-3.5 text-white" />
-                  </div>
-                  <div>
-                    <p className="text-[10px] uppercase tracking-wider text-amber-600/70 dark:text-amber-400/70 font-medium">Elapsed</p>
-                    <p className="text-sm font-bold text-rose-600 dark:text-rose-400">
-                      {formatElapsed(cleaningInfo.actual_start_time || cleaningInfo.updated_at)}
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {/* Cleaning Type */}
-              {cleaningInfo.cleaning_type && (
-                <div className="flex items-center gap-2.5">
-                  <div className="p-1.5 bg-gradient-to-br from-purple-500 to-indigo-600 rounded-lg shadow-sm">
-                    <Sparkles className="h-3.5 w-3.5 text-white" />
-                  </div>
-                  <div>
-                    <p className="text-[10px] uppercase tracking-wider text-amber-600/70 dark:text-amber-400/70 font-medium">Type</p>
-                    <p className="text-sm font-semibold text-amber-800 dark:text-amber-200 capitalize">
-                      {cleaningInfo.cleaning_type === "deep" ? "Deep Clean" : cleaningInfo.cleaning_type === "checkout" ? "Checkout Clean" : cleaningInfo.cleaning_type === "maintenance" ? "Maintenance" : "Standard"}
-                    </p>
-                  </div>
-                </div>
+              <div className="h-1.5 w-full rounded-full overflow-hidden bg-slate-200 dark:bg-slate-800 flex">
+                <div
+                  className="bg-[#1e3a8a] transition-all duration-300"
+                  style={{ width: `${roomPct}%` }}
+                />
+                {foodSubtotal > 0 && (
+                  <div
+                    className="bg-[#ea580c] transition-all duration-300"
+                    style={{ width: `${Math.max(0, 100 - roomPct)}%` }}
+                  />
+                )}
+              </div>
+            </div>
+          </>
+        ) : status === "cleaning" ? (
+          <div className="space-y-2 py-1">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-bold text-amber-800 dark:text-amber-300">
+                <Clock className="h-3.5 w-3.5" />
+                {cleaningInfo?.actual_start_time || cleaningInfo?.status === "in_progress"
+                  ? `Elapsed ${formatElapsed(cleaningInfo.actual_start_time || cleaningInfo.updated_at)}`
+                  : "Queued for housekeeping"}
+              </span>
+              {cleaningInfo?.cleaning_type && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200 text-[10px] font-bold capitalize">
+                  {cleaningInfo.cleaning_type}
+                </span>
               )}
             </div>
-          )}
-        </CardDescription>
-      </CardHeader>
-
-      <CardFooter className="relative flex flex-wrap gap-2 pt-2 pb-5 px-6">
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => onEdit(room)}
-          className="flex-1 bg-white/80 dark:bg-gray-800/80 border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 font-medium rounded-xl transition-all duration-200"
-        >
-          <Edit3 className="mr-1.5 h-3.5 w-3.5" />
-          Edit
-        </Button>
-
-        {room.status === "available" ? (
-          <div className="flex flex-1 gap-2">
-            <Button
-              size="sm"
-              onClick={() => onReserve(room)}
-              variant="outline"
-              className="flex-1 border-blue-300 dark:border-blue-700 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20 font-medium rounded-xl transition-all duration-200"
-            >
-              <CalendarCheck className="mr-1.5 h-3.5 w-3.5" />
-              Reserve
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => onCheckIn && onCheckIn(room)}
-              className="flex-1 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-semibold rounded-xl shadow-lg hover:shadow-xl transition-all duration-200"
-            >
-              <LogIn className="mr-1.5 h-3.5 w-3.5" />
-              Check In
-            </Button>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {cleaningInfo?.staff
+                ? `Assigned: ${(cleaningInfo.staff as any).first_name} ${(cleaningInfo.staff as any).last_name}`
+                : "Assign cleaner in Housekeeping or mark ready."}
+            </p>
           </div>
-        ) : room.status === "occupied" ? (
+        ) : status === "maintenance" ? (
+          <div className="py-2 flex items-start gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-rose-100 dark:bg-rose-900/40 text-rose-600 flex items-center justify-center shrink-0">
+              <Wrench className="h-4 w-4" />
+            </div>
+            <div>
+              <p className="text-xs font-bold text-rose-700 dark:text-rose-300">Out of service</p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Blocked from walk-in check-in until restored.
+              </p>
+            </div>
+          </div>
+        ) : upcomingRes ? (
+          <div className="rounded-xl bg-blue-50/70 dark:bg-blue-950/25 border border-blue-200/70 dark:border-blue-800/60 p-2.5 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#1e3a8a] dark:text-blue-300">
+                Upcoming Booking
+              </p>
+              <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                {upcomingRes.customer_name}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {formatShortDate(upcomingRes.start_time)} → {formatShortDate(upcomingRes.end_time)}
+              </p>
+            </div>
+            <CalendarCheck className="h-5 w-5 text-[#1e3a8a] dark:text-blue-400 shrink-0" />
+          </div>
+        ) : (
+          <div className="py-2.5 flex items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                Clean &amp; ready to sell
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Click card for details &amp; quick status
+              </p>
+            </div>
+            <div className="w-8 h-8 rounded-lg bg-emerald-100 dark:bg-emerald-900/40 text-emerald-600 flex items-center justify-center shrink-0">
+              <CheckCircle2 className="h-4 w-4" />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Pinned Action Bar */}
+      <div
+        className="mt-auto px-3 py-2.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center gap-1.5"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {isOccupied ? (
           <>
             <Button
-              variant="outline"
               size="sm"
               onClick={() => onFoodOrder(room)}
-              className="flex-1 border-purple-300 dark:border-purple-700 text-purple-600 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 font-medium rounded-xl transition-all duration-200"
+              className="flex-1 h-8 px-2.5 text-xs font-bold rounded-xl bg-[#ea580c] hover:bg-[#c2410c] text-white"
             >
-              <ShoppingBag className="mr-1.5 h-3.5 w-3.5" />
-              Food Order
+              <ShoppingBag className="mr-1 h-3.5 w-3.5" />
+              Food
             </Button>
             <Button
               size="sm"
               onClick={() => onCheckout(room.id)}
-              className="flex-1 bg-gradient-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 text-white font-semibold rounded-xl shadow-lg hover:shadow-xl transition-all duration-200"
+              className="flex-1 h-8 px-2.5 text-xs font-bold rounded-xl bg-[#059669] hover:bg-[#047857] text-white"
             >
-              <LogOut className="mr-1.5 h-3.5 w-3.5" />
+              <LogOut className="mr-1 h-3.5 w-3.5" />
               Checkout
             </Button>
-          </>
-        ) : room.status === "cleaning" ? (
-          <Link to="/housekeeping">
             <Button
               variant="outline"
-              size="sm"
-              className="flex-1 border-amber-300 dark:border-amber-700 text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-900/20 font-medium rounded-xl transition-all duration-200"
+              size="icon"
+              onClick={() => onEdit(room)}
+              aria-label={`Edit ${room.name}`}
+              className="h-8 w-8 rounded-xl shrink-0 border-slate-200 dark:border-slate-700"
             >
-              🧹 Housekeeping →
+              <Edit3 className="h-3.5 w-3.5" />
             </Button>
-          </Link>
+          </>
+        ) : status === "cleaning" ? (
+          <>
+            <Button
+              size="sm"
+              onClick={() => onMarkReady?.(room)}
+              className="flex-1 h-8 text-xs font-bold rounded-xl bg-[#059669] hover:bg-[#047857] text-white"
+            >
+              <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
+              Mark Ready
+            </Button>
+            <Button variant="outline" size="sm" asChild className="h-8 text-xs font-semibold rounded-xl">
+              <Link to="/housekeeping">Housekeeping</Link>
+            </Button>
+          </>
+        ) : status === "maintenance" ? (
+          <>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => onMarkReady?.(room)}
+              className="flex-1 h-8 text-xs font-bold rounded-xl border-emerald-300 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-300"
+            >
+              <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
+              Restore Ready
+            </Button>
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={() => onEdit(room)}
+              aria-label={`Edit ${room.name}`}
+              className="h-8 w-8 rounded-xl shrink-0"
+            >
+              <Edit3 className="h-3.5 w-3.5" />
+            </Button>
+          </>
         ) : (
-          <Button
-            variant="outline"
-            size="sm"
-            disabled
-            className="flex-1 text-gray-500 rounded-xl"
-          >
-            🔧 Maintenance
-          </Button>
+          <>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => onReserve(room)}
+              className="flex-1 h-8 px-2.5 text-xs font-bold rounded-xl border-blue-200 text-[#1e3a8a] hover:bg-blue-50 dark:border-blue-800 dark:text-blue-300"
+            >
+              <CalendarCheck className="mr-1 h-3.5 w-3.5" />
+              Reserve
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => onCheckIn?.(room)}
+              className="flex-1 h-8 px-2.5 text-xs font-bold rounded-xl bg-[#059669] hover:bg-[#047857] text-white"
+            >
+              <LogIn className="mr-1 h-3.5 w-3.5" />
+              Check In
+            </Button>
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={() => onEdit(room)}
+              aria-label={`Edit ${room.name}`}
+              className="h-8 w-8 rounded-xl shrink-0 border-slate-200 dark:border-slate-700"
+            >
+              <Edit3 className="h-3.5 w-3.5" />
+            </Button>
+          </>
         )}
-      </CardFooter>
-    </Card>
+      </div>
+    </div>
   );
 };
 

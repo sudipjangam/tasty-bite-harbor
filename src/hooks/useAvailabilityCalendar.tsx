@@ -1,16 +1,14 @@
 import { useState, useEffect, useMemo } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
+import { useRestaurantId } from "@/hooks/useRestaurantId";
 import {
   addDays,
   startOfDay,
-  endOfDay,
   eachDayOfInterval,
-  format,
   isSameDay,
   isWithinInterval,
   isBefore,
-  isAfter,
 } from "date-fns";
 
 export interface Room {
@@ -63,19 +61,18 @@ interface UseAvailabilityCalendarOptions {
 }
 
 export const useAvailabilityCalendar = (
-  options: UseAvailabilityCalendarOptions = {}
+  options: UseAvailabilityCalendarOptions = {},
 ) => {
   const { initialDate = new Date(), initialViewMode = "twoWeek" } = options;
+  const { restaurantId } = useRestaurantId();
 
   const [startDate, setStartDate] = useState<Date>(startOfDay(initialDate));
   const [viewMode, setViewMode] = useState<ViewMode>(initialViewMode);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [reservations, setReservations] = useState<Reservation[]>([]);
   const [loading, setLoading] = useState(true);
-  const [restaurantId, setRestaurantId] = useState<string | null>(null);
   const { toast } = useToast();
 
-  // Calculate end date based on view mode
   const endDate = useMemo(() => {
     switch (viewMode) {
       case "week":
@@ -89,40 +86,19 @@ export const useAvailabilityCalendar = (
     }
   }, [startDate, viewMode]);
 
-  // Generate array of dates for the current view
-  const dates = useMemo(() => {
-    return eachDayOfInterval({ start: startDate, end: endDate });
-  }, [startDate, endDate]);
+  const dates = useMemo(
+    () => eachDayOfInterval({ start: startDate, end: endDate }),
+    [startDate, endDate],
+  );
 
-  // Fetch restaurant ID
+  // Fetch rooms scoped to active outlet
   useEffect(() => {
-    const fetchRestaurantId = async () => {
-      try {
-        const { data: userData } = await supabase.auth.getUser();
-        if (!userData.user) return;
+    if (!restaurantId) {
+      setRooms([]);
+      return;
+    }
 
-        const { data: profileData } = await supabase
-          .from("profiles")
-          .select("restaurant_id")
-          .eq("id", userData.user.id)
-          .single();
-
-        if (profileData?.restaurant_id) {
-          setRestaurantId(profileData.restaurant_id);
-        }
-      } catch (error) {
-        console.error("Error fetching restaurant ID:", error);
-      }
-    };
-
-    fetchRestaurantId();
-  }, []);
-
-  // Fetch rooms
-  useEffect(() => {
     const fetchRooms = async () => {
-      if (!restaurantId) return;
-
       try {
         const { data, error } = await supabase
           .from("rooms")
@@ -145,24 +121,24 @@ export const useAvailabilityCalendar = (
     fetchRooms();
   }, [restaurantId, toast]);
 
-  // Fetch reservations for the date range
+  // Fetch reservations for the date range (inclusive end-of-day boundary)
   useEffect(() => {
-    const fetchReservations = async () => {
-      if (!restaurantId) return;
-      setLoading(true);
+    if (!restaurantId) {
+      setReservations([]);
+      setLoading(false);
+      return;
+    }
 
+    const fetchReservations = async () => {
+      setLoading(true);
       try {
+        const rangeEnd = addDays(endDate, 1);
         const { data, error } = await supabase
           .from("reservations")
-          .select(
-            `
-            *,
-            rooms(name, price)
-          `
-          )
+          .select(`*, rooms(name, price)`)
           .eq("restaurant_id", restaurantId)
           .gte("end_time", startDate.toISOString())
-          .lte("start_time", endDate.toISOString())
+          .lte("start_time", rangeEnd.toISOString())
           .not("status", "in", '("cancelled","checked_out")');
 
         if (error) throw error;
@@ -182,27 +158,18 @@ export const useAvailabilityCalendar = (
     fetchReservations();
   }, [restaurantId, startDate, endDate, toast]);
 
-  // Calculate cell status for a specific room and date
   const getCellStatus = (room: Room, date: Date): CalendarCell => {
     const today = startOfDay(new Date());
     const cellDate = startOfDay(date);
 
-    // Check if date is in the past
     if (isBefore(cellDate, today)) {
-      return {
-        date,
-        room,
-        status: "past",
-      };
+      return { date, room, status: "past" };
     }
 
-    // Find reservation for this room on this date
-    const reservation = reservations.find((res) => {
+    const matching = reservations.filter((res) => {
       if (res.room_id !== room.id) return false;
-
       const resStart = startOfDay(new Date(res.start_time));
       const resEnd = startOfDay(new Date(res.end_time));
-
       return (
         isWithinInterval(cellDate, { start: resStart, end: resEnd }) ||
         isSameDay(cellDate, resStart) ||
@@ -210,22 +177,18 @@ export const useAvailabilityCalendar = (
       );
     });
 
+    const reservation =
+      matching.find((r) => r.status === "checked_in") || matching[0];
+
     if (reservation) {
       const resStart = startOfDay(new Date(reservation.start_time));
       const resEnd = startOfDay(new Date(reservation.end_time));
-
-      // Determine span position
       const isSpanStart = isSameDay(cellDate, resStart);
       const isSpanEnd = isSameDay(cellDate, resEnd);
       const isSpanMiddle = !isSpanStart && !isSpanEnd;
-
-      // Calculate span length (days from start to end)
       const spanLength =
-        Math.ceil(
-          (resEnd.getTime() - resStart.getTime()) / (1000 * 60 * 60 * 24)
-        ) + 1;
+        Math.ceil((resEnd.getTime() - resStart.getTime()) / 86400000) + 1;
 
-      // Determine status based on reservation status
       let status: CellStatus = "reserved";
       if (reservation.status === "checked_in") {
         status = "occupied";
@@ -245,12 +208,16 @@ export const useAvailabilityCalendar = (
       };
     }
 
-    // Check current room status (for today only)
+    // Always reflect live physical room status on Today even if booking dates drifted
     if (isSameDay(cellDate, today)) {
-      if (room.status === "cleaning") {
+      const st = (room.status || "available").toLowerCase();
+      if (st === "occupied") {
+        return { date, room, status: "occupied" };
+      }
+      if (st === "cleaning") {
         return { date, room, status: "cleaning" };
       }
-      if (room.status === "maintenance") {
+      if (st === "maintenance") {
         return { date, room, status: "maintenance" };
       }
     }
@@ -258,53 +225,32 @@ export const useAvailabilityCalendar = (
     return { date, room, status: "available" };
   };
 
-  // Build the calendar grid data
-  const calendarGrid = useMemo(() => {
-    return rooms.map((room) => ({
-      room,
-      cells: dates.map((date) => getCellStatus(room, date)),
-    }));
-  }, [rooms, dates, reservations]);
+  const calendarGrid = useMemo(
+    () =>
+      rooms.map((room) => ({
+        room,
+        cells: dates.map((date) => getCellStatus(room, date)),
+      })),
+    [rooms, dates, reservations],
+  );
 
-  // Navigation functions
-  const goToToday = () => {
-    setStartDate(startOfDay(new Date()));
-  };
+  const goToToday = () => setStartDate(startOfDay(new Date()));
 
   const goToPrevious = () => {
-    switch (viewMode) {
-      case "week":
-        setStartDate(addDays(startDate, -7));
-        break;
-      case "twoWeek":
-        setStartDate(addDays(startDate, -14));
-        break;
-      case "month":
-        setStartDate(addDays(startDate, -30));
-        break;
-    }
+    const delta = viewMode === "week" ? -7 : viewMode === "twoWeek" ? -14 : -30;
+    setStartDate(addDays(startDate, delta));
   };
 
   const goToNext = () => {
-    switch (viewMode) {
-      case "week":
-        setStartDate(addDays(startDate, 7));
-        break;
-      case "twoWeek":
-        setStartDate(addDays(startDate, 14));
-        break;
-      case "month":
-        setStartDate(addDays(startDate, 30));
-        break;
-    }
+    const delta = viewMode === "week" ? 7 : viewMode === "twoWeek" ? 14 : 30;
+    setStartDate(addDays(startDate, delta));
   };
 
-  // Refresh data
   const refresh = async () => {
     if (!restaurantId) return;
     setLoading(true);
-
     try {
+      const rangeEnd = addDays(endDate, 1);
       const [roomsData, reservationsData] = await Promise.all([
         supabase
           .from("rooms")
@@ -316,7 +262,7 @@ export const useAvailabilityCalendar = (
           .select(`*, rooms(name, price)`)
           .eq("restaurant_id", restaurantId)
           .gte("end_time", startDate.toISOString())
-          .lte("start_time", endDate.toISOString())
+          .lte("start_time", rangeEnd.toISOString())
           .not("status", "in", '("cancelled","checked_out")'),
       ]);
 
@@ -330,14 +276,11 @@ export const useAvailabilityCalendar = (
   };
 
   return {
-    // Data
     rooms,
     dates,
     calendarGrid,
     reservations,
     loading,
-
-    // Navigation
     startDate,
     endDate,
     viewMode,
@@ -345,8 +288,6 @@ export const useAvailabilityCalendar = (
     goToToday,
     goToPrevious,
     goToNext,
-
-    // Actions
     refresh,
     restaurantId,
   };

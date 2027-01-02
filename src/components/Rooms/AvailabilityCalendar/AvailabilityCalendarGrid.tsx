@@ -10,6 +10,9 @@ import {
   RefreshCw,
   Bed,
   LayoutGrid,
+  ShoppingBag,
+  LogOut,
+  LogIn,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -17,6 +20,7 @@ import {
   CalendarCell as CalendarCellType,
   ViewMode,
 } from "@/hooks/useAvailabilityCalendar";
+import { useCurrencyContext } from "@/contexts/CurrencyContext";
 import CalendarCell from "./CalendarCell";
 import CalendarLegend from "./CalendarLegend";
 import {
@@ -29,6 +33,9 @@ import {
 interface AvailabilityCalendarGridProps {
   onCellClick?: (cell: CalendarCellType) => void;
   onCreateReservation?: (roomId: string, date: Date) => void;
+  onOpenFoodOrder?: (roomId: string) => void;
+  onCheckout?: (roomId: string) => void;
+  onCheckIn?: (roomId: string) => void;
 }
 
 const viewModeLabels: Record<ViewMode, string> = {
@@ -40,7 +47,11 @@ const viewModeLabels: Record<ViewMode, string> = {
 const AvailabilityCalendarGrid: React.FC<AvailabilityCalendarGridProps> = ({
   onCellClick,
   onCreateReservation,
+  onOpenFoodOrder,
+  onCheckout,
+  onCheckIn,
 }) => {
+  const { symbol: currencySymbol } = useCurrencyContext();
   const {
     rooms,
     dates,
@@ -56,52 +67,56 @@ const AvailabilityCalendarGrid: React.FC<AvailabilityCalendarGridProps> = ({
     refresh,
   } = useAvailabilityCalendar();
 
-  const [selectedCell, setSelectedCell] = useState<CalendarCellType | null>(
-    null
-  );
+  const [selectedCell, setSelectedCell] = useState<CalendarCellType | null>(null);
   const [showDetails, setShowDetails] = useState(false);
 
   const handleCellClick = (cell: CalendarCellType) => {
     if (cell.status === "available") {
-      // Trigger create reservation
-      if (onCreateReservation) {
-        onCreateReservation(cell.room.id, cell.date);
-      }
+      onCreateReservation?.(cell.room.id, cell.date);
     } else if (cell.reservation) {
-      // Show reservation details
       setSelectedCell(cell);
       setShowDetails(true);
+    } else if (cell.status === "occupied" && onCheckout) {
+      // Occupied today without matching booking window -> jump straight to checkout/lookup
+      onCheckout(cell.room.id);
     }
 
-    if (onCellClick) {
-      onCellClick(cell);
-    }
+    onCellClick?.(cell);
   };
 
   return (
-    <Card className="bg-white/90 dark:bg-gray-900/90 backdrop-blur-xl border-none shadow-xl rounded-3xl overflow-hidden">
-      {/* Header */}
-      <CardHeader className="pb-4 bg-gradient-to-r from-indigo-500 to-violet-600 text-white">
+    <Card className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-md rounded-2xl overflow-hidden">
+      {/* High-Contrast Swadeshi Navy Header (explicit white overriding CardTitle base color) */}
+      <CardHeader
+        className="pb-4 text-white"
+        style={{
+          background: "linear-gradient(135deg, #0f2547 0%, #1e3a8a 60%, #1d4ed8 100%)",
+          color: "#ffffff",
+        }}
+      >
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <CardTitle className="flex items-center gap-3 text-2xl font-bold">
-            <div className="p-2.5 bg-white/20 rounded-xl backdrop-blur-sm">
-              <LayoutGrid className="h-6 w-6" />
+          <CardTitle
+            className="flex items-center gap-3 text-xl font-extrabold text-white"
+            style={{ color: "#ffffff" }}
+          >
+            <div className="p-2 bg-white/15 rounded-xl backdrop-blur-sm">
+              <LayoutGrid className="h-5 w-5 text-white" />
             </div>
-            Room Availability Calendar
+            Room Availability Timeline
           </CardTitle>
 
           <div className="flex items-center gap-2">
-            {/* View Mode Selector */}
-            <div className="flex bg-white/20 rounded-lg p-1">
+            <div className="flex bg-white/15 rounded-xl p-1">
               {(["week", "twoWeek", "month"] as ViewMode[]).map((mode) => (
                 <button
                   key={mode}
+                  type="button"
                   onClick={() => setViewMode(mode)}
                   className={cn(
-                    "px-3 py-1.5 text-sm font-medium rounded-md transition-all",
+                    "px-3 py-1.5 text-xs font-bold rounded-lg transition-all",
                     viewMode === mode
-                      ? "bg-white text-indigo-700 shadow-sm"
-                      : "text-white/80 hover:text-white hover:bg-white/10"
+                      ? "bg-[#ea580c] text-white shadow-sm"
+                      : "text-white/85 hover:text-white hover:bg-white/10",
                   )}
                 >
                   {viewModeLabels[mode]}
@@ -109,42 +124,41 @@ const AvailabilityCalendarGrid: React.FC<AvailabilityCalendarGridProps> = ({
               ))}
             </div>
 
-            {/* Refresh Button */}
             <Button
               variant="ghost"
               size="icon"
               onClick={refresh}
               disabled={loading}
-              className="text-white hover:bg-white/20"
+              aria-label="Refresh timeline"
+              className="text-white hover:bg-white/15 rounded-xl"
             >
-              <RefreshCw className={cn("h-5 w-5", loading && "animate-spin")} />
+              <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
             </Button>
           </div>
         </div>
 
-        {/* Date Navigation */}
-        <div className="flex items-center justify-between mt-4">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 mt-3">
+          <div className="flex items-center gap-1.5">
             <Button
               variant="ghost"
               size="icon"
               onClick={goToPrevious}
-              className="text-white hover:bg-white/20"
+              aria-label="Previous range"
+              className="h-8 w-8 text-white hover:bg-white/15 rounded-lg"
             >
-              <ChevronLeft className="h-5 w-5" />
+              <ChevronLeft className="h-4 w-4" />
             </Button>
-
-            <div className="text-lg font-semibold min-w-[200px] text-center">
-              {format(startDate, "MMM d")} - {format(endDate, "MMM d, yyyy")}
+            <div className="text-sm sm:text-base font-bold min-w-[180px] text-center text-white">
+              {format(startDate, "MMM d")} – {format(endDate, "MMM d, yyyy")}
             </div>
-
             <Button
               variant="ghost"
               size="icon"
               onClick={goToNext}
-              className="text-white hover:bg-white/20"
+              aria-label="Next range"
+              className="h-8 w-8 text-white hover:bg-white/15 rounded-lg"
             >
-              <ChevronRight className="h-5 w-5" />
+              <ChevronRight className="h-4 w-4" />
             </Button>
           </div>
 
@@ -152,95 +166,83 @@ const AvailabilityCalendarGrid: React.FC<AvailabilityCalendarGridProps> = ({
             variant="secondary"
             size="sm"
             onClick={goToToday}
-            className="bg-white/20 text-white border-white/30 hover:bg-white/30"
+            className="bg-white/15 text-white border border-white/25 hover:bg-white/25 rounded-xl text-xs font-bold"
           >
-            <CalendarIcon className="h-4 w-4 mr-2" />
+            <CalendarIcon className="h-3.5 w-3.5 mr-1.5" />
             Today
           </Button>
         </div>
       </CardHeader>
 
       <CardContent className="p-0">
-        {/* Legend */}
-        <div className="p-4 border-b border-gray-100 dark:border-gray-800">
+        <div className="p-3 border-b border-slate-100 dark:border-slate-800">
           <CalendarLegend />
         </div>
 
-        {/* Calendar Grid */}
         <div className="overflow-x-auto">
           <div className="min-w-max">
             {/* Date Headers */}
-            <div className="flex sticky top-0 z-20 bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
-              {/* Room Name Column Header */}
-              <div className="w-36 min-w-[144px] flex-shrink-0 p-3 font-semibold text-gray-700 dark:text-gray-300 border-r border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800">
+            <div className="flex sticky top-0 z-20 bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">
+              <div className="w-48 min-w-[192px] flex-shrink-0 p-3 font-extrabold text-xs uppercase tracking-wider text-[#0f2547] dark:text-slate-200 border-r border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 sticky left-0 z-20">
                 <div className="flex items-center gap-2">
-                  <Bed className="h-4 w-4" />
-                  Room
+                  <Bed className="h-4 w-4 text-[#1e3a8a] dark:text-blue-300" />
+                  Room &amp; Rate
                 </div>
               </div>
 
-              {/* Date Column Headers */}
               {dates.map((date) => (
                 <div
                   key={date.toISOString()}
                   className={cn(
-                    "w-12 min-w-[48px] flex-shrink-0 p-2 text-center border-r border-gray-200 dark:border-gray-700",
-                    isToday(date) && "bg-indigo-100 dark:bg-indigo-900/40",
-                    isWeekend(date) &&
-                      !isToday(date) &&
-                      "bg-gray-100 dark:bg-gray-800/80"
+                    "w-14 min-w-[56px] flex-shrink-0 py-2 px-1 text-center border-r border-slate-200 dark:border-slate-700",
+                    isToday(date) && "bg-blue-100 dark:bg-blue-900/40",
+                    isWeekend(date) && !isToday(date) && "bg-slate-100/70 dark:bg-slate-800/80",
                   )}
                 >
-                  <div className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                  <div className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
                     {format(date, "EEE")}
                   </div>
                   <div
                     className={cn(
-                      "text-sm font-bold mt-0.5",
+                      "text-sm font-extrabold mt-0.5 tabular-nums",
                       isToday(date)
-                        ? "text-indigo-700 dark:text-indigo-300"
-                        : "text-gray-800 dark:text-gray-200"
+                        ? "text-[#0f2547] dark:text-blue-200"
+                        : "text-slate-800 dark:text-slate-200",
                     )}
                   >
                     {format(date, "d")}
                   </div>
-                  <div className="text-[10px] text-gray-400 dark:text-gray-500">
-                    {format(date, "MMM")}
-                  </div>
+                  <div className="text-[10px] text-slate-400">{format(date, "MMM")}</div>
                 </div>
               ))}
             </div>
 
-            {/* Room Rows */}
             {loading ? (
-              <div className="p-8 text-center text-gray-500">
-                <RefreshCw className="h-8 w-8 animate-spin mx-auto mb-2" />
-                Loading calendar...
+              <div className="p-8 text-center text-slate-500 text-sm">
+                <RefreshCw className="h-6 w-6 animate-spin mx-auto mb-2 text-[#1e3a8a]" />
+                Loading timeline...
               </div>
             ) : rooms.length === 0 ? (
-              <div className="p-8 text-center text-gray-500">
-                <Bed className="h-8 w-8 mx-auto mb-2 opacity-50" />
+              <div className="p-8 text-center text-slate-500 text-sm">
+                <Bed className="h-7 w-7 mx-auto mb-2 opacity-40" />
                 No rooms found
               </div>
             ) : (
               calendarGrid.map(({ room, cells }) => (
                 <div
                   key={room.id}
-                  className="flex border-b border-gray-100 dark:border-gray-800 hover:bg-gray-50/50 dark:hover:bg-gray-800/30 transition-colors"
+                  className="flex border-b border-slate-100 dark:border-slate-800 hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors"
                 >
-                  {/* Room Name */}
-                  <div className="w-36 min-w-[144px] flex-shrink-0 p-3 border-r border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 sticky left-0 z-10">
-                    <div className="font-semibold text-gray-800 dark:text-gray-200 truncate">
+                  <div className="w-48 min-w-[192px] flex-shrink-0 px-3 py-2.5 border-r border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 sticky left-0 z-10 flex flex-col justify-center">
+                    <div className="font-extrabold text-sm text-[#0f2547] dark:text-slate-100 truncate">
                       {room.name}
                     </div>
-                    <div className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1 mt-0.5">
-                      <span>{room.capacity} guests</span>
-                      <span className="opacity-50">•</span>
-                      <span>₹{room.price}/night</span>
+                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap mt-0.5">
+                      {room.capacity} {room.capacity === 1 ? "guest" : "guests"} • {currencySymbol}
+                      {Number(room.price || 0).toLocaleString("en-IN")}/N
                     </div>
                   </div>
 
-                  {/* Date Cells */}
                   {cells.map((cell) => (
                     <CalendarCell
                       key={`${room.id}-${cell.date.toISOString()}`}
@@ -254,108 +256,125 @@ const AvailabilityCalendarGrid: React.FC<AvailabilityCalendarGridProps> = ({
           </div>
         </div>
 
-        {/* Room Count Footer */}
-        <div className="p-4 border-t border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-800/30">
-          <div className="flex items-center justify-between text-sm text-gray-600 dark:text-gray-400">
-            <span>
-              <strong>{rooms.length}</strong> rooms total
-            </span>
-            <span>
-              Showing {format(startDate, "MMM d")} -{" "}
-              {format(endDate, "MMM d, yyyy")}
-            </span>
-          </div>
+        <div className="px-4 py-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/30 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+          <span>
+            <strong className="text-[#0f2547] dark:text-white">{rooms.length}</strong> rooms total
+          </span>
+          <span>
+            {format(startDate, "MMM d")} – {format(endDate, "MMM d, yyyy")}
+          </span>
         </div>
       </CardContent>
 
-      {/* Reservation Details Dialog */}
+      {/* Interactive Reservation Details Dialog */}
       <Dialog open={showDetails} onOpenChange={setShowDetails}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-md rounded-2xl">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Bed className="h-5 w-5 text-indigo-600" />
+            <DialogTitle className="flex items-center gap-2 text-[#0f2547] dark:text-white">
+              <Bed className="h-5 w-5 text-[#1e3a8a]" />
               Reservation Details
             </DialogTitle>
           </DialogHeader>
 
           {selectedCell?.reservation && (
             <div className="space-y-4">
-              <div className="p-4 bg-gradient-to-br from-indigo-50 to-violet-50 dark:from-indigo-950/20 dark:to-violet-950/20 rounded-xl border border-indigo-100 dark:border-indigo-900">
-                <div className="text-xl font-bold text-gray-800 dark:text-gray-100">
+              <div className="p-4 bg-blue-50/80 dark:bg-blue-950/30 rounded-xl border border-blue-200/70 dark:border-blue-800">
+                <div className="text-lg font-extrabold text-[#0f2547] dark:text-white">
                   {selectedCell.reservation.customer_name}
                 </div>
                 {selectedCell.reservation.customer_phone && (
-                  <div className="text-sm text-gray-600 dark:text-gray-400 mt-1">
-                    📞 {selectedCell.reservation.customer_phone}
+                  <div className="text-xs font-medium text-slate-600 dark:text-slate-300 mt-1">
+                    {selectedCell.reservation.customer_phone}
                   </div>
                 )}
                 {selectedCell.reservation.customer_email && (
-                  <div className="text-sm text-gray-600 dark:text-gray-400">
-                    ✉️ {selectedCell.reservation.customer_email}
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    {selectedCell.reservation.customer_email}
                   </div>
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="p-3 bg-gray-50 dark:bg-gray-800 rounded-lg">
-                  <div className="text-xs font-medium text-gray-500 uppercase">
-                    Room
-                  </div>
-                  <div className="font-semibold text-gray-800 dark:text-gray-200">
+              <div className="grid grid-cols-2 gap-2.5 text-xs">
+                <div className="p-2.5 bg-slate-50 dark:bg-slate-800 rounded-xl">
+                  <div className="text-[10px] font-bold text-slate-400 uppercase">Room</div>
+                  <div className="font-bold text-slate-800 dark:text-slate-100 mt-0.5">
                     {selectedCell.room.name}
                   </div>
                 </div>
-                <div className="p-3 bg-gray-50 dark:bg-gray-800 rounded-lg">
-                  <div className="text-xs font-medium text-gray-500 uppercase">
-                    Status
-                  </div>
+                <div className="p-2.5 bg-slate-50 dark:bg-slate-800 rounded-xl">
+                  <div className="text-[10px] font-bold text-slate-400 uppercase">Status</div>
                   <Badge
                     className={cn(
-                      "capitalize",
-                      selectedCell.reservation.status === "checked_in" &&
-                        "bg-green-500",
-                      selectedCell.reservation.status === "confirmed" &&
-                        "bg-blue-500",
-                      selectedCell.reservation.status === "pending" &&
-                        "bg-amber-500"
+                      "capitalize mt-0.5 text-white",
+                      selectedCell.reservation.status === "checked_in" && "bg-[#1e3a8a]",
+                      selectedCell.reservation.status === "confirmed" && "bg-emerald-600",
+                      selectedCell.reservation.status === "pending" && "bg-amber-500",
                     )}
                   >
                     {selectedCell.reservation.status.replace("_", " ")}
                   </Badge>
                 </div>
-                <div className="p-3 bg-gray-50 dark:bg-gray-800 rounded-lg">
-                  <div className="text-xs font-medium text-gray-500 uppercase">
-                    Check-in
-                  </div>
-                  <div className="font-semibold text-gray-800 dark:text-gray-200">
-                    {format(
-                      new Date(selectedCell.reservation.start_time),
-                      "MMM d, yyyy"
-                    )}
+                <div className="p-2.5 bg-slate-50 dark:bg-slate-800 rounded-xl">
+                  <div className="text-[10px] font-bold text-slate-400 uppercase">Check-in</div>
+                  <div className="font-bold text-slate-800 dark:text-slate-100 mt-0.5">
+                    {format(new Date(selectedCell.reservation.start_time), "MMM d, yyyy")}
                   </div>
                 </div>
-                <div className="p-3 bg-gray-50 dark:bg-gray-800 rounded-lg">
-                  <div className="text-xs font-medium text-gray-500 uppercase">
-                    Check-out
-                  </div>
-                  <div className="font-semibold text-gray-800 dark:text-gray-200">
-                    {format(
-                      new Date(selectedCell.reservation.end_time),
-                      "MMM d, yyyy"
-                    )}
+                <div className="p-2.5 bg-slate-50 dark:bg-slate-800 rounded-xl">
+                  <div className="text-[10px] font-bold text-slate-400 uppercase">Check-out</div>
+                  <div className="font-bold text-slate-800 dark:text-slate-100 mt-0.5">
+                    {format(new Date(selectedCell.reservation.end_time), "MMM d, yyyy")}
                   </div>
                 </div>
               </div>
 
               {selectedCell.reservation.notes && (
-                <div className="p-3 bg-amber-50 dark:bg-amber-950/20 rounded-lg border border-amber-200 dark:border-amber-800">
-                  <div className="text-xs font-medium text-amber-700 dark:text-amber-400 uppercase mb-1">
-                    Notes
-                  </div>
-                  <div className="text-sm text-gray-700 dark:text-gray-300">
-                    {selectedCell.reservation.notes}
-                  </div>
+                <div className="p-2.5 bg-amber-50 dark:bg-amber-950/30 rounded-xl border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200">
+                  {selectedCell.reservation.notes}
                 </div>
+              )}
+
+              {/* Direct actions straight from Timeline */}
+              {selectedCell.reservation.status === "checked_in" && (
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  {onOpenFoodOrder && (
+                    <Button
+                      onClick={() => {
+                        setShowDetails(false);
+                        onOpenFoodOrder(selectedCell.room.id);
+                      }}
+                      className="rounded-xl font-bold bg-[#ea580c] hover:bg-[#c2410c] text-white"
+                    >
+                      <ShoppingBag className="h-4 w-4 mr-1.5" />
+                      Food Order
+                    </Button>
+                  )}
+                  {onCheckout && (
+                    <Button
+                      onClick={() => {
+                        setShowDetails(false);
+                        onCheckout(selectedCell.room.id);
+                      }}
+                      className="rounded-xl font-bold bg-[#059669] hover:bg-[#047857] text-white"
+                    >
+                      <LogOut className="h-4 w-4 mr-1.5" />
+                      Checkout
+                    </Button>
+                  )}
+                </div>
+              )}
+
+              {selectedCell.reservation.status === "confirmed" && onCheckIn && (
+                <Button
+                  onClick={() => {
+                    setShowDetails(false);
+                    onCheckIn(selectedCell.room.id);
+                  }}
+                  className="w-full rounded-xl font-bold bg-[#059669] hover:bg-[#047857] text-white"
+                >
+                  <LogIn className="h-4 w-4 mr-1.5" />
+                  Walk-In / Check In
+                </Button>
               )}
             </div>
           )}

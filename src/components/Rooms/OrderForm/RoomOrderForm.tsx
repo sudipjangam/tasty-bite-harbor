@@ -2,6 +2,8 @@
 import React, { useState, useEffect } from 'react';
 import { useToast } from "@/hooks/use-toast";
 import { supabase, OrderItem } from "@/integrations/supabase/client";
+import { useRestaurantId } from "@/hooks/useRestaurantId";
+import { formatOrderItemString } from "@/lib/order-utils";
 import { 
   Card, 
   CardHeader, 
@@ -17,6 +19,7 @@ import OrderSummary from './OrderSummary';
 
 interface RoomOrderFormProps {
   roomId: string;
+  reservationId?: string;
   customerName: string;
   onSuccess: () => void;
   onCancel: () => void;
@@ -24,6 +27,7 @@ interface RoomOrderFormProps {
 
 const RoomOrderForm: React.FC<RoomOrderFormProps> = ({ 
   roomId, 
+  reservationId,
   customerName, 
   onSuccess, 
   onCancel 
@@ -33,34 +37,23 @@ const RoomOrderForm: React.FC<RoomOrderFormProps> = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [orderItems, setOrderItems] = useState<OrderItem[]>([]);
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
-  const [restaurantId, setRestaurantId] = useState<string | null>(null);
+  const { restaurantId } = useRestaurantId();
+  const initialRestaurantRef = React.useRef<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Lock first non-null outlet ID permanently; never overwrite on switch so submit stays blocked
   useEffect(() => {
-    const fetchRestaurantId = async () => {
-      try {
-        const { data: { user } } = await supabase.auth.getUser();
-        if (!user) return;
-
-        const { data: profile, error } = await supabase
-          .from('profiles')
-          .select('restaurant_id')
-          .eq('id', user.id)
-          .single();
-
-        if (error) throw error;
-        if (profile?.restaurant_id) {
-          setRestaurantId(profile.restaurant_id);
-        }
-      } catch (error) {
-        console.error('Error fetching restaurant ID:', error);
-      }
-    };
-
-    fetchRestaurantId();
-  }, []);
+    if (!restaurantId) return;
+    if (!initialRestaurantRef.current) {
+      initialRestaurantRef.current = restaurantId;
+    } else if (initialRestaurantRef.current !== restaurantId) {
+      setOrderItems([]);
+      setMenuItems([]);
+      setError("Active outlet changed. Please reopen room food order.");
+    }
+  }, [restaurantId]);
 
   useEffect(() => {
     const fetchMenuItems = async () => {
@@ -166,31 +159,102 @@ const RoomOrderForm: React.FC<RoomOrderFormProps> = ({
     }
 
     setIsSubmitting(true);
+    let createdKitchenId: string | null = null;
+    let createdOrderId: string | null = null;
     try {
-      const orderData = {
-        room_id: roomId,
-        restaurant_id: restaurantId,
-        customer_name: customerName,
-        items: orderItems,
-        total: calculateTotal(),
-        status: 'pending'
-      };
+      if (!restaurantId || (initialRestaurantRef.current && initialRestaurantRef.current !== restaurantId)) {
+        throw new Error("Active outlet changed. Please reopen the form.");
+      }
+      const total = calculateTotal();
 
+      // 1. Create kitchen order so KDS receives room service ticket
+      const { data: kitchenOrder, error: kitchenError } = await supabase
+        .from('kitchen_orders')
+        .insert({
+          restaurant_id: restaurantId,
+          source: 'Room Service',
+          items: orderItems.map(item => ({
+            name: item.name,
+            quantity: item.quantity,
+            price: item.price
+          })),
+          status: 'new',
+          customer_name: customerName
+        })
+        .select('id')
+        .single();
+      if (kitchenError) throw kitchenError;
+      createdKitchenId = kitchenOrder?.id || null;
 
-      const { data, error } = await supabase
+      // 2. Create POS order linked to room service + reservation when available
+      const { data: createdOrder, error: orderError } = await supabase
+        .from('orders')
+        .insert({
+          restaurant_id: restaurantId,
+          customer_name: customerName,
+          items: orderItems.map(item => formatOrderItemString(item.quantity, item.name, item.price)),
+          total,
+          status: 'pending',
+          source: 'room_service',
+          order_type: 'room-service',
+          ...(reservationId ? { reservation_id: reservationId } : {}),
+          payment_status: 'Pending - Room Charge'
+        })
+        .select('id')
+        .single();
+      if (orderError) throw orderError;
+      createdOrderId = createdOrder?.id || null;
+
+      if (createdOrderId && createdKitchenId) {
+        const { error: linkError } = await supabase
+          .from('kitchen_orders')
+          .update({ order_id: createdOrderId })
+          .eq('id', createdKitchenId);
+        if (linkError) throw linkError;
+      }
+
+      // 3. Create room_food_orders entry with NOT NULL customer_name + items + order_id
+      const { error: rfoError } = await supabase
         .from('room_food_orders')
-        .insert(orderData)
-        .select();
-
-      if (error) throw error;
+        .insert({
+          room_id: roomId,
+          restaurant_id: restaurantId,
+          order_id: createdOrderId,
+          customer_name: customerName || 'Room Guest',
+          items: orderItems.map(item => ({
+            id: item.id,
+            menuItemId: item.menuItemId,
+            name: item.name,
+            price: item.price,
+            quantity: item.quantity
+          })),
+          total,
+          status: 'pending'
+        });
+      if (rfoError) throw rfoError;
 
       toast({
-        title: "Success",
-        description: "Food order has been placed successfully"
+        title: "Order Sent to Kitchen",
+        description: "Food order has been sent to Kitchen & added to room folio."
       });
       
       onSuccess();
     } catch (error) {
+      // Best-effort compensating rollback: delete child kitchen_order before parent order
+      if (createdKitchenId) {
+        try {
+          await supabase.from('kitchen_orders').delete().eq('id', createdKitchenId);
+        } catch (rollbackErr) {
+          console.error('Rollback kitchen_order failed:', rollbackErr);
+        }
+      }
+      if (createdOrderId) {
+        try {
+          await supabase.from('orders').delete().eq('id', createdOrderId);
+        } catch (rollbackErr) {
+          console.error('Rollback order failed:', rollbackErr);
+        }
+      }
       console.error('Error creating order:', error);
       toast({
         title: "Error",

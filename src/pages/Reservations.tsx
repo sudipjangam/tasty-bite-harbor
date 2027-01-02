@@ -11,12 +11,21 @@ import { WaitlistManager } from "@/components/Reservations/WaitlistManager";
 import { TableAvailabilityHeatMap } from "@/components/Reservations/TableAvailabilityHeatMap";
 import { ReservationConfirmations } from "@/components/Reservations/ReservationConfirmations";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Calendar, Users, Clock, CalendarCheck, Sparkles, UtensilsCrossed, Building } from "lucide-react";
+import { Calendar, Users, Clock, CalendarCheck, UtensilsCrossed, Building, Hotel } from "lucide-react";
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { FeatureLock } from "@/components/Auth/FeatureLock";
 import { useRestaurantId } from "@/hooks/useRestaurantId";
 
+const toLocalYmd = (d: Date) => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+};
+
 const Reservations = () => {
+  const navigate = useNavigate();
   const { restaurantName } = useRestaurantId();
   const { user } = useAuth();
   const { 
@@ -56,12 +65,18 @@ const Reservations = () => {
           return;
         }
         
+        const parseLocalDate = (val: string | Date): Date => {
+          if (val instanceof Date) return val;
+          const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(val).trim());
+          if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+          return new Date(val);
+        };
         await roomCreateReservation(room, {
           customer_name: data.customer_name,
           customer_email: data.customer_email || '',
           customer_phone: data.customer_phone,
-          start_date: new Date(data.reservation_date),
-          end_date: new Date(data.end_date),
+          start_date: parseLocalDate(data.reservation_date),
+          end_date: parseLocalDate(data.end_date),
           notes: data.special_requests || '',
           special_occasion: '',
           special_occasion_date: null,
@@ -95,15 +110,14 @@ const Reservations = () => {
   const safeTables = tables ?? [];
   const safeRooms = rooms ?? [];
 
-  const todayYmd = new Date().toISOString().split('T')[0];
-  const now = new Date();
+  const todayYmd = toLocalYmd(new Date());
   const isValidDate = (value?: string | null) => {
     if (!value) return false;
     const d = new Date(value);
     return !Number.isNaN(d.getTime());
   };
 
-  // Calculate stats
+  // Calculate stats using local calendar dates (no UTC midnight skew)
   const todayTableReservations = safeTableReservations.filter(
     r => r.reservation_date === todayYmd
   );
@@ -111,23 +125,31 @@ const Reservations = () => {
 
   const todayRoomReservations = safeRoomReservations.filter(r => {
     if (!isValidDate(r.start_time)) return false;
-    const startDate = new Date(r.start_time).toISOString().split('T')[0];
-    return startDate === todayYmd;
+    return toLocalYmd(new Date(r.start_time)) === todayYmd;
   });
   const checkedInToday = safeRoomReservations.filter(r => r.status === 'checked_in').length;
 
   const totalTodayReservations = todayTableReservations.length + todayRoomReservations.length;
   const upcomingTableReservations = safeTableReservations.filter(
-    r => isValidDate(r.reservation_date) && new Date(r.reservation_date) > now
+    r =>
+      r.reservation_date > todayYmd &&
+      r.status !== 'cancelled' &&
+      r.status !== 'completed' &&
+      r.status !== 'no_show'
   );
   const upcomingRoomReservations = safeRoomReservations.filter(
-    r => isValidDate(r.start_time) && new Date(r.start_time) > now
+    r =>
+      isValidDate(r.start_time) &&
+      toLocalYmd(new Date(r.start_time)) > todayYmd &&
+      r.status !== 'cancelled' &&
+      r.status !== 'checked_out'
   );
   const totalUpcoming = upcomingTableReservations.length + upcomingRoomReservations.length;
 
   // Available resources
   const availableTables = safeTables.filter(t => t.status === 'available').length;
   const availableRooms = safeRooms.filter(r => r.status === 'available').length;
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
   if (isLoading) {
     return (
@@ -141,73 +163,88 @@ const Reservations = () => {
 
   return (
     <FeatureLock feature="reservations.basic" interceptClicks={true}>
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-100 dark:from-gray-900 dark:via-slate-900 dark:to-indigo-950 p-6">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 p-3 sm:p-4 md:p-6 space-y-4">
       {/* Header */}
-      <div className="mb-8 bg-white/80 dark:bg-gray-800/80 backdrop-blur-xl border border-white/20 dark:border-gray-700/30 rounded-3xl shadow-xl p-8">
-        <div className="flex items-center gap-4 mb-4">
-          <div className="p-3 bg-gradient-to-r from-blue-500 to-indigo-600 rounded-2xl shadow-lg">
-            <CalendarCheck className="h-8 w-8 text-white" />
-          </div>
-          <div>
-            {restaurantName && (
-              <p className="text-[10px] font-semibold tracking-widest uppercase text-gray-400 dark:text-blue-300 mb-0.5">
-                {restaurantName}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 border-t-[3px] border-t-[#1e3a8a] rounded-2xl shadow-sm p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#0f2547] via-[#1e3a8a] to-[#1d4ed8] flex items-center justify-center shadow-sm shrink-0">
+              <CalendarCheck className="h-5 w-5 text-white" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-lg sm:text-xl font-extrabold text-[#0f2547] dark:text-white tracking-tight truncate">
+                  Reservations &amp; Waitlist
+                </h1>
+                {restaurantName && (
+                  <span className="hidden sm:inline-flex px-2 py-0.5 rounded-md bg-[#1e3a8a] text-white text-[10px] font-bold uppercase tracking-wider truncate max-w-[160px]">
+                    {restaurantName}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                Table bookings, waitlist queue &amp; synced room arrivals
               </p>
-            )}
-            <h1 className="text-4xl font-bold bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 bg-clip-text text-transparent">
-              Reservations
-            </h1>
-            <p className="text-gray-600 dark:text-gray-400 text-lg mt-2 flex items-center gap-2">
-              <Sparkles className="h-5 w-5 text-blue-500" />
-              Manage all your table & room bookings in one place
-            </p>
+            </div>
           </div>
-        </div>
-      </div>
 
-      {/* Stats Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-        <div className="bg-gradient-to-br from-blue-500 to-blue-600 rounded-2xl p-5 text-white shadow-xl">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-blue-100 text-sm">Today</p>
-              <p className="text-3xl font-bold">{totalTodayReservations}</p>
-              <p className="text-blue-200 text-xs">{todayTableReservations.length} tables • {todayRoomReservations.length} rooms</p>
-            </div>
-            <Calendar className="h-8 w-8 text-blue-200" />
-          </div>
+          <StandardizedButton
+            variant="secondary"
+            onClick={() => navigate('/rooms')}
+            className="rounded-xl text-xs font-bold border-slate-300 dark:border-slate-700"
+          >
+            <Hotel className="h-3.5 w-3.5 mr-1.5 text-[#1e3a8a]" />
+            Front Desk (Rooms)
+          </StandardizedButton>
         </div>
-        
-        <div className="bg-gradient-to-br from-green-500 to-emerald-600 rounded-2xl p-5 text-white shadow-xl">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-green-100 text-sm">Active</p>
-              <p className="text-3xl font-bold">{seatedToday + checkedInToday}</p>
-              <p className="text-green-200 text-xs">{seatedToday} seated • {checkedInToday} checked in</p>
+
+        {/* High-Contrast Swadeshi Stats Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="rounded-2xl p-4 text-white bg-gradient-to-br from-[#1e3a8a] via-[#2563eb] to-[#0284c7] shadow-sm">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-white/85 text-[11px] font-semibold uppercase tracking-wider">Today</p>
+                <p className="text-2xl font-extrabold tabular-nums">{totalTodayReservations}</p>
+                <p className="text-white/80 text-[11px]">{plural(todayTableReservations.length, 'table')} • {plural(todayRoomReservations.length, 'room')}</p>
+              </div>
+              <Calendar className="h-7 w-7 text-white/75" />
             </div>
-            <Users className="h-8 w-8 text-green-200" />
           </div>
-        </div>
-        
-        <div className="bg-gradient-to-br from-purple-500 to-purple-600 rounded-2xl p-5 text-white shadow-xl">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-purple-100 text-sm">Upcoming</p>
-              <p className="text-3xl font-bold">{totalUpcoming}</p>
-              <p className="text-purple-200 text-xs">{upcomingTableReservations.length} tables • {upcomingRoomReservations.length} rooms</p>
+
+          <div className="rounded-2xl p-4 text-white bg-gradient-to-br from-[#065f46] via-[#059669] to-[#10b981] shadow-sm">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-white/85 text-[11px] font-semibold uppercase tracking-wider">Active Now</p>
+                <p className="text-2xl font-extrabold tabular-nums">{seatedToday + checkedInToday}</p>
+                <p className="text-white/80 text-[11px]">{seatedToday} seated • {checkedInToday} checked in</p>
+              </div>
+              <Users className="h-7 w-7 text-white/75" />
             </div>
-            <Clock className="h-8 w-8 text-purple-200" />
           </div>
-        </div>
-        
-        <div className="bg-gradient-to-br from-orange-500 to-orange-600 rounded-2xl p-5 text-white shadow-xl">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-orange-100 text-sm">Available</p>
-              <p className="text-3xl font-bold">{availableTables + availableRooms}</p>
-              <p className="text-orange-200 text-xs">{availableTables} tables • {availableRooms} rooms</p>
+
+          <div
+            className="rounded-2xl p-4 text-white shadow-sm"
+            style={{ background: "linear-gradient(135deg, #0f2547 0%, #1e3a8a 60%, #1d4ed8 100%)", color: "#ffffff" }}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-white/85 text-[11px] font-semibold uppercase tracking-wider" style={{ color: "rgba(255,255,255,0.85)" }}>Upcoming</p>
+                <p className="text-2xl font-extrabold tabular-nums text-white" style={{ color: "#ffffff" }}>{totalUpcoming}</p>
+                <p className="text-white/80 text-[11px]" style={{ color: "rgba(255,255,255,0.80)" }}>{plural(upcomingTableReservations.length, 'table')} • {plural(upcomingRoomReservations.length, 'room')}</p>
+              </div>
+              <Clock className="h-7 w-7 text-white/75" />
             </div>
-            <Building className="h-8 w-8 text-orange-200" />
+          </div>
+
+          <div className="rounded-2xl p-4 text-white bg-gradient-to-br from-[#c2410c] via-[#ea580c] to-[#f97316] shadow-sm">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-white/85 text-[11px] font-semibold uppercase tracking-wider">Available</p>
+                <p className="text-2xl font-extrabold tabular-nums">{availableTables + availableRooms}</p>
+                <p className="text-white/80 text-[11px]">{plural(availableTables, 'table')} • {plural(availableRooms, 'room')}</p>
+              </div>
+              <Building className="h-7 w-7 text-white/75" />
+            </div>
           </div>
         </div>
       </div>

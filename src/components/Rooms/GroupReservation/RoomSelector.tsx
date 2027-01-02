@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
 import { useCurrencyContext } from "@/contexts/CurrencyContext";
-import { Users, Bed, Check } from "lucide-react";
+import { Users, Bed, Check, Lock } from "lucide-react";
 
 interface RoomSelectorProps {
   rooms: Room[];
@@ -78,29 +78,44 @@ const RoomSelector: React.FC<RoomSelectorProps> = ({
         ) : (
           rooms.map((room) => {
             const selected = isSelected(room.id);
+            const st = (room.status || "").toLowerCase();
+            // Block maintenance rooms; allow occupied rooms for future date ranges with clear notice
+            const isUnavailable = st === "maintenance";
+            const isOccupiedNow = st === "occupied";
 
             return (
               <button
                 key={room.id}
-                onClick={() => toggleRoom(room)}
+                type="button"
+                disabled={isUnavailable}
+                onClick={() => !isUnavailable && toggleRoom(room)}
                 className={cn(
                   "relative p-4 rounded-2xl border-2 transition-all duration-200 text-left group",
-                  "hover:shadow-lg hover:-translate-y-0.5",
-                  selected
-                    ? "border-indigo-500 bg-gradient-to-br from-indigo-50 to-violet-50 dark:from-indigo-950/50 dark:to-violet-950/50 shadow-md"
-                    : "border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-indigo-300"
+                  isUnavailable
+                    ? "border-rose-200 dark:border-rose-900/50 bg-rose-50/40 dark:bg-rose-950/20 opacity-60 cursor-not-allowed"
+                    : selected
+                      ? "border-[#1e3a8a] bg-blue-50/80 dark:bg-blue-950/40 shadow-md hover:-translate-y-0.5"
+                      : isOccupiedNow
+                        ? "border-amber-300 dark:border-amber-800 bg-amber-50/40 dark:bg-amber-950/20 hover:border-amber-500 hover:shadow-md"
+                        : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-[#1e3a8a] hover:shadow-lg hover:-translate-y-0.5"
                 )}
               >
                 {/* Selection Indicator */}
                 <div
                   className={cn(
                     "absolute top-3 right-3 w-6 h-6 rounded-full border-2 flex items-center justify-center transition-all",
-                    selected
-                      ? "bg-indigo-500 border-indigo-500"
-                      : "border-gray-300 dark:border-gray-600 group-hover:border-indigo-400"
+                    isUnavailable
+                      ? "bg-rose-100 border-rose-300 dark:bg-rose-900/40 dark:border-rose-700"
+                      : selected
+                        ? "bg-[#1e3a8a] border-[#1e3a8a]"
+                        : "border-slate-300 dark:border-slate-600 group-hover:border-[#1e3a8a]"
                   )}
                 >
-                  {selected && <Check className="h-4 w-4 text-white" />}
+                  {isUnavailable ? (
+                    <Lock className="h-3.5 w-3.5 text-rose-600 dark:text-rose-300" />
+                  ) : (
+                    selected && <Check className="h-4 w-4 text-white" />
+                  )}
                 </div>
 
                 {/* Room Info */}
@@ -109,17 +124,17 @@ const RoomSelector: React.FC<RoomSelectorProps> = ({
                     className={cn(
                       "font-semibold text-lg",
                       selected
-                        ? "text-indigo-700 dark:text-indigo-300"
-                        : "text-gray-800 dark:text-gray-200"
+                        ? "text-[#0f2547] dark:text-blue-200"
+                        : "text-slate-800 dark:text-slate-200"
                     )}
                   >
                     {room.name}
                   </h4>
 
-                  <div className="flex items-center gap-2 mt-1 text-sm text-gray-600 dark:text-gray-400">
+                  <div className="flex items-center gap-2 mt-1 text-sm text-slate-600 dark:text-slate-400">
                     <Users className="h-4 w-4" />
                     <span>
-                      {room.capacity} guest{room.capacity !== 1 ? "s" : ""}
+                      {room.capacity} {room.capacity === 1 ? "guest" : "guests"}
                     </span>
                   </div>
 

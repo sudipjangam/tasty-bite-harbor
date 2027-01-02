@@ -12,6 +12,7 @@ import 'package:swadeshi_pos/features/housekeeping/presentation/housekeeping_scr
 import 'package:swadeshi_pos/features/kitchen/presentation/kds_screen.dart';
 import 'package:swadeshi_pos/features/nc_orders/presentation/nc_orders_screen.dart';
 import 'package:swadeshi_pos/features/reservations/presentation/reservations_screen.dart';
+import 'package:swadeshi_pos/features/rooms/data/rooms_service.dart';
 import 'package:swadeshi_pos/features/rooms/presentation/rooms_screen.dart';
 import 'package:swadeshi_pos/features/suppliers/presentation/suppliers_screen.dart';
 
@@ -183,21 +184,28 @@ void main() {
         MaterialApp(
           theme: AppTheme.lightTheme,
           home: const RoomsScreen(
-            initialRooms: [
-              {
-                'id': 'rm1',
-                'name': 'Suite 201',
-                'capacity': 3,
-                'price': 3500,
-                'status': 'available',
-              },
-            ],
-            initialFoodOrders: [],
+            initialBundle: RoomsBundle(
+              rooms: [
+                {
+                  'id': 'rm1',
+                  'name': 'Suite 201',
+                  'capacity': 3,
+                  'price': 3500,
+                  'status': 'available',
+                },
+              ],
+              reservations: [],
+              foodOrders: [],
+              posOrders: [],
+              billings: [],
+              menuItems: [],
+              cleaningTasks: [],
+            ),
           ),
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Rooms & Room Service'), findsOneWidget);
+      expect(find.text('Rooms & Front Desk'), findsOneWidget);
       expect(find.text('Suite 201'), findsOneWidget);
 
       await tester.pumpWidget(

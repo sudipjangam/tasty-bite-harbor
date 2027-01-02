@@ -100,7 +100,7 @@ const BillingHistory: React.FC<BillingHistoryProps> = ({ restaurantId }) => {
           `
           )
           .eq("restaurant_id", restaurantId)
-          .eq("payment_status", "completed")
+          .in("payment_status", ["completed", "paid"])
           .order("created_at", { ascending: false });
 
         if (error) throw error;
