@@ -146,7 +146,7 @@ export const CheckoutForm = ({
         <CardContent className="text-sm">
           <div className={`${theme.surfaceElevated} rounded-2xl p-3.5 border ${theme.border} flex items-center justify-between`}>
             <span className={`${theme.textSecondary} font-medium`}>
-              {isRoom ? t.deliverTo : t.table}:
+              {isRoom ? t.deliverTo : t.servingAt}
             </span>
             <span className={`text-xl font-black ${theme.accentText}`}>
               {entityLabel}
@@ -280,10 +280,14 @@ export const CheckoutForm = ({
                   fieldErrors.phone ? "border-rose-500" : ""
                 }`}
               />
-              {fieldErrors.phone && (
+              {fieldErrors.phone ? (
                 <p className="text-xs text-rose-500 flex items-center gap-1">
                   <AlertCircle className="h-3 w-3" />
                   {fieldErrors.phone}
+                </p>
+              ) : (
+                <p className={`text-[11px] ${theme.textMuted}`}>
+                  {t.phoneUpdatesHint}
                 </p>
               )}
             </div>

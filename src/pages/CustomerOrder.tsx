@@ -13,7 +13,7 @@ import {
   Clock,
 } from "lucide-react";
 import { CartProvider, useCart, CartItem } from "@/contexts/CartContext";
-import { MenuBrowser } from "@/components/CustomerOrder/MenuBrowser";
+import { MenuBrowser, isCategoryActiveNow } from "@/components/CustomerOrder/MenuBrowser";
 import { CartDrawer } from "@/components/CustomerOrder/CartDrawer";
 import { CheckoutForm } from "@/components/CustomerOrder/CheckoutForm";
 import { supabase } from "@/integrations/supabase/client";
@@ -83,6 +83,19 @@ function mapRawMenuItem(item: any): CustomerMenuItem {
     ? item.dietary_tags.filter((t: unknown): t is string => typeof t === "string")
     : [];
 
+  const rawVariants = Array.isArray(item.variants) ? item.variants : [];
+  const variants = rawVariants
+    .filter((v: any) => v && v.id && v.name && v.is_available !== false)
+    .map((v: any) => ({
+      id: String(v.id),
+      menu_item_id: v.menu_item_id ? String(v.menu_item_id) : String(item.id),
+      name: String(v.name),
+      price: Number(v.price) || 0,
+      is_available: v.is_available !== false,
+      sort_order: typeof v.sort_order === "number" ? v.sort_order : null,
+    }))
+    .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+
   return {
     id: item.id,
     name: item.name,
@@ -102,6 +115,7 @@ function mapRawMenuItem(item: any): CustomerMenuItem {
       item.translations && typeof item.translations === "object"
         ? item.translations
         : null,
+    variants,
   };
 }
 
@@ -565,6 +579,34 @@ const CustomerOrderContent = ({
           }
         }
 
+        // Attach real DB menu_item_variants if API didn't include them (e.g. direct fallback or older edge deploy)
+        const apiProvidedVariants = rawItems.some((it) => Array.isArray(it?.variants));
+        if (!apiProvidedVariants && rawItems.length > 0) {
+          try {
+            const { data: variantRows, error: variantErr } = await supabase
+              .from("menu_item_variants")
+              .select("id, menu_item_id, name, price, is_available, sort_order")
+              .eq("restaurant_id", orderData.restaurantId)
+              .eq("is_available", true)
+              .order("sort_order", { ascending: true });
+
+            if (!variantErr && Array.isArray(variantRows)) {
+              const variantsByItem = new Map<string, any[]>();
+              for (const v of variantRows) {
+                const list = variantsByItem.get(v.menu_item_id) || [];
+                list.push(v);
+                variantsByItem.set(v.menu_item_id, list);
+              }
+              rawItems = rawItems.map((it) => ({
+                ...it,
+                variants: variantsByItem.get(it.id) || [],
+              }));
+            }
+          } catch {
+            // Gracefully continue if anon RLS restricts direct variant read
+          }
+        }
+
         if (!cancelled) {
           setMenuItems(rawItems.map(mapRawMenuItem));
         }
@@ -615,19 +657,22 @@ const CustomerOrderContent = ({
     onServiceChargeChange,
   ]);
 
-  // Respect venue_config.venue_landing_first (default true) once data & active orders settle
+  // Table dine-in goes straight to Menu (WelcomeScreen stays 1 tap away via back arrow).
+  // Hotel rooms stay on the Swadeshi Navy Room Hospitality hub by default.
   useEffect(() => {
     if (loading || !activeOrdersLoaded || initialLandingEvaluatedRef.current) return;
     initialLandingEvaluatedRef.current = true;
 
-    if (
-      venueConfig.venue_landing_first === false &&
-      activeTableOrders.length === 0 &&
-      !orderId
-    ) {
+    const shouldSkipLanding =
+      (!isRoom && venueConfig.venue_landing_first !== true) ||
+      (venueConfig.venue_landing_first === false &&
+        activeTableOrders.length === 0 &&
+        !orderId);
+
+    if (shouldSkipLanding && !orderId) {
       setCurrentStep("menu");
     }
-  }, [loading, activeOrdersLoaded, venueConfig.venue_landing_first, activeTableOrders.length, orderId]);
+  }, [loading, activeOrdersLoaded, isRoom, venueConfig.venue_landing_first, activeTableOrders.length, orderId]);
 
   // Fire non-blocking page_view once per session
   useEffect(() => {
@@ -711,6 +756,8 @@ const CustomerOrderContent = ({
             sessionId: resolvedSessionId,
             items: items.map((item) => ({
               menuItemId: item.menuItemId,
+              variantId: item.variantId || undefined,
+              variantName: item.variantName || undefined,
               quantity: item.quantity,
               price: item.price,
               modifiers: item.modifiers || [],
@@ -952,6 +999,48 @@ const CustomerOrderContent = ({
             orderNote={orderNote}
             onOrderNoteChange={setOrderNote}
             onEditCartItem={handleEditCartItem}
+            variantItemIds={
+              new Set(
+                menuItems
+                  .filter((m) => (m.variants?.length || 0) > 0)
+                  .map((m) => m.id),
+              )
+            }
+            upsellItems={menuItems
+              .filter((m) => {
+                if (!m.is_available) return false;
+                const meta = categoriesMeta.find(
+                  (c) => c?.name?.trim().toLowerCase() === m.category.trim().toLowerCase(),
+                );
+                if (!isCategoryActiveNow(meta?.active_start_time, meta?.active_end_time)) {
+                  return false;
+                }
+                const cat = m.category.toLowerCase();
+                const isAddOnCat =
+                  cat.includes("beverage") ||
+                  cat.includes("drink") ||
+                  cat.includes("dessert") ||
+                  cat.includes("sweet");
+                const alreadyInCart = items.some((ci) => ci.menuItemId === m.id);
+                return isAddOnCat && !alreadyInCart;
+              })
+              .slice(0, 4)}
+            onQuickAddUpsell={(upsell) => {
+              if ((upsell.variants?.length || 0) > 0) {
+                setIsCartOpen(false);
+                setEditingCartItem(null);
+                setCustomizingItem(upsell);
+              } else {
+                addItem({
+                  menuItemId: upsell.id,
+                  name: upsell.name,
+                  price: upsell.price,
+                  quantity: 1,
+                  image: upsell.image,
+                  modifiers: [],
+                });
+              }
+            }}
           />
         </div>
       )}
@@ -1032,6 +1121,16 @@ const CustomerOrderContent = ({
             </CardContent>
           </Card>
 
+          {!isRoom && (
+            <Button
+              onClick={() => setCurrentStep("menu")}
+              className="w-full bg-[#ea580c] hover:bg-[#c2410c] text-white font-extrabold py-5 rounded-2xl text-xs shadow-md"
+              style={{ color: "#ffffff" }}
+            >
+              + {t.addMoreToTable} ({entityLabel})
+            </Button>
+          )}
+
           {isRoom && lastPaymentPreference === "room_bill" && !showUpiNow ? (
             <Card className="border border-emerald-500/35 bg-emerald-50/90 dark:bg-emerald-950/40 rounded-3xl shadow-sm">
               <CardContent className="p-5 text-center space-y-2.5">
@@ -1059,6 +1158,38 @@ const CustomerOrderContent = ({
                     Pay now via UPI instead
                   </Button>
                 )}
+              </CardContent>
+            </Card>
+          ) : !isRoom && !showUpiNow && (paymentData?.upi?.id || (upiPaymentData?.upiId && (placedOrderDetails?.total || 0) > 0)) ? (
+            <Card className={`${theme.surface} border ${theme.border} rounded-3xl shadow-sm`}>
+              <CardContent className="p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className={`text-[11px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+                      {t.runningTableTab}
+                    </p>
+                    <p className={`text-lg font-black tabular-nums ${theme.textPrimary}`}>
+                      ₹{runningTotal.toFixed(2)}
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-[11px] font-bold">
+                    {t.payAfterMeal}
+                  </span>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setShowUpiNow(true)}
+                  className={`w-full rounded-xl text-xs font-bold border ${theme.border} ${theme.surfaceElevated} flex items-center justify-between`}
+                >
+                  <span>
+                    {t.payThisOrderUpi}
+                    {placedOrderDetails?.total
+                      ? ` · ₹${Number(paymentData?.upi?.amount || placedOrderDetails.total).toFixed(2)}`
+                      : ""}
+                  </span>
+                  <span>▼</span>
+                </Button>
               </CardContent>
             </Card>
           ) : isRoom && lastPaymentPreference === null && !showUpiNow ? (
@@ -1128,12 +1259,26 @@ const CustomerOrderContent = ({
             </div>
           )}
 
-          <Button
-            onClick={() => setCurrentStep("menu")}
-            className={`w-full ${theme.ctaGradient} font-extrabold py-5 rounded-2xl text-xs`}
-          >
-            + {t.addMoreToTable} ({entityLabel})
-          </Button>
+          {!isRoom && showUpiNow && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setShowUpiNow(false)}
+              className={`w-full rounded-xl text-xs font-bold ${theme.textMuted}`}
+            >
+              {t.hideUpiQr} ▲
+            </Button>
+          )}
+
+          {isRoom && (
+            <Button
+              onClick={() => setCurrentStep("menu")}
+              className={`w-full ${theme.ctaGradient} font-extrabold py-5 rounded-2xl text-xs`}
+            >
+              + {t.addMoreToTable} ({entityLabel})
+            </Button>
+          )}
 
           <Button
             variant="outline"

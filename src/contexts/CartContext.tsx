@@ -3,6 +3,8 @@ import React, { createContext, useContext, useState, useEffect } from "react";
 export interface CartItem {
   id: string;
   menuItemId: string;
+  variantId?: string;
+  variantName?: string;
   name: string;
   price: number;
   quantity: number;

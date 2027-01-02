@@ -291,7 +291,49 @@ serve(async (req) => {
       );
     }
 
-    const categoryNames = [...new Set((menuItems || []).map((item) => item.category))];
+    // Fetch active menu item variants (real sizes/prices configured in DB)
+    const variantsByItem = new Map<string, Array<{
+      id: string;
+      menu_item_id: string;
+      name: string;
+      price: number;
+      is_available: boolean;
+      sort_order: number | null;
+    }>>();
+    const { data: variantRows, error: variantErr } = await supabaseClient
+      .from('menu_item_variants')
+      .select('id, menu_item_id, name, price, is_available, sort_order')
+      .eq('restaurant_id', restaurantId)
+      .eq('is_available', true)
+      .order('sort_order', { ascending: true });
+
+    if (variantErr) {
+      console.error('Failed to fetch menu_item_variants:', variantErr);
+      return new Response(
+        JSON.stringify({ error: 'Failed to fetch menu item variants' }),
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 500 }
+      );
+    }
+
+    for (const v of variantRows || []) {
+      const list = variantsByItem.get(v.menu_item_id) || [];
+      list.push({
+        id: v.id,
+        menu_item_id: v.menu_item_id,
+        name: v.name,
+        price: Number(v.price) || 0,
+        is_available: v.is_available !== false,
+        sort_order: v.sort_order ?? null,
+      });
+      variantsByItem.set(v.menu_item_id, list);
+    }
+
+    const enrichedMenuItems = (menuItems || []).map((item) => ({
+      ...item,
+      variants: variantsByItem.get(item.id) || [],
+    }));
+
+    const categoryNames = [...new Set(enrichedMenuItems.map((item) => item.category))];
     const normalizedCategories = (categoryRows || []).map((cat) => ({
       id: cat.id,
       name: cat.name,
@@ -344,7 +386,7 @@ serve(async (req) => {
         menu: {
           categories: categoryNames,
           categoryDetails: normalizedCategories,
-          items: menuItems || [],
+          items: enrichedMenuItems,
         },
       }),
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 200 }

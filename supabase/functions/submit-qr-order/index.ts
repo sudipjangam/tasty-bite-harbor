@@ -15,6 +15,8 @@ const corsHeaders = {
 
 interface OrderItem {
   menuItemId: string;
+  variantId?: string;
+  variantName?: string;
   quantity: number;
   price?: number;
   modifiers?: string[];
@@ -150,7 +152,49 @@ serve(async (req) => {
       );
     }
 
-    for (const item of items) {
+    // Normalize variantId once so fetching, validation, pricing, and persistence agree
+    const normalizedItems: OrderItem[] = items.map((item) => ({
+      ...item,
+      variantId:
+        typeof item.variantId === 'string'
+          ? item.variantId.trim() || undefined
+          : undefined,
+    }));
+
+    // Fetch authoritative variants whenever any item specifies variantId
+    const variantIds = Array.from(
+      new Set(
+        normalizedItems
+          .map((item) => item.variantId || '')
+          .filter(Boolean)
+      )
+    );
+    const variantMap = new Map<string, { id: string; menu_item_id: string; name: string; price: number }>();
+    if (variantIds.length > 0) {
+      const { data: variantRows, error: variantFetchErr } = await supabaseClient
+        .from('menu_item_variants')
+        .select('id, menu_item_id, name, price, is_available')
+        .in('id', variantIds)
+        .eq('restaurant_id', restaurantId)
+        .eq('is_available', true);
+
+      if (variantFetchErr) {
+        return new Response(
+          JSON.stringify({ error: 'Failed to verify item variant pricing' }),
+          { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 500 }
+        );
+      }
+      for (const v of variantRows || []) {
+        variantMap.set(v.id, {
+          id: v.id,
+          menu_item_id: v.menu_item_id,
+          name: v.name,
+          price: Number(v.price) || 0,
+        });
+      }
+    }
+
+    for (const item of normalizedItems) {
       const menuItem = menuItems.find((mi) => mi.id === item.menuItemId);
       if (!menuItem) {
         return new Response(
@@ -158,7 +202,28 @@ serve(async (req) => {
           { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 400 }
         );
       }
+      if (item.variantId) {
+        const variant = variantMap.get(item.variantId);
+        if (!variant || variant.menu_item_id !== item.menuItemId) {
+          return new Response(
+            JSON.stringify({ error: `Invalid or unavailable variant for item: ${menuItem.name}` }),
+            { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 400 }
+          );
+        }
+      }
     }
+
+    const resolveUnitPrice = (
+      menuItem: { id: string; price: number },
+      item: OrderItem,
+    ) => {
+      if (item.variantId) {
+        const variant = variantMap.get(item.variantId)!;
+        return variant.price;
+      }
+      const modExtra = calculateModifierExtra(menuItem.price, item.modifiers);
+      return Number(menuItem.price) + modExtra;
+    };
 
     const calculateModifierExtra = (basePrice: number, modifiers?: string[]) => {
       if (!modifiers || !Array.isArray(modifiers) || modifiers.length === 0) return 0;
@@ -194,29 +259,34 @@ serve(async (req) => {
       return extra;
     };
 
-    const calculatedTotal = items.reduce((sum, item) => {
+    const calculatedTotal = normalizedItems.reduce((sum, item) => {
       const menuItem = menuItems.find((mi) => mi.id === item.menuItemId)!;
-      const modExtra = calculateModifierExtra(menuItem.price, item.modifiers);
-      return sum + (menuItem.price + modExtra) * item.quantity;
+      return sum + resolveUnitPrice(menuItem, item) * item.quantity;
     }, 0);
 
-    const formattedItems = items.map((item) => {
+    const formattedItems = normalizedItems.map((item) => {
       const menuItem = menuItems.find((mi) => mi.id === item.menuItemId)!;
-      const modExtra = calculateModifierExtra(menuItem.price, item.modifiers);
-      const unitPrice = menuItem.price + modExtra;
-      const modText = item.modifiers && item.modifiers.length > 0 ? ` (${item.modifiers.join(', ')})` : '';
-      return `${item.quantity}x ${menuItem.name}${modText} @${unitPrice}`;
+      const variant = item.variantId ? variantMap.get(item.variantId) : undefined;
+      const unitPrice = resolveUnitPrice(menuItem, item);
+      const variantText = variant ? ` (${variant.name})` : '';
+      const modText =
+        !variant && item.modifiers && item.modifiers.length > 0
+          ? ` (${item.modifiers.join(', ')})`
+          : '';
+      return `${item.quantity}x ${menuItem.name}${variantText}${modText} @${unitPrice}`;
     });
 
-    const orderItems = items.map((item) => {
+    const orderItems = normalizedItems.map((item) => {
       const menuItem = menuItems.find((mi) => mi.id === item.menuItemId)!;
-      const modExtra = calculateModifierExtra(menuItem.price, item.modifiers);
+      const variant = item.variantId ? variantMap.get(item.variantId) : undefined;
       return {
         id: item.menuItemId,
-        name: menuItem.name,
+        variant_id: variant?.id || null,
+        variant_name: variant?.name || null,
+        name: variant ? `${menuItem.name} (${variant.name})` : menuItem.name,
         quantity: item.quantity,
-        price: menuItem.price + modExtra,
-        modifiers: item.modifiers || [],
+        price: resolveUnitPrice(menuItem, item),
+        modifiers: variant ? [variant.name] : (item.modifiers || []),
         specialInstructions: item.specialInstructions || '',
       };
     });

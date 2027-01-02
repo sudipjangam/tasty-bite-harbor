@@ -21,6 +21,7 @@ import {
 import { useCart, CartItem } from "@/contexts/CartContext";
 import { VenueThemeTokens, resolveVenueTheme } from "./venueTheme";
 import { GuestLang, getGuestTranslations } from "./venueI18n";
+import type { CustomerMenuItem } from "./MenuItemCard";
 
 interface CartDrawerProps {
   isOpen: boolean;
@@ -31,6 +32,9 @@ interface CartDrawerProps {
   orderNote?: string;
   onOrderNoteChange?: (note: string) => void;
   onEditCartItem?: (cartItem: CartItem) => void;
+  variantItemIds?: Set<string>;
+  upsellItems?: CustomerMenuItem[];
+  onQuickAddUpsell?: (item: CustomerMenuItem) => void;
 }
 
 export const CartDrawer = ({
@@ -42,6 +46,9 @@ export const CartDrawer = ({
   orderNote = "",
   onOrderNoteChange,
   onEditCartItem,
+  variantItemIds,
+  upsellItems = [],
+  onQuickAddUpsell,
 }: CartDrawerProps) => {
   const theme = providedTheme || resolveVenueTheme("classic_amber");
   const t = getGuestTranslations(lang);
@@ -119,99 +126,126 @@ export const CartDrawer = ({
           <>
             {/* Scrollable Items + Order Note */}
             <div className="flex-1 overflow-y-auto px-5 py-2 space-y-3">
-              {items.map((item) => (
-                <div
-                  key={item.id}
-                  className={`flex gap-3 p-3 ${theme.surfaceElevated} rounded-2xl border ${theme.border} shadow-xs`}
-                >
-                  {item.image ? (
-                    <div className="w-16 h-16 flex-shrink-0 rounded-xl overflow-hidden shadow-xs">
-                      <img
-                        src={item.image}
-                        alt={item.name}
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
-                  ) : (
-                    <div
-                      className={`w-16 h-16 flex-shrink-0 rounded-xl ${theme.surfaceMuted} flex items-center justify-center`}
-                    >
-                      <span className="text-xl">🍽️</span>
-                    </div>
-                  )}
+              {items.map((item) => {
+                const hasSize =
+                  Boolean(item.variantId || item.variantName) ||
+                  Boolean(variantItemIds?.has(item.menuItemId));
+                return (
+                  <div
+                    key={item.id}
+                    className={`p-3 ${theme.surfaceElevated} rounded-2xl border ${theme.border} shadow-xs space-y-2`}
+                  >
+                    <div className="flex items-start gap-3">
+                      {item.image && (
+                        <div className="w-14 h-14 flex-shrink-0 rounded-xl overflow-hidden shadow-xs">
+                          <img
+                            src={item.image}
+                            alt={item.name}
+                            className="w-full h-full object-cover"
+                            onError={(e) => {
+                              (e.currentTarget.parentElement as HTMLElement | null)?.classList.add("hidden");
+                            }}
+                          />
+                        </div>
+                      )}
 
-                  <div className="flex-1 min-w-0">
-                    <h4 className={`font-bold ${theme.textPrimary} text-sm leading-snug line-clamp-1`}>
-                      {item.name}
-                    </h4>
-                    {item.modifiers && item.modifiers.length > 0 && (
-                      <div className="flex flex-wrap gap-1 my-1">
-                        {item.modifiers.map((mod, mi) => (
-                          <span
-                            key={mi}
-                            className={`text-[10px] ${theme.accentSoftBg} ${theme.accentText} px-1.5 py-0.5 rounded-md font-semibold`}
-                          >
-                            {mod}
-                          </span>
-                        ))}
+                      <div className="flex-1 min-w-0">
+                        <h4 className={`font-bold ${theme.textPrimary} text-sm leading-snug line-clamp-1`}>
+                          {item.name}
+                          {item.variantName ? (
+                            <span className={`font-semibold ${theme.textMuted}`}> ({item.variantName})</span>
+                          ) : null}
+                        </h4>
+                        {item.specialInstructions && (
+                          <p className={`text-[11px] ${theme.textMuted} italic mt-0.5 line-clamp-2`}>
+                            {t.itemNoteLabel}: {item.specialInstructions}
+                          </p>
+                        )}
+                        <span className="text-[#ea580c] font-extrabold text-sm tabular-nums block mt-0.5">
+                          ₹{(item.price * item.quantity).toFixed(2)}
+                        </span>
                       </div>
-                    )}
-                    {item.specialInstructions && (
-                      <p className={`text-[11px] ${theme.textMuted} italic mb-1 line-clamp-2`}>
-                        {t.itemNoteLabel}: {item.specialInstructions}
-                      </p>
-                    )}
-                    <div className="flex items-center gap-2 mt-1">
-                      <span className={`${theme.accentText} font-extrabold text-sm`}>
-                        ₹{(item.price * item.quantity).toFixed(2)}
-                      </span>
+
+                      <div className={`inline-flex items-center gap-0.5 ${theme.surface} border ${theme.border} rounded-xl shrink-0`}>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className={`h-7 w-7 rounded-xl ${theme.textPrimary}`}
+                          onClick={() => updateQuantity(item.id, item.quantity - 1)}
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </Button>
+                        <span className={`text-xs font-black w-5 text-center tabular-nums ${theme.textPrimary}`}>
+                          {item.quantity}
+                        </span>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className={`h-7 w-7 rounded-xl ${theme.textPrimary}`}
+                          onClick={() => updateQuantity(item.id, item.quantity + 1)}
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-4 text-[11px] font-bold">
                       {onEditCartItem && (
                         <button
                           type="button"
                           onClick={() => onEditCartItem(item)}
-                          className={`inline-flex items-center gap-1 text-[10px] font-bold ${theme.textMuted} hover:underline`}
+                          className="inline-flex items-center gap-1 text-[#1d4ed8] dark:text-blue-400 hover:underline whitespace-nowrap"
                         >
-                          <Pencil className="w-2.5 h-2.5" />
-                          {t.editOptions}
+                          <Pencil className="w-3 h-3" />
+                          <span>{hasSize ? t.editSizeNote : t.addNote}</span>
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => removeItem(item.id)}
+                        className="text-rose-500 hover:underline whitespace-nowrap"
+                      >
+                        {t.removeItem}
+                      </button>
                     </div>
                   </div>
+                );
+              })}
 
-                  <div className="flex flex-col items-end justify-between gap-2 shrink-0">
-                    <div className={`flex items-center gap-1 ${theme.surface} border ${theme.border} rounded-full`}>
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className={`h-7 w-7 rounded-full ${theme.textPrimary}`}
-                        onClick={() => updateQuantity(item.id, item.quantity - 1)}
+              {/* Complete Your Meal Upsell Strip */}
+              {upsellItems.length > 0 && onQuickAddUpsell && (
+                <div className="space-y-1.5 pt-1">
+                  <p className={`text-[11px] font-extrabold uppercase tracking-wider ${theme.textMuted}`}>
+                    {t.completeYourMeal}
+                  </p>
+                  <div className="flex gap-2 overflow-x-auto scrollbar-hide pb-0.5">
+                    {upsellItems.map((u) => (
+                      <div
+                        key={u.id}
+                        className={`min-w-[148px] max-w-[168px] rounded-xl border ${theme.border} ${theme.surfaceElevated} p-2.5 flex items-center justify-between gap-2 shrink-0`}
                       >
-                        <Minus className="w-3.5 h-3.5" />
-                      </Button>
-                      <span className={`text-xs font-black w-5 text-center ${theme.textPrimary}`}>
-                        {item.quantity}
-                      </span>
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className={`h-7 w-7 rounded-full ${theme.textPrimary}`}
-                        onClick={() => updateQuantity(item.id, item.quantity + 1)}
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </Button>
-                    </div>
-
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      className="h-7 w-7 text-rose-500 hover:bg-rose-500/10 rounded-full"
-                      onClick={() => removeItem(item.id)}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </Button>
+                        <div className="min-w-0">
+                          <p className={`text-xs font-bold ${theme.textPrimary} truncate`}>
+                            {u.name}
+                          </p>
+                          <p className={`text-[11px] font-black tabular-nums ${theme.textMuted}`}>
+                            ₹{Number(u.price).toFixed(2).replace(/\.00$/, "")}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onQuickAddUpsell(u)}
+                          aria-label={`Add ${u.name}`}
+                          className="h-7 w-7 rounded-lg bg-[#ea580c] hover:bg-[#c2410c] text-white font-black text-sm flex items-center justify-center shrink-0"
+                          style={{ color: "#ffffff" }}
+                        >
+                          +
+                        </button>
+                      </div>
+                    ))}
                   </div>
                 </div>
-              ))}
+              )}
 
               {/* Order-Level Note */}
               {onOrderNoteChange && (

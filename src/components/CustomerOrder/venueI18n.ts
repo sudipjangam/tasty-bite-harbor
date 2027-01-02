@@ -138,6 +138,21 @@ export interface GuestTranslations {
   payNowUpiDesc: string;
   placeOrderRoomBill: string;
   roomApprovalNotice: string;
+  selectOne: string;
+  regularSize: string;
+  servingAt: string;
+  phoneUpdatesHint: string;
+  editSizeNote: string;
+  addNote: string;
+  removeItem: string;
+  completeYourMeal: string;
+  sizeLabel: string;
+  sizesCount: string;
+  fromPrice: string;
+  runningTableTab: string;
+  payAfterMeal: string;
+  payThisOrderUpi: string;
+  hideUpiQr: string;
 }
 
 const EN: GuestTranslations = {
@@ -274,6 +289,21 @@ const EN: GuestTranslations = {
   payNowUpiDesc: "Instant settlement via QR code after confirmation.",
   placeOrderRoomBill: "Place Order & Add to Room Bill",
   roomApprovalNotice: "Your order will be confirmed by our front desk before preparation begins.",
+  selectOne: "Select one",
+  regularSize: "Regular",
+  servingAt: "Serving at",
+  phoneUpdatesHint: "Live order updates & digital bill link are sent here.",
+  editSizeNote: "Edit size / note",
+  addNote: "Add note",
+  removeItem: "Remove",
+  completeYourMeal: "Complete Your Meal",
+  sizeLabel: "Size",
+  sizesCount: "sizes",
+  fromPrice: "From",
+  runningTableTab: "Running Table Tab",
+  payAfterMeal: "Pay after meal",
+  payThisOrderUpi: "Pay This Order via UPI (Optional)",
+  hideUpiQr: "Hide UPI QR",
 };
 
 const HI: GuestTranslations = {
@@ -409,6 +439,21 @@ const HI: GuestTranslations = {
   payNowUpiDesc: "पुष्टि के बाद QR कोड से तुरंत भुगतान करें।",
   placeOrderRoomBill: "ऑर्डर करें और रूम बिल में जोड़ें",
   roomApprovalNotice: "तैयारी शुरू होने से पहले फ्रंट डेस्क आपके ऑर्डर की पुष्टि करेगा।",
+  selectOne: "एक चुनें",
+  regularSize: "रेगुलर",
+  servingAt: "सर्विस स्थान",
+  phoneUpdatesHint: "लाइव ऑर्डर अपडेट और डिजिटल बिल लिंक यहाँ भेजे जाते हैं।",
+  editSizeNote: "साइज़ / नोट बदलें",
+  addNote: "नोट जोड़ें",
+  removeItem: "हटाएं",
+  completeYourMeal: "अपना भोजन पूरा करें",
+  sizeLabel: "साइज़",
+  sizesCount: "साइज़",
+  fromPrice: "शुरू",
+  runningTableTab: "चल रहा टेबल बिल",
+  payAfterMeal: "खाने के बाद भुगतान करें",
+  payThisOrderUpi: "इस ऑर्डर का UPI भुगतान (वैकल्पिक)",
+  hideUpiQr: "UPI QR छुपाएं",
 };
 
 const MR: GuestTranslations = {
@@ -544,6 +589,21 @@ const MR: GuestTranslations = {
   payNowUpiDesc: "खात्री झाल्यानंतर QR कोडद्वारे त्वरित पेमेंट.",
   placeOrderRoomBill: "ऑर्डर करा आणि रूम बिलात जोडा",
   roomApprovalNotice: "जेवण तयार करण्यापूर्वी फ्रंट डेस्क तुमच्या ऑर्डरची खात्री करेल.",
+  selectOne: "एक निवडा",
+  regularSize: "रेग्युलर",
+  servingAt: "सर्व्हिंग ठिकाण",
+  phoneUpdatesHint: "लाइव्ह ऑर्डर अपडेट आणि डिजिटल बिल लिंक येथे पाठवले जातात.",
+  editSizeNote: "साइझ / टीप बदला",
+  addNote: "टीप जोडा",
+  removeItem: "काढा",
+  completeYourMeal: "तुमचे जेवण पूर्ण करा",
+  sizeLabel: "साइझ",
+  sizesCount: "साइझ",
+  fromPrice: "पासून",
+  runningTableTab: "चालू टेबल बिल",
+  payAfterMeal: "जेवणानंतर पैसे द्या",
+  payThisOrderUpi: "या ऑर्डरचे UPI पेमेंट (ऐच्छिक)",
+  hideUpiQr: "UPI QR लपवा",
 };
 
 const DICTIONARY: Record<GuestLang, GuestTranslations> = {

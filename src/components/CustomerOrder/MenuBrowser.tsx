@@ -122,8 +122,17 @@ export const MenuBrowser: React.FC<MenuBrowserProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>("All");
   const [vegOnly, setVegOnly] = useState(false);
   const [tagFilter, setTagFilter] = useState<DietaryTagFilter>("all");
-  const [menuLayout, setMenuLayout] = useState<"grid" | "list">("grid");
+  const [menuLayout, setMenuLayout] = useState<"grid" | "list">("list");
+  const [layoutAutoPicked, setLayoutAutoPicked] = useState(false);
   const entityLabel = formatEntityLabel(entityType, tableName, t.room, t.table);
+
+  // Auto-pick Grid when >=50% of menu items have photos, List otherwise (respects manual toggle afterwards)
+  useEffect(() => {
+    if (layoutAutoPicked || menuItems.length === 0) return;
+    const withPhoto = menuItems.filter((m) => Boolean(m.image && m.image.trim().length > 0)).length;
+    setMenuLayout(withPhoto / menuItems.length >= 0.5 ? "grid" : "list");
+    setLayoutAutoPicked(true);
+  }, [menuItems, layoutAutoPicked]);
 
   // Map category name -> category metadata (menu_type, active window)
   const categoryMetaMap = useMemo(() => {
@@ -302,85 +311,95 @@ export const MenuBrowser: React.FC<MenuBrowserProps> = ({
 
   return (
     <div className="space-y-3">
-      {/* Top Venue Header Card */}
+      {/* Unclipped 2-Line Swadeshi Navy Header Card */}
       <div
-        className={`rounded-3xl ${theme.headerBg} p-3.5 sm:p-4 text-white shadow-lg border`}
+        className="rounded-3xl p-3.5 sm:p-4 text-white shadow-lg space-y-2.5"
+        style={{
+          background:
+            "linear-gradient(135deg, #0F2547 0%, #1E3A8A 62%, #1D4ED8 100%)",
+        }}
       >
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             {onBackToVenue ? (
               <button
                 type="button"
                 onClick={onBackToVenue}
                 aria-label={t.venueInfo}
-                className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 flex items-center justify-center shrink-0 transition-colors"
+                className="w-8 h-8 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 flex items-center justify-center shrink-0 transition-colors"
               >
                 <ArrowLeft className="w-4 h-4 text-white" />
               </button>
             ) : (
-              <div className="w-9 h-9 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
+              <div className="w-8 h-8 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center shrink-0">
                 <UtensilsCrossed className="w-4 h-4 text-amber-300" />
               </div>
             )}
 
-            <div className="min-w-0">
-              <h1 className="text-sm sm:text-base font-black tracking-tight leading-tight truncate">
+            <div className="min-w-0 flex-1">
+              <h1
+                className="text-sm sm:text-base font-black tracking-tight leading-tight truncate"
+                style={{ color: "#ffffff" }}
+              >
                 {restaurantName}
               </h1>
-              <p className="text-[11px] text-white/75 flex items-center gap-1.5 font-semibold truncate">
+              <p className="text-[11px] font-bold flex items-center gap-1.5 text-emerald-200 truncate">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-                <span>
-                  {entityType === "room" ? t.roomServiceLabel : t.dineIn} • {entityLabel}
+                <span className="truncate">
+                  {entityLabel} · {entityType === "room" ? t.roomServiceLabel : t.dineIn}
                 </span>
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {enabledLanguages.length > 1 && onChangeLang && (
-              <div className="inline-flex items-center rounded-xl bg-black/35 p-0.5 border border-white/15">
-                {enabledLanguages.map((code) => (
-                  <button
-                    key={code}
-                    type="button"
-                    onClick={() => onChangeLang(code)}
-                    className={`px-1.5 py-1 rounded-lg text-[10px] font-bold transition-all ${
-                      lang === code
-                        ? "bg-white text-stone-900"
-                        : "text-white/75 hover:text-white"
-                    }`}
-                  >
-                    {LANGUAGE_LABELS[code]?.short || code.toUpperCase()}
-                  </button>
-                ))}
-              </div>
-            )}
+          {enabledLanguages.length > 1 && onChangeLang && (
+            <div className="inline-flex items-center rounded-full bg-black/30 p-0.5 border border-white/20 shrink-0">
+              {enabledLanguages.map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => onChangeLang(code)}
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold transition-all ${
+                    lang === code
+                      ? "bg-white text-[#0f2547]"
+                      : "text-white/80 hover:text-white"
+                  }`}
+                >
+                  {LANGUAGE_LABELS[code]?.short || code.toUpperCase()}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
 
+        {/* Compact Quick Action Strip (prevents header crowding/truncation!) */}
+        {(onCallWaiter || onViewBill) && (
+          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-hide">
             {onCallWaiter && (
-              <Button
-                variant="outline"
-                size="sm"
+              <button
+                type="button"
                 onClick={onCallWaiter}
-                className="h-8 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border-white/15 text-[11px] font-bold"
+                className="px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 border border-white/20 text-[11px] font-bold text-white flex items-center gap-1 whitespace-nowrap shrink-0"
               >
-                <BellRing className="w-3.5 h-3.5 sm:mr-1 text-emerald-300" />
-                <span className="hidden sm:inline">{entityType === "room" ? t.roomServiceLabel : t.waiter}</span>
-              </Button>
+                <BellRing className="w-3 h-3 text-emerald-300" />
+                <span>{entityType === "room" ? t.roomServiceLabel : t.waiter}</span>
+              </button>
             )}
-
             {onViewBill && (
-              <Button
-                variant="outline"
-                size="sm"
+              <button
+                type="button"
                 onClick={onViewBill}
-                className="h-8 px-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white border-white/20 text-[11px] font-bold"
+                className="px-2.5 py-1 rounded-full bg-[#ea580c] hover:bg-[#c2410c] text-[11px] font-bold text-white flex items-center gap-1 whitespace-nowrap shrink-0"
+                style={{ color: "#ffffff" }}
               >
-                <Receipt className="w-3.5 h-3.5 mr-1 text-amber-300" />
-                {t.bill} {activeOrdersCount > 0 && `(${activeOrdersCount})`}
-              </Button>
+                <Receipt className="w-3 h-3" />
+                <span>
+                  {t.bill} {activeOrdersCount > 0 ? `(${activeOrdersCount})` : ""}
+                </span>
+              </button>
             )}
           </div>
-        </div>
+        )}
       </div>
 
       {/* Zero-Overlap Sticky Controls Bar */}
@@ -552,23 +571,53 @@ export const MenuBrowser: React.FC<MenuBrowserProps> = ({
             {t.resetFilters}
           </Button>
         </div>
-      ) : (
-        <div
-          className={
-            menuLayout === "grid"
-              ? "grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1"
-              : "grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1"
-          }
-        >
+      ) : menuLayout === "grid" ? (
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1">
           {filteredItems.map((item) => (
             <MenuItemCard
               key={item.id}
               item={item}
               theme={theme}
               lang={lang}
-              layout={menuLayout}
+              layout="grid"
               onCustomize={onCustomize}
             />
+          ))}
+        </div>
+      ) : (
+        <div className="space-y-4 pt-1">
+          {Array.from(
+            filteredItems.reduce((acc, item) => {
+              const key = item.category || "Other";
+              const list = acc.get(key) || [];
+              list.push(item);
+              acc.set(key, list);
+              return acc;
+            }, new Map<string, CustomerMenuItem[]>()),
+          ).map(([catName, catItems]) => (
+            <div key={catName} className="space-y-1.5">
+              <div className="flex items-center justify-between px-1">
+                <span className={`text-[11px] font-extrabold uppercase tracking-wider ${theme.textMuted}`}>
+                  {catName}
+                </span>
+                <span className={`text-[10px] font-semibold ${theme.textMuted}`}>
+                  {catItems.length}
+                </span>
+              </div>
+              <div className={`rounded-2xl border ${theme.border} ${theme.surface} shadow-sm overflow-hidden divide-y divide-slate-200/70 dark:divide-slate-800/80`}>
+                {catItems.map((item) => (
+                  <MenuItemCard
+                    key={item.id}
+                    item={item}
+                    theme={theme}
+                    lang={lang}
+                    layout="list"
+                    embedded={true}
+                    onCustomize={onCustomize}
+                  />
+                ))}
+              </div>
+            </div>
           ))}
         </div>
       )}
